@@ -9,6 +9,16 @@
       "cppFlags": ""
     }
   },
+  "buildOptionSet": [
+    {
+      "name": "release",
+      "nativeLib": {
+        "filter": {
+          "excludes": ["**/x86_64/**"]
+        }
+      }
+    }
+  ],
   "targets": [
     {
       "name": "default",
