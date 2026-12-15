@@ -290,7 +290,7 @@ Future<void> _setShelf(List<dynamic> items) async {
       ),
     ]);
     if (raw['group'] case final String group) {
-      folders[ShelfStore.keyOf(item)] = group;
+      folders[ShelfStore.contentKeyOf(item)] = group;
     }
   }
   if (folders.isNotEmpty) {

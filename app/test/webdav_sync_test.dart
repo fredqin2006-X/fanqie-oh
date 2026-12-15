@@ -445,6 +445,52 @@ void main() {
     });
 
     test(
+      'first priority sync publishes local edits and re-adds before returning',
+      () async {
+        ShelfRecord record(String id, String title, int at) => ShelfRecord(
+          item: item(id, title: title),
+          addedAt: DateTime.fromMillisecondsSinceEpoch(at),
+        );
+        dav.seed(
+          WebDavSyncDocument(
+            backup(
+              shelf: [
+                record('1', 'cloud', 5000),
+                record('2', 'cloud only', 5000),
+              ],
+            ),
+            {ShelfStore.keyFor('book', '3'): 5000},
+          ).encode(),
+        );
+        final priority = SyncSnapshot.fromBackup(
+          backup(
+            shelf: [record('1', 'local', 100), record('3', 'restored', 100)],
+          ),
+        );
+        final local = SyncDocument();
+        for (final entry in priority.values.entries) {
+          local.change(entry.key, entry.value, actor: 'b' * 32, wall: 100);
+        }
+        final preview = await exchange.preview(local);
+        expect(preview.document.visible.containsKey('s|book|3'), isFalse);
+        expect(dav.public.writes, 0);
+        final result = await exchange.sync(local, localPriority: priority);
+        final projected = WebDavSyncDocument.decode(dav.public.bytes!);
+        expect(dav.public.writes, 1);
+        expect(projected.removedShelf, isEmpty);
+        expect(
+          {
+            for (final row in projected.backup.shelf)
+              row.item.id: row.item.title,
+          },
+          {'1': 'local', '2': 'cloud only', '3': 'restored'},
+        );
+        await exchange.sync(result, requireJournal: true);
+        expect(dav.public.writes, 1);
+      },
+    );
+
+    test(
       'legacy WebDAV prefill is review-only until the real service saves',
       () async {
         const activeKey = 'fqapp.multi-device-sync.config.v1';

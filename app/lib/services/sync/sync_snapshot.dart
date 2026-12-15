@@ -4,6 +4,21 @@ import '../../models/library_backup.dart';
 import '../../models/shelf_identity.dart';
 import 'sync_document.dart';
 
+/// Reassert conflicting local records after observing cloud edits and
+/// deletions. Entries found only in the cloud remain in the merged view.
+void applyLocalPriority(
+  SyncDocument document,
+  SyncSnapshot local, {
+  required String actor,
+  required int wall,
+}) {
+  final visible = document.visible;
+  for (final entry in local.values.entries) {
+    if (syncJson(visible[entry.key]) == syncJson(entry.value)) continue;
+    document.change(entry.key, entry.value, actor: actor, wall: wall);
+  }
+}
+
 class SyncSnapshot {
   SyncSnapshot(this.values);
   final Map<String, Map<String, dynamic>> values;

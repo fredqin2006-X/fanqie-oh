@@ -10,6 +10,7 @@ import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/services/backend_transport.dart';
 import 'package:fqapp/services/fanqie_library_import_service.dart';
 import 'package:fqapp/services/library_store.dart';
+import 'package:fqapp/services/shelf_group_store.dart';
 import 'package:fqapp/services/shelf_store.dart';
 
 Map<String, dynamic> _source(String resource, dynamic data) => {
@@ -133,6 +134,31 @@ void main() {
       try {
         await directory.delete(recursive: true);
       } catch (_) {}
+    });
+
+    test('folder capture files the actual shelf item once', () async {
+      final groups = ShelfGroupStore.instance;
+      await groups.init();
+      final capture = FanqieLibraryCapture({
+        'parts': <String>[],
+        'sources': [
+          _source('folder_detail', {
+            'folder_name': '武侠',
+            'book_list': [
+              {'book_id': '101', 'book_type': 0, 'book_name': 'Book 101'},
+            ],
+          }),
+        ],
+      });
+      final service = FanqieLibraryImportService();
+      final preview = await service.prepare(capture, BackendRequest(), (_) {});
+      final result = await service.merge(preview);
+      expect((result.shelf, result.groups, result.grouped), (1, 1, 1));
+      final item = ShelfStore.instance.records().single.item;
+      final group = groups.groupOfKey(ShelfStore.contentKeyOf(item));
+      expect(groups.groups[group], '武侠');
+      final repeated = await service.merge(preview);
+      expect((repeated.groups, repeated.grouped), (0, 0));
     });
 
     test(

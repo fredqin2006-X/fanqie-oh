@@ -873,10 +873,16 @@ class MultiDeviceSyncService extends ChangeNotifier
           _upstreamConfig(_config),
         );
         _activeUpstream = upstream;
-        final published = await _serial(() async => _document.copy());
+        final (published, priority) = await _serial(
+          () async => (
+            _document.copy(),
+            _preferLocalPending ? SyncSnapshot(Map.of(_baseline.values)) : null,
+          ),
+        );
         final merged = await upstream.sync(
           published,
           requireJournal: _upstreamEstablished,
+          localPriority: priority,
         );
         final serverVersion = await _documentVersion(merged);
         await _serial(() async {
@@ -1038,23 +1044,6 @@ class MultiDeviceSyncService extends ChangeNotifier
     _updateWebDavPolling(state);
     if (state == AppLifecycleState.resumed) unawaited(_autoSync());
     if (state == AppLifecycleState.paused) _changed();
-  }
-}
-
-/// Issue #3 "以本机记录为准": every local record that differs from the merged
-/// view is written again as a new version by [actor]. Because that version
-/// has observed every merged version (including cloud deletions), it
-/// supersedes them causally; records that exist only in the cloud still merge.
-void applyLocalPriority(
-  SyncDocument document,
-  SyncSnapshot local, {
-  required String actor,
-  required int wall,
-}) {
-  final visible = document.visible;
-  for (final entry in local.values.entries) {
-    if (syncJson(visible[entry.key]) == syncJson(entry.value)) continue;
-    document.change(entry.key, entry.value, actor: actor, wall: wall);
   }
 }
 

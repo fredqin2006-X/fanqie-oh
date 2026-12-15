@@ -42,6 +42,7 @@ class UpstreamWebDavExchange {
   Future<SyncDocument> sync(
     SyncDocument local, {
     bool requireJournal = false,
+    SyncSnapshot? localPriority,
   }) async {
     for (var attempt = 0; attempt < 8; attempt++) {
       final state = await _read(requireJournal: requireJournal);
@@ -80,7 +81,7 @@ class UpstreamWebDavExchange {
         continue;
       }
 
-      final plan = await _prepareWrite(state, local);
+      final plan = await _prepareWrite(state, local, localPriority);
       final proposal = plan.proposal;
       if (proposal == null) {
         final committed = plan.committed;
@@ -136,8 +137,22 @@ class UpstreamWebDavExchange {
       proposal,
     })
   >
-  _prepareWrite(_RemoteState state, SyncDocument local) => Isolate.run(() {
+  _prepareWrite(
+    _RemoteState state,
+    SyncDocument local,
+    SyncSnapshot? localPriority,
+  ) => Isolate.run(() {
     final merged = _merge(state, local);
+    if (localPriority != null) {
+      // Resolve conflicts inside each conditional write. The journal owns
+      // this counter, so concurrent device edits keep their own version IDs.
+      applyLocalPriority(
+        merged,
+        localPriority,
+        actor: _externalActor,
+        wall: DateTime.now().millisecondsSinceEpoch,
+      );
+    }
     final projection = _project(merged, state.publicDocument);
     WebDavSyncDocument.decode(projection);
     final current = state.publicFile.bytes;

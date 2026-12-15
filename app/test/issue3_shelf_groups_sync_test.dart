@@ -7,7 +7,6 @@ import 'package:hive_ce/hive.dart';
 import 'package:fqapp/models/fanqie_library_import.dart';
 import 'package:fqapp/models/shelf_categories.dart';
 import 'package:fqapp/services/shelf_group_store.dart';
-import 'package:fqapp/services/sync/multi_device_sync_service.dart';
 import 'package:fqapp/services/sync/sync_document.dart';
 import 'package:fqapp/services/sync/sync_snapshot.dart';
 import 'package:fqapp/widgets/shelf/shelf_group_strip.dart';
