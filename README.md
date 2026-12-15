@@ -1,16 +1,18 @@
 # 番茄OH
 
-番茄OH 是基于 [ch6vip/fqapp](https://github.com/ch6vip/fqapp) 移植的 HarmonyOS 客户端，提供小说阅读、漫画、短剧/漫剧播放与听书。
+番茄OH 是基于 [ch6vip/novel-sound](https://github.com/ch6vip/novel-sound) 移植的 HarmonyOS 客户端，提供小说阅读、漫画、短剧/漫剧播放与听书。
 
 - 最低系统：**HarmonyOS 6.1.0（API 23）**，支持 6.1 及以上版本。
 - 发布目标：ARM64 手机；Flutter-OH + ArkTS + Rust/C。
-- 当前版本：**1.3.2（131）**。最低 HarmonyOS 6.1.0（API 23）。
+- 当前版本 **1.4.0（132）**。
 - 源码与反馈：[fredqin2006-X/fanqie-oh](https://github.com/fredqin2006-X/fanqie-oh)。
-- 下载：[v1.3.2 Release](https://github.com/fredqin2006-X/fanqie-oh/releases/tag/v1.3.2)。
+- 下载 [v1.4.0 Release](https://github.com/fredqin2006-X/fanqie-oh/releases/tag/v1.4.0)。
 
 ## 功能
 
 - 小说、漫画、听书与短剧入口，收藏、历史、本地书籍与备份。
+- 书架支持点选分组。导入番茄书架时按有名称的文件夹自动建组，保留手动归类。
+- 设置 → 数据 → 多端同步 → WebDAV。首次同步可选“以本机记录为准”，同一条目使用本机记录，云端独有记录仍会合入。标准模式支持保存前预览。
 - 原生视频播放、弹幕、倍速、全屏与强制横屏，返回后恢复方向。
 - 根据系统开孔和安全区避让内容，处理旋转后旧边距造成的画面偏移。
 - 设置 → 短剧 → 默认分辨率；未设置或所选档位不可用时选最高可用分辨率。
@@ -49,6 +51,8 @@ Pop-Location
 
 ## 验证与维护
 
+2026-12-15 发布 [v1.4.0](docs/releases/v1.4.0.md)，同步上游 [v1.0.207](https://github.com/ch6vip/novel-sound/releases/tag/v1.0.207) 的共享代码。书架和 WebDAV 已在 API 26 x86_64 模拟器复测。ARM64 真机尚未验收，详见 [验收报告](docs/acceptance/2026-12-15-v1.4.0.md)。
+
 2026-11-08 的源码已同步安卓 `1.0.201+206`，修复 Issue #1 听书自动翻页/同步，并同步书架分组、书旗书源、新主题及 AI 阅读。用户确认本轮真机验收完成；设备型号、系统版本和逐项结果未提供。实现范围及验收边界见 [同步记录](docs/upstream/2026-11-08-android-followup.md) 和 [本轮验证](docs/acceptance/2026-11-08-upstream-port.md)。
 
 - [v1.2.1 发布说明与验证范围](docs/releases/v1.2.1.md)、[v1.2.0 发布说明](docs/releases/v1.2.0.md)、[v1.0.0 历史发布](docs/releases/v1.0.0.md)
@@ -61,6 +65,6 @@ Pop-Location
 
 ## 许可证与致谢
 
-上游：[ch6vip/fqapp](https://github.com/ch6vip/fqapp)，移植基线提交 `5938f25dab2015f502ded1f2079ec2a51b8b4bc6`。本项目保留上游 **GPL-3.0** 许可证与作者署名；第三方依赖遵循各自许可证，详见 [第三方说明](NOTICE.md)。番茄OH 是独立移植项目。
+上游 [ch6vip/novel-sound](https://github.com/ch6vip/novel-sound) 的初始移植基线为 `5938f25dab2015f502ded1f2079ec2a51b8b4bc6`。本项目保留上游 **GPL-3.0** 许可证与作者署名。第三方依赖遵循各自许可证，详见 [第三方说明](NOTICE.md)。番茄OH 是独立移植项目。
 
 源码仓库不含安卓只读参考目录、HAP、签名材料、设备凭据、用户数据、SDK、缓存及本地原始日志。HAP 仅作为 Release 附件发布。仅供个人学习研究使用。
