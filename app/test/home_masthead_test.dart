@@ -35,7 +35,7 @@ void main() {
   testWidgets('shows the store name and its archive code', (tester) async {
     await pump(tester, HomeMasthead(onSearch: () {}));
 
-    expect(find.text(HomeMasthead.brand), findsOneWidget);
+    expect(find.text('番茄OH'), findsOneWidget);
     expect(find.text(HomeMasthead.brandCode), findsOneWidget);
   });
 

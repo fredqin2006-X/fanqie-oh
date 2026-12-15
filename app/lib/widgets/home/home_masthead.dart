@@ -11,11 +11,11 @@ import 'home_design.dart';
 /// 2026-11 首页重做后不再有搜索胶囊和热搜轮换：顶栏只留身份和两个动作，
 /// 热搜词仍在搜索页里。高度固定，不随内容滚动。
 class HomeMasthead extends StatelessWidget {
-  /// 应用名（`android:label` 同值）。
-  static const String brand = '什锦铺';
+  /// 与鸿蒙应用显示名一致。
+  static const String brand = '番茄OH';
 
   /// 店名下面的档案编号，纯装饰性的识别行。
-  static const String brandCode = 'SHIJINPU / STORY ARCHIVE';
+  static const String brandCode = 'FANQIE OH / STORY ARCHIVE';
 
   static const double actionSize = 36;
 
