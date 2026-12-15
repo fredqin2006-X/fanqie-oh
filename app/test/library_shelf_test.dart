@@ -419,7 +419,7 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('收藏 tab 只放短剧/漫剧，书架 tab 只放书籍', (tester) async {
+    testWidgets('书架 tab 收全部条目并用类型筛选区分，收藏 tab 只放短剧/漫剧', (tester) async {
       await tester.runAsync(() async {
         await ShelfStore.instance.add(_item('plain-book', title: '架上小说'));
         await ShelfStore.instance.add(
@@ -432,10 +432,27 @@ void main() {
       await tester.pumpWidget(_app());
       await tester.pumpAndSettle();
 
-      // 书架 tab：只有书，视频类不混进来。
+      // 书架 tab 默认「全部」：小说、短剧、漫剧都在同一页。
+      expect(find.text('架上小说'), findsWidgets);
+      expect(find.text('追的短剧'), findsWidgets);
+      expect(find.text('追的漫剧'), findsWidgets);
+
+      // 次级筛选按媒介切分。
+      await tester.tap(find.byKey(const Key('library-shelf-kind-book')));
+      await tester.pumpAndSettle();
       expect(find.text('架上小说'), findsWidgets);
       expect(find.text('追的短剧'), findsNothing);
       expect(find.text('追的漫剧'), findsNothing);
+
+      await tester.tap(find.byKey(const Key('library-shelf-kind-video')));
+      await tester.pumpAndSettle();
+      expect(find.text('追的短剧'), findsWidgets);
+      expect(find.text('架上小说'), findsNothing);
+
+      await tester.tap(find.byKey(const Key('library-shelf-kind-all')));
+      await tester.pumpAndSettle();
+      expect(find.text('架上小说'), findsWidgets);
+      expect(find.text('追的短剧'), findsWidgets);
 
       await tester.tap(find.text('收藏'));
       await tester.pumpAndSettle();
@@ -668,8 +685,8 @@ void main() {
       });
 
       // RootShell 保活书架页（移动端 Stack+Offstage / 桌面 LazyIndexedStack）：
-      // 切到别的 tab 只是把页面藏起来
-      // （TickerMode 关掉 → 页面的 _visible 变 false），编辑态留在 State 里。
+      // 切到别的 tab 只是把页面藏起来（壳层可见性通知 → 页面的 _visible 变
+      // false），编辑态留在 State 里。
       final index = ValueNotifier<int>(0);
       addTearDown(index.dispose);
       addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
@@ -680,7 +697,8 @@ void main() {
             builder: (context, value, child) => LazyIndexedStack(
               index: value,
               children: [
-                const LibraryPage(),
+                // 宿主下标 0：页面据此判断壳层是否停在自己身上。
+                const LibraryPage(shellIndex: 0),
                 const SizedBox.expand(child: Text('其他 tab')),
               ],
             ),

@@ -22,6 +22,7 @@ import '../services/fanqie_history_import_service.dart';
 import '../services/fanqie_library_capture_service.dart';
 import '../services/app_theme_style.dart';
 import '../services/fanqie_library_import_service.dart';
+import '../services/linux_platform.dart';
 import '../widgets/app_ui/app_ui_scope.dart';
 import '../widgets/data_transfer_widgets.dart';
 import '../widgets/home/home_design.dart';
@@ -72,7 +73,11 @@ class _FanqieHistoryImportPageState extends State<FanqieHistoryImportPage> {
   @override
   void initState() {
     super.initState();
-    unawaited(_loadLatest());
+    if (isLinuxDesktop) {
+      _loadingLatest = false;
+    } else {
+      unawaited(_loadLatest());
+    }
   }
 
   @override
@@ -105,10 +110,17 @@ class _FanqieHistoryImportPageState extends State<FanqieHistoryImportPage> {
         _message = switch (error) {
           FormatException() => error.message,
           BackendRequestAborted() => '读取已取消，未导入本机',
-          MissingPluginException() => '当前环境不支持此操作，请使用 Android 应用',
+          MissingPluginException() =>
+            isLinuxDesktop
+                ? '当前环境无法选择文件，请检查桌面文件选择器后重试'
+                : '当前环境不支持此操作，请使用 Android 应用',
           // Never display raw platform/network exceptions containing account data.
-          PlatformException() => '登录或文件操作未完成，请重试',
-          _ => '操作未完成，请检查网络后重试。若正在合并，部分记录可能已写入，可重复导入。',
+          PlatformException() =>
+            isLinuxDesktop ? '文件操作未完成，请重试' : '登录或文件操作未完成，请重试',
+          _ =>
+            isLinuxDesktop
+                ? '文件读取或导入未完成，请检查文件后重试。若正在合并，部分记录可能已写入，可重复导入。'
+                : '操作未完成，请检查网络后重试。若正在合并，部分记录可能已写入，可重复导入。',
         };
       });
     } finally {
@@ -202,6 +214,7 @@ class _FanqieHistoryImportPageState extends State<FanqieHistoryImportPage> {
           0,
           0,
           preview.sourceCount - preview.validated.history.length,
+          shelfIds: const {},
         );
       }
     });
@@ -249,12 +262,39 @@ class _FanqieHistoryImportPageState extends State<FanqieHistoryImportPage> {
     if (mounted) {
       setState(() {
         _libraryPreview = null;
-        _message =
-            '已合并书架 ${result.shelf} 本、历史 ${result.history} 本；'
-            '保留较新的本机阅读位置。重复导入不会产生重复书籍。';
+        final grouped = result.grouped > 0
+            ? '按番茄书架文件夹归入分组 ${result.grouped} 本'
+                  '${result.groups > 0 ? '（新建 ${result.groups} 个分组）' : ''}；'
+            : '';
+        _message = result.shelf > 0 || result.grouped > 0
+            ? '已合并书架 ${result.shelf} 本、历史 ${result.history} 本；$grouped'
+                  '保留较新的本机阅读位置。重复导入不会产生重复书籍。'
+            : '已合并历史 ${result.history} 本（未新增书架）；'
+                  '保留较新的本机阅读位置。重复导入不会产生重复书籍。';
       });
     }
   });
+
+  String _previewSummary(FanqieImportPreview parsed) {
+    if (_previewSource == '历史文件') {
+      return '历史文件仅包含阅读记录，将全部 ${parsed.records.length} 本导入浏览历史，'
+          '不加入书架；保留较新的本机阅读位置。';
+    }
+    if (parsed.shelfCount == 0 && parsed.shelfSourceFailed) {
+      return '书架接口未能采集成功，本次仅将 ${parsed.records.length} 本导入浏览历史，'
+          '不写入书架；保留较新的本机阅读位置。';
+    }
+    if (parsed.shelfCount == 0) {
+      return '番茄账号书架中暂无小说，本次仅将 ${parsed.records.length} 本导入浏览历史；'
+          '保留较新的本机阅读位置。';
+    }
+    return '仅将番茄书架中的 ${parsed.shelfCount} 本加入本机书架，'
+        '全部 ${parsed.records.length} 本加入浏览历史，保留较新的本机阅读位置。';
+  }
+
+  String _mergeButtonLabel(FanqieImportPreview parsed) => parsed.shelfCount > 0
+      ? '导入书架 ${parsed.shelfCount} 本、历史 ${parsed.records.length} 本'
+      : '导入 ${parsed.records.length} 本到浏览历史';
 
   Future<void> _loadLatest() async {
     try {
@@ -297,10 +337,12 @@ class _FanqieHistoryImportPageState extends State<FanqieHistoryImportPage> {
     final content = <Widget>[
       KeyedSubtree(
         key: _anchor.keyFor('heading'),
-        child: const SettingsHeading(
+        child: SettingsHeading(
           icon: LucideIcons.book_open,
           title: '书架和进度，一起带回来',
-          subtitle: '从番茄读取小说，加入本机书架与历史。有章节记录的书，可以接着读。',
+          subtitle: isLinuxDesktop
+              ? 'Linux 仅支持导入已保存的番茄历史 JSON，预览后合并到本机浏览历史。'
+              : '仅将账号书架小说导入本机书架，全部小说加入浏览历史。',
         ),
       ),
       const SizedBox(height: 24),
@@ -316,15 +358,16 @@ class _FanqieHistoryImportPageState extends State<FanqieHistoryImportPage> {
       SettingsCard(
         archiveDividers: false,
         children: [
-          SettingsActionRow(
-            key: const ValueKey('fanqie-collect'),
-            icon: CupertinoIcons.globe,
-            classicIcon: LucideIcons.globe,
-            title: '从番茄账号读取',
-            subtitle: '打开官方页面登录，保留本机登录状态',
-            enabled: enabled,
-            onPressed: _collect,
-          ),
+          if (!isLinuxDesktop)
+            SettingsActionRow(
+              key: const ValueKey('fanqie-collect'),
+              icon: CupertinoIcons.globe,
+              classicIcon: LucideIcons.globe,
+              title: '从番茄账号读取',
+              subtitle: '打开官方页面登录，保留本机登录状态',
+              enabled: enabled,
+              onPressed: _collect,
+            ),
           SettingsActionRow(
             key: const ValueKey('fanqie-pick'),
             icon: CupertinoIcons.doc_text,
@@ -423,14 +466,15 @@ class _FanqieHistoryImportPageState extends State<FanqieHistoryImportPage> {
                 children: [
                   SettingsStats(
                     values: {
-                      '小说': parsed.records.length,
+                      '加入书架': parsed.shelfCount,
+                      '加入历史': parsed.records.length,
                       '章节已定位': parsed.matched,
                       '待重试': parsed.unresolved,
                     },
                   ),
                   const SizedBox(height: 14),
                   Text(
-                    '同时加入书架和历史，保留较新的本机阅读位置。',
+                    _previewSummary(parsed),
                     style: muted.copyWith(fontSize: 13),
                   ),
                   const SizedBox(height: 8),
@@ -439,20 +483,27 @@ class _FanqieHistoryImportPageState extends State<FanqieHistoryImportPage> {
                 ],
               ),
             ),
-            for (final record in parsed.records.take(6))
+            for (final record in parsed.previewRecords.take(6))
               // Every preview row carries its data id. The section header
               // above scrolls out of the list's build window while the rows
               // are still on screen, so a header-only anchor cannot restore
               // the viewport position.
               KeyedSubtree(
                 key: _anchor.keyFor('preview-book-${_recordKey(record)}'),
-                child: _recordRow(record, classic: classic, muted: subtle),
+                child: _recordRow(
+                  record,
+                  inShelf: parsed.shelfIds.contains(record['id']),
+                  classic: classic,
+                  muted: subtle,
+                ),
               ),
             if (parsed.records.length > 6)
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
                 child: Text(
-                  '仅展示前 6 本，导入包含全部 ${parsed.records.length} 本小说',
+                  parsed.shelfCount > 0
+                      ? '仅展示前 6 本（书架优先），导入包含书架 ${parsed.shelfCount} 本、历史 ${parsed.records.length} 本'
+                      : '仅展示前 6 本，导入包含全部 ${parsed.records.length} 本浏览历史',
                   style: subtle,
                 ),
               ),
@@ -462,7 +513,7 @@ class _FanqieHistoryImportPageState extends State<FanqieHistoryImportPage> {
                 classicPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
                 child: SettingsAction(
                   key: const ValueKey('fanqie-merge'),
-                  label: '导入 ${parsed.records.length} 本到书架和历史',
+                  label: _mergeButtonLabel(parsed),
                   onPressed: enabled && parsed.records.isNotEmpty
                       ? _mergeLibrary
                       : null,
@@ -482,8 +533,10 @@ class _FanqieHistoryImportPageState extends State<FanqieHistoryImportPage> {
       KeyedSubtree(
         key: _anchor.keyFor('footer'),
         child: Text(
-          '只读取番茄数据，不向账号写入。网页登录状态保存在本应用中，可在右上角退出；'
-          '导出文件不含登录凭证。',
+          isLinuxDesktop
+              ? 'Linux 仅支持历史 JSON 文件导入，不支持账号读取或最近采集。选择文件后先预览，确认后才合并到本机。'
+              : '只读取番茄数据，不向账号写入。网页登录状态保存在本应用中，可在右上角退出；'
+                    '导出文件不含登录凭证。',
           style: subtle,
         ),
       ),
@@ -493,7 +546,7 @@ class _FanqieHistoryImportPageState extends State<FanqieHistoryImportPage> {
       child: SettingsArchivePage(
         title: '导入番茄书架',
         code: 'MIGRATION / FANQIE',
-        actions: [_loginActions(enabled)],
+        actions: [if (!isLinuxDesktop) _loginActions(enabled)],
         // The pre-#291 page owns a fixed bottom action bar (busy progress or
         // the primary merge action); the archive keeps them inside the page.
         classicBottomBar:
@@ -548,7 +601,7 @@ class _FanqieHistoryImportPageState extends State<FanqieHistoryImportPage> {
               DataTransferAction(
                 label: parsed == null
                     ? '解析并预览已保存的数据'
-                    : '导入 ${parsed.records.length} 本到书架和历史',
+                    : _mergeButtonLabel(parsed),
                 onPressed:
                     enabled && (parsed == null || parsed.records.isNotEmpty)
                     ? parsed == null
@@ -651,6 +704,7 @@ class _FanqieHistoryImportPageState extends State<FanqieHistoryImportPage> {
   /// 预览里的一本：经典用 ListTile，档案保持自绘行。
   Widget _recordRow(
     Map<String, dynamic> record, {
+    required bool inShelf,
     required bool classic,
     required TextStyle muted,
   }) {
@@ -659,9 +713,10 @@ class _FanqieHistoryImportPageState extends State<FanqieHistoryImportPage> {
     final title = (record['title'] as String).isEmpty
         ? '未注明书名'
         : record['title'] as String;
-    final subtitle =
+    final chapter =
         record['ep'] as String? ??
         (record['chapterId'] == null ? '未取得阅读章节' : '打开时重新匹配章节');
+    final subtitle = '${inShelf ? '书架 + 历史 · ' : '仅历史 · '}$chapter';
     if (classic) {
       return ListTile(
         key: ValueKey('fanqie-record-${_recordKey(record)}'),

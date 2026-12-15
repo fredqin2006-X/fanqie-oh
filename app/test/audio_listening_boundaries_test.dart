@@ -7,13 +7,18 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:fqapp/models/chapter_media.dart';
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/pages/audio_page.dart';
+import 'package:fqapp/services/audio_preferences.dart';
+import 'package:fqapp/services/desktop_platform.dart';
 import 'package:fqapp/services/listening_session.dart';
+import 'package:fqapp/services/native_player.dart';
+import 'package:fqapp/widgets/audio/audio_control_rows.dart';
 
 import 'support/controlled_player.dart';
 
 void main() {
   setUp(() {
     SharedPreferences.setMockInitialValues({});
+    AudioPreferences.instance.resetForTest();
     TestWidgetsFlutterBinding.instance.handleAppLifecycleStateChanged(
       AppLifecycleState.resumed,
     );
@@ -66,10 +71,6 @@ void main() {
       );
       player.endPlayback();
       await _flush(tester);
-      // 连播倒计时窗口内仍是本章：会话不发布、播放器也还没释放。
-      expect(ListeningSession.instance.playing, isFalse);
-      await tester.pump(const Duration(seconds: 3));
-      await _flush(tester);
       expect(player.disposed, isTrue);
       expect(ListeningSession.instance.playing, isFalse);
       next.complete(_source('2'));
@@ -77,6 +78,204 @@ void main() {
       expect(ListeningSession.instance.matches('boundary-book', '2'), isTrue);
     },
   );
+
+  testWidgets('stopping near the end does not synthesize completion', (
+    tester,
+  ) async {
+    final player = _NativeEndingPlayer();
+    await _mount(tester, player: player);
+    player.emitDuration(const Duration(seconds: 554));
+    player.emitPosition(const Duration(seconds: 553));
+    player.isPlaying = false;
+    player.playingEvents.add(false);
+    await _flush(tester);
+    await tester.pump(const Duration(seconds: 5));
+    await _flush(tester);
+    expect(player.disposed, isFalse);
+    expect(find.byKey(const Key('audio_advance_banner')), findsNothing);
+    expect(find.text('播放出错，请稍后重试'), findsNothing);
+    expect(ListeningSession.instance.chapterId, '1');
+    expect(ListeningSession.instance.playing, isFalse);
+    expect(ListeningSession.instance.completed, isFalse);
+  });
+
+  for (final completed in [false, true]) {
+    testWidgets(
+      'native error at chapter end stays visible (completed=$completed)',
+      (tester) async {
+        final player = _NativeEndingPlayer();
+        final requests = <String>[];
+        await _mount(tester, player: player, sourceRequests: requests);
+        player.emitDuration(const Duration(seconds: 554));
+        player.emitPosition(const Duration(seconds: 553));
+        if (completed) player.endPlayback();
+        player.errors.add(
+          const NativePlaybackException('Playback failed', errorCode: 2001),
+        );
+        await _flush(tester);
+        expect(find.text('播放出错，请稍后重试'), findsOneWidget);
+        expect(find.byKey(const Key('audio_advance_banner')), findsNothing);
+        await tester.pump(const Duration(seconds: 5));
+        await _flush(tester);
+        expect(find.text('播放出错，请稍后重试'), findsOneWidget);
+        expect(ListeningSession.instance.playing, isFalse);
+        expect(player.disposed, isTrue);
+        expect(requests, ['1']);
+      },
+    );
+  }
+
+  testWidgets('seek preview keeps the current chapter before release', (
+    tester,
+  ) async {
+    final player = _NativeEndingPlayer();
+    final requests = <String>[];
+    await _mount(tester, player: player, sourceRequests: requests);
+    player.emitDuration(const Duration(minutes: 1));
+    await _flush(tester);
+    final row = tester.widget<AudioTimeSeekRow>(find.byType(AudioTimeSeekRow));
+    row.onChanged!(30000);
+    await _flush(tester);
+    expect(find.byKey(const Key('audio_advance_banner')), findsNothing);
+    await tester.pump(const Duration(seconds: 5));
+    await _flush(tester);
+    row.onChangeEnd!(30000);
+    await _flush(tester);
+    expect(player.disposed, isFalse);
+    expect(requests, ['1']);
+    expect(ListeningSession.instance.chapterId, '1');
+  });
+
+  for (final background in [false, true]) {
+    testWidgets('chapter completion respects background playback=$background', (
+      tester,
+    ) async {
+      await AudioPreferences.instance.setBackgroundPlayback(background);
+      final player = _NativeEndingPlayer();
+      final requests = <String>[];
+      await _mount(tester, player: player, sourceRequests: requests);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      await _flush(tester);
+      player.endPlayback();
+      await _flush(tester);
+      await tester.pump(const Duration(seconds: 5));
+      await _flush(tester);
+      expect(requests, background ? ['1', '2'] : ['1']);
+      expect(ListeningSession.instance.chapterId, background ? '2' : '1');
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await _flush(tester);
+      expect(find.byKey(const Key('audio_advance_banner')), findsNothing);
+    });
+  }
+
+  testWidgets('Linux lock and suspend preserve the pending playback resume', (
+    tester,
+  ) async {
+    final session = DesktopSystemSession.instance;
+    addTearDown(() {
+      session.accept({'type': 'locked', 'value': false});
+      session.accept({'type': 'suspend', 'value': false});
+    });
+    final player = _NativeEndingPlayer();
+    final requests = <String>[];
+    await _mount(
+      tester,
+      player: player,
+      sourceRequests: requests,
+      surfaceSize: const Size(1000, 800),
+    );
+    await AudioPreferences.instance.setBackgroundPlayback(false);
+    expect(player.isPlaying, isTrue);
+    session.accept({'type': 'locked', 'value': true});
+    await _flush(tester);
+    expect(player.isPlaying, isFalse);
+    session.accept({'type': 'suspend', 'value': true});
+    await _flush(tester);
+    expect(player.isPlaying, isFalse);
+    session.accept({'type': 'suspend', 'value': false});
+    await _flush(tester);
+    expect(player.isPlaying, isFalse);
+    session.accept({'type': 'locked', 'value': false});
+    await _flush(tester);
+    expect(player.isPlaying, isTrue);
+    expect(player.disposed, isFalse);
+    expect(requests, ['1']);
+  }, variant: TargetPlatformVariant({TargetPlatform.linux}));
+
+  testWidgets('closing while the next source is loading prevents playback', (
+    tester,
+  ) async {
+    final player = _NativeEndingPlayer();
+    final next = Completer<AudioSource>();
+    final requests = <String>[];
+    await _mount(
+      tester,
+      player: player,
+      nextSource: next.future,
+      sourceRequests: requests,
+    );
+    player.endPlayback();
+    await _flush(tester);
+    expect(requests, ['1', '2']);
+    await tester.pumpWidget(const SizedBox.shrink());
+    next.complete(_source('2'));
+    await _flush(tester);
+    expect(player.disposed, isTrue);
+    expect(ListeningSession.instance.playing, isFalse);
+  });
+
+  testWidgets('next source failure stays on the failed next chapter', (
+    tester,
+  ) async {
+    final player = _NativeEndingPlayer();
+    final next = Completer<AudioSource>();
+    final requests = <String>[];
+    await _mount(
+      tester,
+      player: player,
+      nextSource: next.future,
+      sourceRequests: requests,
+    );
+    player.endPlayback();
+    await _flush(tester);
+    await tester.pump(const Duration(seconds: 3));
+    await _flush(tester);
+    next.completeError(StateError('next chapter source unavailable'));
+    await _flush(tester);
+    expect(find.text('播放出错，请稍后重试'), findsOneWidget);
+    expect(player.disposed, isTrue);
+    await tester.pump(const Duration(seconds: 5));
+    await _flush(tester);
+    expect(find.text('播放出错，请稍后重试'), findsOneWidget);
+    expect(ListeningSession.instance.playing, isFalse);
+    expect(requests, ['1', '2']);
+  });
+
+  for (final choice in ['听完本章', '15 分钟后']) {
+    testWidgets('$choice prevents automatic next at the sleep boundary', (
+      tester,
+    ) async {
+      final player = _NativeEndingPlayer();
+      await _mount(tester, player: player);
+      await tester.tap(find.byKey(const Key('audio_sleep')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(choice));
+      await tester.pumpAndSettle();
+      if (choice == '15 分钟后') {
+        await tester.pump(const Duration(minutes: 15));
+      }
+      player.endPlayback();
+      await _flush(tester);
+      await tester.pump(const Duration(seconds: 5));
+      await _flush(tester);
+      expect(player.disposed, isFalse);
+      expect(player.isPlaying, isFalse);
+      expect(find.byKey(const Key('audio_advance_banner')), findsNothing);
+      expect(ListeningSession.instance.bookId, 'boundary-book');
+      expect(ListeningSession.instance.chapterId, '1');
+      expect(ListeningSession.instance.playing, isFalse);
+    });
+  }
 }
 
 Future<void> _mount(
@@ -85,9 +284,15 @@ Future<void> _mount(
   int startIndex = 0,
   bool autoAdvance = true,
   Future<AudioSource>? nextSource,
+  List<String>? sourceRequests,
+  Size surfaceSize = const Size(430, 932),
 }) async {
+  await tester.binding.setSurfaceSize(surfaceSize);
   var created = 0;
-  addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
+  addTearDown(() async {
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.binding.setSurfaceSize(null);
+  });
   await tester.pumpWidget(
     MaterialApp(
       home: AudioPage(
@@ -108,9 +313,12 @@ Future<void> _mount(
         ),
         playerFactory: () => created++ == 0 ? player : ControlledNativePlayer(),
         voicesLoader: () async => const [AudioVoice(id: '0', label: '默认音色')],
-        sourceLoader: (itemId, {toneId}) => itemId == '2' && nextSource != null
-            ? nextSource
-            : Future.value(_source(itemId)),
+        sourceLoader: (itemId, {toneId}) {
+          sourceRequests?.add(itemId);
+          return itemId == '2' && nextSource != null
+              ? nextSource
+              : Future.value(_source(itemId));
+        },
       ),
     ),
   );

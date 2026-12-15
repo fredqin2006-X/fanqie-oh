@@ -17,8 +17,8 @@ void main() {
     ).readAsStringSync().replaceAll(RegExp(r'\s+'), ' ');
     expect(
       source,
-      contains('package:flutter_localizations/flutter_localizations.dart'),
-      reason: '缺少 flutter_localizations 导入',
+      contains('package:flutter/material.dart'),
+      reason: '缺少 material_ui 导入',
     );
     expect(
       source,

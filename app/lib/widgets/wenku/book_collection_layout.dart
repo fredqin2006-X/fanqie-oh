@@ -34,6 +34,7 @@
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+// Flutter-OH 3.44 does not re-export ScrollCacheExtent through material.dart.
 import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 import 'package:liquid_glass_easy/liquid_glass_easy.dart' as easy;
 

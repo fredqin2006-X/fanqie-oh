@@ -4,7 +4,9 @@ part of 'library_page.dart';
 /// 移出书架 / 删除历史。原来都写在 `library_page.dart` 的状态类里，把那个
 /// 文件推过了行数预算，按职责挪到这里。
 mixin _LibraryPageActions on _LibraryPageStateBase {
-  ShelfTabScope get _scope => switch (_tab) {
+  ShelfTabScope get _scope => _scopeForTab(_tab);
+
+  ShelfTabScope _scopeForTab(int tab) => switch (tab) {
     1 => ShelfTabScope.history,
     2 => ShelfTabScope.collection,
     _ => ShelfTabScope.shelf,
@@ -17,8 +19,12 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
   /// 返回 null：此时必须降级成「全部」，否则持久化的组 id 在
   /// [ShelfGroupStore.matchesKey] 里永远匹配不到（未就绪时 `groupOfKey` 恒为
   /// `_unfiled`），书架 / 收藏 / 历史会整页为空（design D-M4）。
-  String get _category =>
-      ShelfGroupStore.instance.resolveCategory(_rawCategory) ??
+  String get _category => _categoryForTab(_tab);
+
+  String _categoryForTab(int tab) =>
+      ShelfGroupStore.instance.resolveCategory(
+        ShelfViewStore.instance.categoryOf(_scopeForTab(tab)),
+      ) ??
       ShelfCategory.all;
 
   /// 分类弹层的选中值：就绪时用解析后的分类（已删除的组回落到全部），
@@ -26,8 +32,10 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
   String get _categoryForSheet =>
       ShelfGroupStore.instance.resolveCategory(_rawCategory) ?? _rawCategory;
 
-  int get _activeFilters {
-    if (_tab == 1) return 0;
+  int get _activeFilters => _activeFiltersForTab(_tab);
+
+  int _activeFiltersForTab(int tab) {
+    if (tab == 1) return 0;
     final state = ShelfViewStore.instance.state;
     return (state.sort != ShelfSort.recentRead ? 1 : 0) +
         (state.filter != ShelfReadingFilter.all ? 1 : 0) +
@@ -123,6 +131,47 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
     );
   }
 
+  /// Issue #3: the shelf tab shows its groups as a tappable strip once the
+  /// user has created at least one group.
+  Widget _buildShelfGroupStrip(int tab) {
+    final store = ShelfGroupStore.instance;
+    if (tab != 0 || _editing || !store.isReady || store.groups.isEmpty) {
+      return const SizedBox.shrink();
+    }
+    final counts = <String, int>{};
+    var unfiled = 0;
+    for (final entry in _shelf) {
+      final group = store.groupOfKey(entry.contentKey);
+      if (group == ShelfCategory.unfiled) {
+        unfiled++;
+      } else {
+        counts[group] = (counts[group] ?? 0) + 1;
+      }
+    }
+    return Padding(
+      padding: const EdgeInsets.only(top: 6),
+      child: ShelfGroupStrip(
+        selected: _categoryForTab(tab),
+        groups: store.groups,
+        counts: counts,
+        totalCount: _shelf.length,
+        unfiledCount: unfiled,
+        onSelect: (category) => unawaited(_selectShelfGroup(category)),
+        onManage: () => unawaited(_openCategorySheet()),
+      ),
+    );
+  }
+
+  Future<void> _selectShelfGroup(String category) async {
+    if (!ShelfGroupStore.instance.isReady) return;
+    final scope = _scopeForTab(0);
+    if (ShelfViewStore.instance.categoryOf(scope) == category) return;
+    await _persist(
+      () => ShelfViewStore.instance.setCategoryOf(scope, category),
+      message: '分类已更新，但未能保存',
+    );
+  }
+
   Future<void> _openCategorySheet() async {
     final store = ShelfGroupStore.instance;
     final scope = _scope;
@@ -148,6 +197,9 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
     await _persist(() => view.setSource(ShelfSourceFilter.all));
     await _persist(() => view.setCategoryOf(_scope, ShelfCategory.all));
     if (mounted && _tab == 2) setState(() => _collectionFilter = null);
+    if (mounted && _tab == 0 && _shelfKindFilter != null) {
+      setState(() => _shelfKindFilter = null);
+    }
   }
 
   Future<void> _openMoreMenu(BuildContext anchor) async {
@@ -211,10 +263,20 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
 
   /// 优先用缓存续读；未命中时保留离线阅读与详情页加载入口。
   ///
-  /// 书旗条目第一行分流到自己的详情页：它的 bookId 是另一套命名空间，
-  /// 番茄的续读 / 缓存 / 更新检测都不能碰它（design D-M5）。
+  /// 书旗离线缓存使用独立命名空间；未命中时仍进书旗详情，不进入番茄续读。
   Future<void> _open(MediaItem item, {bool importedResume = false}) async {
     if (isShuqiItem(item)) {
+      if (await _openCached(item) || !mounted) return;
+      if (await openRecentBook(
+        context,
+        item,
+        cache: widget.cacheStore,
+        readerStore: widget.readerStore,
+        directoryLoader: widget.directoryLoader,
+      )) {
+        return;
+      }
+      if (!mounted) return;
       await openBookDetail(context, item, entry: BookOpenEntry.shelf);
       return;
     }
@@ -295,9 +357,9 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
     );
   }
 
-  /// 离线直读：只有番茄小说有章节缓存，且必须在无网时才抢在详情页前面。
+  /// 仅无网且来源对应的章节缓存可用时，才抢在联网详情页前面。
   Future<bool> _openCached(MediaItem item) async {
-    if (item.source != ShelfIdentity.fanqie) return false;
+    if (item.source != ShelfIdentity.fanqie && !isShuqiItem(item)) return false;
     final cache = widget.cacheStore ?? ChapterCacheStore.instance;
     final book = await cachedBookForOfflineOpen(
       item,
@@ -310,6 +372,7 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
       book: book,
       cache: cache,
       readerStore: widget.readerStore,
+      shelfItem: item,
     );
   }
 
@@ -327,16 +390,19 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
 
   /// 当前 tab 的可见条目：历史只按分类过滤、保持时间倒序；书架与收藏走
   /// 同一套排序 / 阅读状态 / 来源 / 分类投影（收藏先按 video/manju 过滤）。
-  List<_ShelfEntry> get _visibleEntries {
+  List<_ShelfEntry> get _visibleEntries => _visibleEntriesForTab(_tab);
+
+  /// 邻页预览只读取目标 tab 的投影，不提前切换当前索引或触发副作用。
+  List<_ShelfEntry> _visibleEntriesForTab(int tab) {
+    final category = _categoryForTab(tab);
     final view = ShelfViewStore.instance.state;
     final facts = ShelfFilterFacts(
       cachedContentKeys: _cachedContentKeys,
       cacheScanComplete: _cacheScanComplete,
     );
     final store = ShelfGroupStore.instance;
-    switch (_tab) {
+    switch (tab) {
       case 1:
-        final category = _category;
         return [
           for (final entry in _browseHistory)
             if (store.matchesKey(entry.contentKey, entry.author, category))
@@ -353,17 +419,22 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
           sort: view.sort,
           reading: view.filter,
           source: view.source,
-          category: _category,
+          category: category,
           facts: facts,
           categories: store,
         );
       default:
         return ShelfProjection.apply(
-          _shelf,
+          _shelfKindFilter == null
+              ? _shelf
+              : [
+                  for (final entry in _shelf)
+                    if (entry.item.kind == _shelfKindFilter) entry,
+                ],
           sort: view.sort,
           reading: view.filter,
           source: view.source,
-          category: _category,
+          category: category,
           facts: facts,
           categories: store,
         );
@@ -608,7 +679,11 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
     if (!confirmed || !mounted) return;
     final targets = [
       for (final entry in selected)
-        (contentId: entry.contentId, kind: entry.item.kind),
+        (
+          contentId: entry.contentId,
+          kind: entry.item.kind,
+          source: entry.item.source,
+        ),
     ];
     final removed = {for (final entry in selected) entry.selectionKey};
     // Same optimistic update as 移出书架: the rows leave the screen now, and a

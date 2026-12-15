@@ -4,13 +4,37 @@ part of '../reader_page.dart';
 extension _ReaderPagePreferences on _ReaderPageState {
   bool get _paged => _preferences.pageMode == ReaderPageMode.paged;
 
+  bool get _ownsDesktopShell =>
+      isWindowsDesktop &&
+      mounted &&
+      widget.chapters.isNotEmpty &&
+      (_routeCurrent || _ideasSheetOpen || _readerPanelOpen);
+
+  void _setDesktopSidebarOpen(bool open) {
+    if (_preferences.desktopSidebarOpen == open) return;
+    _preferencesDirty = true;
+    _setState(() {
+      _preferences = _preferences.copyWith(desktopSidebarOpen: open);
+    });
+    _syncDesktopShell();
+    if (_preferencesReady) {
+      unawaited(_savePreferences());
+    }
+  }
+
+  void _toggleDesktopSidebar() =>
+      _setDesktopSidebarOpen(!_preferences.desktopSidebarOpen);
+
   /// 阅读器自己的书架条目（issue #103）：详情页传了原 item 就用它，否则按本页
   /// 已有的书籍字段兜底。书架 key 是 `kind:id`，这里固定 'book'——漫画走自己的
   /// 阅读器（kind 'manga'），两者在书架上本就是两条。
   MediaItem get _shelfEntry =>
       widget.shelfItem ??
       MediaItem(
-        id: widget.bookId,
+        id: shuqiBookIdFromReaderId(widget.bookId) ?? widget.bookId,
+        source: shuqiBookIdFromReaderId(widget.bookId) != null
+            ? shuqiSourceId
+            : 'fanqie',
         title: widget.title,
         cover: widget.cover,
         author: '',
@@ -30,6 +54,9 @@ extension _ReaderPagePreferences on _ReaderPageState {
     if (oledActive()) return ReaderThemePreset.dark;
     return _preferences.themePreset;
   }
+
+  Color get _effectiveBackgroundColor =>
+      _displayPreferences.effectiveBackgroundColor;
 
   /// 排版用的偏好：墨水屏模式下把预设换成 eink，正文/标题才是 #000000。
   ///
@@ -114,6 +141,7 @@ extension _ReaderPagePreferences on _ReaderPageState {
         _dayTheme = preferences.themePreset;
       }
     });
+    _syncDesktopShell();
     if (_controlsVisible) _loadReaderMenuData();
     _syncSystemBars();
     _syncVolumeKeyEnabled();
@@ -191,9 +219,80 @@ extension _ReaderPagePreferences on _ReaderPageState {
   }
 
   void _showMessage(String message) {
-    ScaffoldMessenger.of(context)
-      ..clearSnackBars()
-      ..showSnackBar(SnackBar(content: Text(message)));
+    // Only the solid panel spans the viewport. The enclosing controls Column
+    // also contains the right-hand listen/video buttons and their empty space.
+    final classic = AppUiScope.isClassic(context);
+    if (classic) {
+      _readerNotice?.close();
+      _readerNotice = null;
+      _readerToastTimer?.cancel();
+      _readerNoticeClassic = true;
+      _setState(() {
+        _readerToastImmediateDismiss = false;
+        _readerToastMessage = message;
+      });
+      _readerToastTimer = Timer(const Duration(seconds: 2), () {
+        if (!mounted) return;
+        _setState(() {
+          _readerToastMessage = null;
+          _readerNoticeClassic = null;
+        });
+      });
+      return;
+    }
+    final capsule = _readerCapsuleKey.currentContext?.findRenderObject();
+    final hasCapsule =
+        capsule is RenderBox && capsule.hasSize && capsule.size.height > 0;
+    final controls = (hasCapsule ? _bottomControlsKey : _classicControlsKey)
+        .currentContext
+        ?.findRenderObject();
+    final clearance =
+        classic && _controlsVisible && controls is RenderBox && controls.hasSize
+        ? math
+              .min(
+                controls.size.height + 12,
+                math.max(12, MediaQuery.sizeOf(context).height - 160),
+              )
+              .toDouble()
+        : 12.0;
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.clearSnackBars();
+    final notice = messenger.showSnackBar(
+      SnackBar(
+        content: Text(message),
+        behavior: SnackBarBehavior.floating,
+        // Keep the notice centered even when it overlaps the listen button.
+        margin: EdgeInsets.fromLTRB(16, 0, 16, clearance),
+      ),
+    );
+    _readerNotice = notice;
+    _readerNoticeClassic = AppUiScope.isClassic(context);
+    unawaited(
+      notice.closed.then((_) {
+        if (identical(_readerNotice, notice)) {
+          _readerNotice = null;
+          _readerNoticeClassic = null;
+        }
+      }),
+    );
+  }
+
+  // Clear only this reader's short notice; actionable AI snackbars are owned
+  // by their original flow and remain available.
+  void _dismissReaderNotice() {
+    _readerNotice?.close();
+    _readerNotice = null;
+    _readerToastTimer?.cancel();
+    _readerToastTimer = null;
+    final hadToast = !_readerToastImmediateDismiss;
+    _readerToastImmediateDismiss = true;
+    _readerToastMessage = null;
+    _readerNoticeClassic = null;
+    if (hadToast && mounted) {
+      // didChangeDependencies is also a caller. Its own rebuild already
+      // schedules this element; setState here only marks the changed overlay.
+      _setState(() {});
+    }
   }
 
   void _changeBrightness(double value, {bool followSystem = false}) {
@@ -226,6 +325,7 @@ extension _ReaderPagePreferences on _ReaderPageState {
   }
 
   void _setControlsVisible(bool visible) {
+    if (visible != _controlsVisible) _dismissReaderNotice();
     if (!visible) {
       _cancelVideoOpen();
       _finishChapterPreview();
@@ -296,6 +396,7 @@ extension _ReaderPagePreferences on _ReaderPageState {
       // 刷新间隔改变时清零计数，避免沿用旧阈值导致久不刷新或立刻刷新。
       if (intervalChanged) _einkPageCounter = 0;
     });
+    _syncDesktopShell();
     _syncSystemBars();
     _syncVolumeKeyEnabled();
     unawaited(_device.keepScreenOn(_preferences.keepScreenOn));
@@ -305,6 +406,7 @@ extension _ReaderPagePreferences on _ReaderPageState {
 
   Future<void> _showTextReplacement() async {
     _readerPanelOpen = false;
+    _syncDesktopShell();
     _syncSystemBars();
     await Navigator.push<void>(
       context,
@@ -340,7 +442,9 @@ extension _ReaderPagePreferences on _ReaderPageState {
         onListeningSource: () => unawaited(_openListening()),
         initialSection: section,
         onPreviewChanged: _setSettingsPreview,
-        onMarks: () => unawaited(_showBookmarks()),
+        onMarks: AppUiScope.isClassic(context)
+            ? null
+            : () => unawaited(_showBookmarks()),
       );
     } finally {
       if (mounted) {
@@ -406,11 +510,17 @@ extension _ReaderPagePreferences on _ReaderPageState {
     final nextPreset = _preferences.themePreset == ReaderThemePreset.dark
         ? _dayTheme
         : ReaderThemePreset.dark;
-    _previewPreferences(_preferences.copyWith(themePreset: nextPreset));
+    _previewPreferences(
+      _preferences.copyWith(
+        themePreset: nextPreset,
+        clearCustomBackground: true,
+      ),
+    );
     unawaited(_savePreferences());
   }
 
   Future<void> _showDirectory() async {
+    if (AppUiScope.isClassic(context)) return _showClassicBookPanel();
     _readerPanelOpen = true;
     _setControlsVisible(false);
     Set<String> cachedIds = {};

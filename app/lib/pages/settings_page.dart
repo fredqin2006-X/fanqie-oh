@@ -30,64 +30,110 @@ import '../services/app_theme.dart';
 import '../services/app_theme_style.dart';
 import '../services/app_style_tokens.dart';
 import '../services/audio_preferences.dart';
+import '../models/audio_extra.dart';
+import '../services/drama_feature_preferences.dart';
 import '../services/desktop_platform.dart';
+import '../services/linux_platform.dart' show isLinuxDesktop;
 import '../services/native_player.dart';
 import '../services/player_layout_preferences.dart';
 import '../services/player_preferences.dart';
 import '../services/book_open_preferences.dart';
+import '../services/boss_key_preferences.dart';
 import '../services/drama_mute_preferences.dart';
 import '../services/haptic_preferences.dart';
 import '../services/library_store.dart';
 import '../widgets/desktop_settings_body.dart';
+import '../widgets/desktop_shell_scope.dart';
+import '../widgets/home/home_design.dart';
 import '../widgets/settings/settings_archive_rows.dart';
 import '../widgets/settings/settings_widgets.dart';
 import '../widgets/settings/classic_settings_icons.dart';
 import '../widgets/wenku/wenku_ui.dart';
 import 'about_page.dart';
 import 'api_service_page.dart';
+import 'boss_key_settings_page.dart';
 import 'cached_books_page.dart';
 import 'cached_dramas_page.dart';
 import 'library_backup_page.dart';
+import 'multi_device_sync_page.dart';
 import 'settings_category_page.dart';
 import 'system_tts_settings_page.dart';
 import 'text_replacement_page.dart';
 import 'theme_page.dart';
+import 'reader_preferences_page.dart';
 import 'ai_reading/settings/ai_settings_page.dart';
 
 /// Settings home: a list of category entries (PiliPlus multi-level
 /// navigation). Each category opens its own archive option page.
-class SettingsPage extends StatelessWidget {
+class SettingsPage extends StatefulWidget {
   const SettingsPage({super.key});
+
+  @override
+  State<SettingsPage> createState() => _SettingsPageState();
+}
+
+class _SettingsPageState extends State<SettingsPage> {
+  @override
+  void initState() {
+    super.initState();
+    if (isWindowsDesktop) DesktopShellState.enterSettings();
+  }
+
+  @override
+  void dispose() {
+    if (isWindowsDesktop) DesktopShellState.exitSettings();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
     // 开关读的是 ValueNotifier：先把持久化的值读出来，读到后自动重绘。
     unawaited(BookOpenPreferences.instance.load());
+    if (!isMediaDesktop) return _buildContent(context);
+    unawaited(BossKeyPreferences.instance.load());
+    return ListenableBuilder(
+      listenable: Listenable.merge([
+        BossKeyPreferences.instance.enabled,
+        BossKeyPreferences.instance.shortcut,
+      ]),
+      builder: (context, _) => _buildContent(context),
+    );
+  }
+
+  Widget _buildContent(BuildContext context) {
     final style = AppStyleTokens.of(context);
+    final bossKeyPrefs = BossKeyPreferences.instance;
+    final bossKeyValue = bossKeyPrefs.enabled.value
+        ? bossKeyPrefs.shortcut.value.formatLabel()
+        : '已关闭';
     final categories = <SettingsCategory>[
       SettingsCategory(
         icon: SettingsCategoryIcons.appearance,
         title: '外观',
-        subtitle: HapticPreferences.supported
+        subtitle: isMediaDesktop
+            ? '主题模式、OLED 纯黑'
+            : HapticPreferences.supported
             ? '主题模式、振动反馈、播放页布局'
             : '主题模式、OLED 纯黑、播放页布局',
         // 用 builder 而不是固定 items：切到深色 / 切回浅色后，分类页重建
         // 时会重新判定，OLED 行不必退出重进就能出现或消失。
-        // 播放页布局只在手机端有效（Windows 由 DesktopVideoChrome 承担）。
+        // 播放页布局只在手机端有效（Windows/Linux 由桌面播放器承担）。
         itemsBuilder: (context) => [
           _themeModeItem(),
+          _dramaFeatureItem(),
           if (HapticPreferences.supported) _hapticsItem(),
           if (isDarkAppearance(
             systemBrightness: MediaQuery.platformBrightnessOf(context),
           ))
             _oledModeItem(),
-          if (!isWindowsDesktop) _playerLayoutItem(),
+          if (!isMediaDesktop) _playerLayoutItem(),
         ],
       ),
       SettingsCategory(
         icon: CupertinoIcons.paintbrush,
         title: '主题',
         subtitle: '经典主题、档案主题',
+        value: AppThemeStyleStore.instance.value.label,
         pageBuilder: (_) => const ThemePage(),
         items: const [],
       ),
@@ -96,6 +142,15 @@ class SettingsPage extends StatelessWidget {
         title: '阅读',
         subtitle: '阅读入口、正文替换、AI 阅读优化',
         items: [
+          SettingsItem(
+            icon: LucideIcons.book_open_check,
+            title: '小说阅读器',
+            subtitle: '阅读背景、翻页、字体与版面',
+            onTap: (context, _) => Navigator.push(
+              context,
+              MaterialPageRoute(builder: (_) => const ReaderPreferencesPage()),
+            ),
+          ),
           _shelfDirectReaderItem(),
           _discoverDirectReaderItem(),
           SettingsItem(
@@ -121,10 +176,11 @@ class SettingsPage extends StatelessWidget {
       SettingsCategory(
         icon: SettingsCategoryIcons.listening,
         title: '听书',
-        subtitle: '后台播放、通知栏控制与系统朗读',
+        subtitle: '默认音色、后台播放与系统朗读',
         items: [
+          _defaultVoiceItem(),
           _backgroundAudioItem(),
-          if (!isWindowsDesktop) _audioRateEngineItem(),
+          if (!isMediaDesktop) _audioRateEngineItem(),
           SettingsItem(
             icon: CupertinoIcons.mic,
             title: '系统朗读',
@@ -136,22 +192,41 @@ class SettingsPage extends StatelessWidget {
           ),
         ],
       ),
-      SettingsCategory(
-        icon: SettingsCategoryIcons.drama,
-        title: '短剧',
-        subtitle: '播放',
-        items: [
-          _muteWhenColdStartItem(),
-          _defaultResolutionItem(),
-          if (!isWindowsDesktop) _floatingWindowItem(),
-          if (!isWindowsDesktop) _videoDecoderItem(),
-        ],
-      ),
+      if (!isLinuxDesktop)
+        SettingsCategory(
+          icon: SettingsCategoryIcons.drama,
+          title: '短剧',
+          subtitle: '播放',
+          items: [
+            _muteWhenColdStartItem(),
+            _defaultResolutionItem(),
+            if (!isMediaDesktop) _floatingWindowItem(),
+            if (!isMediaDesktop) _videoDecoderItem(),
+          ],
+        ),
+      if (isMediaDesktop)
+        SettingsCategory(
+          icon: SettingsCategoryIcons.bossKey,
+          title: '老板键',
+          subtitle: '全局快捷键隐藏窗口并暂停播放',
+          value: bossKeyValue,
+          pageBuilder: (_) => const BossKeySettingsPage(),
+          items: const [],
+        ),
       SettingsCategory(
         icon: SettingsCategoryIcons.data,
         title: '数据',
-        subtitle: '备份与恢复、缓存、阅读与播放历史',
+        subtitle: '多端同步、备份与恢复、缓存与历史',
         items: [
+          SettingsItem(
+            icon: Icons.sync,
+            title: '多端同步',
+            subtitle: '仅同步番茄收藏、阅读播放记录和已看剧集',
+            onTap: (context, _) => Navigator.push(
+              context,
+              MaterialPageRoute(builder: (_) => const MultiDeviceSyncPage()),
+            ),
+          ),
           SettingsItem(
             icon: CupertinoIcons.folder,
             title: '备份与导入',
@@ -173,7 +248,7 @@ class SettingsPage extends StatelessWidget {
           SettingsItem(
             icon: CupertinoIcons.play_rectangle,
             title: '短剧离线缓存',
-            subtitle: '短剧下载、离线播放和清理缓存',
+            subtitle: isLinuxDesktop ? '管理已下载文件和下载任务' : '短剧下载、离线播放和清理缓存',
             onTap: (context, _) => Navigator.push(
               context,
               MaterialPageRoute(builder: (_) => const CachedDramasPage()),
@@ -201,21 +276,13 @@ class SettingsPage extends StatelessWidget {
     // Keep the desktop body at one element path while switching themes: its
     // nested Navigator owns the theme picker and must not be recreated mid-tap.
     if (isWindowsDesktop) {
-      return WenkuPage(
-        header: _header(context),
-        child: Padding(
-          padding: EdgeInsets.only(
-            top:
-                MediaQuery.paddingOf(context).top + FrostedHeader.toolbarHeight,
-          ),
-          child: DesktopSettingsBody(
-            categories: style.isClassic
-                ? [
-                    for (final category in categories)
-                      _classicCategory(category),
-                  ]
-                : categories,
-          ),
+      final palette = HomePalette.of(context);
+      return Scaffold(
+        backgroundColor: palette.canvas,
+        body: DesktopSettingsBody(
+          categories: style.isClassic
+              ? [for (final category in categories) _classicCategory(category)]
+              : categories,
         ),
       );
     }
@@ -240,9 +307,8 @@ class SettingsPage extends StatelessWidget {
                     icon: category.icon,
                     iconTile: true,
                     title: category.title,
-                    subtitle: category.title == '主题'
-                        ? AppThemeStyleStore.instance.value.label
-                        : category.subtitle,
+                    subtitle: category.subtitle,
+                    value: category.value,
                     onTap: () => _openCategory(context, category),
                   ),
               ],
@@ -272,9 +338,7 @@ class SettingsPage extends StatelessWidget {
                   // The current theme is a value, not a control: it belongs
                   // next to the chevron, and the chevron has to land in the
                   // same place as every other row's.
-                  trailingText: categories[index].title == '主题'
-                      ? AppThemeStyleStore.instance.value.label
-                      : null,
+                  trailingText: categories[index].value,
                   onTap: () => _openCategory(context, categories[index]),
                 ),
               ],
@@ -290,6 +354,7 @@ class SettingsPage extends StatelessWidget {
         icon: classicSettingsIcon(category.title, category.icon),
         title: category.title,
         subtitle: category.subtitle,
+        value: category.value,
         items: category.items,
         itemsBuilder: category.itemsBuilder,
         pageBuilder: category.pageBuilder,
@@ -403,6 +468,60 @@ class SettingsPage extends StatelessWidget {
       }
     }
   }
+
+  SettingsItem _dramaFeatureItem() => SettingsItem(
+    icon: LucideIcons.clapperboard,
+    title: '短剧功能',
+    rowBuilder: (context) => ValueListenableBuilder<bool>(
+      valueListenable: DramaFeaturePreferences.instance.enabled,
+      builder: (context, enabled, _) => SettingsToggleRow(
+        icon: LucideIcons.clapperboard,
+        title: '短剧功能',
+        description: '关闭后隐藏短剧入口并停用短剧播放',
+        optimistic: false,
+        value: enabled,
+        onChanged: (value) async {
+          try {
+            await DramaFeaturePreferences.instance.setEnabled(value);
+          } catch (_) {
+            if (context.mounted) {
+              ScaffoldMessenger.of(
+                context,
+              ).showSnackBar(const SnackBar(content: Text('短剧设置保存失败，请重试')));
+            }
+          }
+        },
+      ),
+    ),
+  );
+
+  SettingsItem _defaultVoiceItem() => SettingsItem(
+    icon: CupertinoIcons.headphones,
+    title: '默认音色',
+    rowBuilder: (context) => ValueListenableBuilder<DefaultListeningVoice>(
+      valueListenable: AudioPreferences.instance.defaultVoice,
+      builder: (context, value, _) => GlassSettingMenu<DefaultListeningVoice>(
+        icon: CupertinoIcons.headphones,
+        label: '默认音色',
+        value: value,
+        options: {
+          for (final voice in DefaultListeningVoice.values) voice: voice.label,
+        },
+        reduceMotion: MediaQuery.disableAnimationsOf(context),
+        onChanged: (voice) async {
+          try {
+            await AudioPreferences.instance.setDefaultVoice(voice);
+          } catch (_) {
+            if (context.mounted) {
+              ScaffoldMessenger.of(
+                context,
+              ).showSnackBar(const SnackBar(content: Text('默认音色保存失败，请重试')));
+            }
+          }
+        },
+      ),
+    ),
+  );
 
   SettingsItem _hapticsItem() => SettingsItem(
     icon: CupertinoIcons.waveform,

@@ -19,9 +19,11 @@ import 'package:fqapp/services/app_theme.dart';
 import 'package:fqapp/services/digg_store.dart';
 import 'package:fqapp/services/drama_channel_preferences.dart';
 import 'package:fqapp/services/drama_mute_preferences.dart';
+import 'package:fqapp/services/player_panel_preferences.dart';
 import 'package:fqapp/services/player_preferences.dart';
 import 'package:fqapp/services/quality_memory.dart';
 import 'package:fqapp/services/shelf_store.dart';
+import 'package:fqapp/services/shell_visibility.dart';
 import 'package:fqapp/services/swipe_guide_store.dart';
 import 'package:fqapp/widgets/player/playlet_danmaku_layer.dart';
 
@@ -201,6 +203,9 @@ void main() {
   setUp(() async {
     QualityMemory.clearForTesting();
     SharedPreferences.setMockInitialValues({});
+    // shellVisibleTab 是进程级单例：别的用例 pump 过壳层会残留一个下标，
+    // 本页再直接 pump 单个页面时会被判成「隐藏」而不自动起播。每个用例开头复位。
+    resetShellVisibility();
     // 频道选择是进程级静态态：别的用例切过频道会带进本页的冷启动恢复。
     DramaChannelPreferences.reset();
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
@@ -279,7 +284,7 @@ void main() {
   testWidgets('inactive keeps the feed playing, hidden pauses it', (
     tester,
   ) async {
-    final session = _Session();
+    final session = _Session()..episodeCount = 3;
     await _mount(tester, session);
     final player = session.players.single;
     expect(player.isPlaying, isTrue);
@@ -289,6 +294,13 @@ void main() {
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
     await _flush(tester);
     expect(player.isPlaying, isFalse);
+    player.emitCompleted();
+    await _flush(tester);
+    expect(
+      session.players,
+      hasLength(1),
+      reason: 'a completion while hidden must not advance playback',
+    );
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     await _flush(tester);
     expect(player.isPlaying, isTrue);
@@ -632,7 +644,10 @@ void main() {
     await _mount(tester, session);
     final player = session.players.single;
 
-    await tester.pumpWidget(session.app(tickerEnabled: false));
+    // 可见性由壳层的 shellVisibleTab 广播（DramaPage 默认 shellIndex=1），
+    // 不再靠 TickerMode 翻转——后者会让整页 didChangeDependencies → 重建。
+    // 广播一个别的下标 = 本页被壳层切走。
+    shellVisibleTab.value = 0;
     await _flush(tester);
 
     expect(player.calls, contains('pause'));
@@ -640,7 +655,8 @@ void main() {
     expect(player.disposed, isFalse);
     expect(session.players, hasLength(1));
 
-    await tester.pumpWidget(session.app());
+    // 切回本页下标：恢复播放，同样不重建播放器。
+    shellVisibleTab.value = 1;
     await _flush(tester);
     expect(player.isPlaying, isTrue);
     expect(session.players, hasLength(1));
@@ -673,7 +689,15 @@ void main() {
     historyWrite.complete();
     await _flush(tester);
     await tester.tap(find.text('推荐'));
-    await _flush(tester);
+    // 切回推荐会触发横向 pager 的 260ms 到位动画，_channelScrolling 要等动画
+    // 结束的 ScrollEnd 才放行起播；单帧 _flush 只推进 ~16ms 等不到。把这段动画
+    // 时间逐帧泵过去（与真机「点选频道后最多 260ms 才恢复内联播放」一致），
+    // 并 flush 让新剧内容异步落地；到位并新建播放器即停。
+    await tester.pump();
+    for (var i = 0; i < 8 && session.players.length < 2; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+      await _flush(tester);
+    }
     expect(dramaLightPageNotifier.value, isFalse);
     expect(session.players, hasLength(2));
     expect(session.players.last.isPlaying, isTrue);
@@ -913,6 +937,8 @@ void main() {
     // store 是进程级单例，前面用例已把 `_loaded` 置位；不 reset 就读不到
     // 这份 mock 初值（整文件跑挂、单跑过的根因）。
     DramaMutePreferences.instance.resetForTest();
+    PlayerPanelPreferences.resetVolumeForTesting();
+    addTearDown(PlayerPanelPreferences.resetVolumeForTesting);
     final session = _Session(hasFirstFrame: true);
     await _mount(tester, session);
     await _flush(tester);
@@ -922,10 +948,13 @@ void main() {
 
     await tester.tap(find.byKey(const Key('drama_mute_hint')));
     await _flush(tester);
-    expect(session.players.single.calls, contains('volume:1.0'));
+    // 从未选过音量：解除静音落在 50%，不跳到系统满音量。
+    expect(session.players.single.calls, contains('volume:0.5'));
     expect(find.byKey(const Key('drama_mute_hint')), findsNothing);
     expect(find.text('已开启声音'), findsOneWidget);
     expect(tester.takeException(), isNull);
+    // 让音量落盘的 400ms 防抖计时器走完（Flutter 3.44 先查计时器再跑 tearDown）。
+    await tester.pump(const Duration(milliseconds: 400));
   });
 
   testWidgets('更多面板清晰度换档回跳进度，并等待新档尺寸后再显示', (tester) async {

@@ -23,7 +23,8 @@ export class SecureKeyPlugin implements FlutterPlugin, MethodCallHandler {
   private readonly encoder: util.TextEncoder = new util.TextEncoder();
 
   private isCredential(key: string): boolean {
-    return /^fqapp_ai_credential_[A-Za-z0-9_-]{1,128}$/.test(key) || key === 'fqapp.webdav.config.v1';
+    return /^fqapp_ai_credential_[A-Za-z0-9_-]{1,128}$/.test(key) || key === 'fqapp.webdav.config.v1' ||
+      key === 'fqapp.multi-device-sync.config.v1' || key === 'fqapp.multi-device-sync.providers.v1';
   }
 
   getUniqueClassName(): string { return 'FqSecureKeyPlugin'; }

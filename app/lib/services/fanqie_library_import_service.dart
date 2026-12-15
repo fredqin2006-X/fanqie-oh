@@ -6,9 +6,12 @@ import 'package:flutter/services.dart';
 import '../models/fanqie_library_capture.dart';
 import '../models/fanqie_library_import.dart';
 import '../models/media_item.dart';
+import '../models/shelf_identity.dart';
 import 'api_client.dart';
+import 'app_log.dart';
 import 'backend_transport.dart';
 import 'library_store.dart';
+import 'shelf_group_store.dart';
 import 'shelf_store.dart';
 
 class FanqieImportPreview {
@@ -16,12 +19,37 @@ class FanqieImportPreview {
   final int matched;
   final int unresolved;
   final int skipped;
+  final Set<String> shelfIds;
+  final bool hasShelfSource;
+  final bool shelfSourceFailed;
+
+  /// Shelf book id → Fanqie folder name (issue #3).
+  final Map<String, String> shelfFolders;
+
   const FanqieImportPreview(
     this.records,
     this.matched,
     this.unresolved,
-    this.skipped,
-  );
+    this.skipped, {
+    this.shelfIds = const {},
+    this.hasShelfSource = false,
+    this.shelfSourceFailed = false,
+    this.shelfFolders = const {},
+  });
+
+  List<Map<String, dynamic>> get shelfRecords => [
+    for (final record in records)
+      if (shelfIds.contains(record['id'])) record,
+  ];
+
+  int get shelfCount => shelfRecords.length;
+
+  List<Map<String, dynamic>> get previewRecords => [
+    for (final record in records)
+      if (shelfIds.contains(record['id'])) record,
+    for (final record in records)
+      if (!shelfIds.contains(record['id'])) record,
+  ];
 }
 
 class FanqieLibraryImportService {
@@ -119,29 +147,63 @@ class FanqieLibraryImportService {
       }
     });
     checkCancelled();
-    return FanqieImportPreview(records, matched, unresolved, parser.skipped);
+    return FanqieImportPreview(
+      records,
+      matched,
+      unresolved,
+      parser.skipped,
+      shelfIds: parser.shelfIds,
+      hasShelfSource: parser.hasShelfSource,
+      shelfSourceFailed: parser.shelfSourceFailed,
+      shelfFolders: parser.shelfFolders,
+    );
   }
 
-  Future<({int shelf, int history})> merge(FanqieImportPreview preview) async {
-    if (!ShelfStore.instance.isReady) throw StateError('书架尚未初始化');
+  Future<({int shelf, int history, int groups, int grouped})> merge(
+    FanqieImportPreview preview,
+  ) async {
+    final shelfRecords = preview.shelfRecords;
+    if (shelfRecords.isNotEmpty && !ShelfStore.instance.isReady) {
+      throw StateError('书架尚未初始化');
+    }
     final history = await LibraryStore.instance.mergeFanqie(preview.records);
-    final shelf = await ShelfStore.instance.mergeFanqie([
-      for (final record in preview.records)
-        ShelfRecord(
-          item: MediaItem(
-            id: record['id'] as String,
-            title: (record['title'] as String).isEmpty
-                ? '未知作品'
-                : record['title'] as String,
-            cover: record['cover'] as String,
-            author: record['author'] as String,
-            ep: record['ep'] as String? ?? '',
-            kind: 'book',
-            badge: '',
-          ),
-          addedAt: DateTime.fromMillisecondsSinceEpoch(record['time'] as int),
-        ),
-    ]);
-    return (shelf: shelf, history: history);
+    final shelf = shelfRecords.isEmpty
+        ? 0
+        : await ShelfStore.instance.mergeFanqie([
+            for (final record in shelfRecords)
+              ShelfRecord(
+                item: MediaItem(
+                  id: record['id'] as String,
+                  title: (record['title'] as String).isEmpty
+                      ? '未知作品'
+                      : record['title'] as String,
+                  cover: record['cover'] as String,
+                  author: record['author'] as String,
+                  ep: record['ep'] as String? ?? '',
+                  kind: 'book',
+                  badge: '',
+                ),
+                addedAt: DateTime.fromMillisecondsSinceEpoch(
+                  record['time'] as int,
+                ),
+              ),
+          ]);
+    var groups = 0;
+    var grouped = 0;
+    final folders = preview.shelfFolders;
+    if (folders.isNotEmpty && ShelfGroupStore.instance.isReady) {
+      try {
+        final filed = await ShelfGroupStore.instance.fileIntoNamedGroups({
+          for (final entry in folders.entries)
+            ShelfIdentity.contentKeyFor('book', entry.key): entry.value,
+        });
+        groups = filed.groups;
+        grouped = filed.assignments;
+      } catch (error, stack) {
+        // Groups are an extra; the shelf and history merge already succeeded.
+        AppLog.w('fanqie_import', '按番茄书架文件夹建立分组失败', error: error, stack: stack);
+      }
+    }
+    return (shelf: shelf, history: history, groups: groups, grouped: grouped);
   }
 }

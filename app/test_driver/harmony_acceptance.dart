@@ -3,12 +3,16 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:developer' as developer;
+import 'dart:io';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:fqapp/main.dart' as original;
+import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/pages/settings_page.dart';
 import 'package:fqapp/pages/about_page.dart';
+import 'package:fqapp/pages/multi_device_sync_page.dart';
 import 'package:fqapp/pages/reader_page.dart';
 import 'package:fqapp/pages/webdav_sync_page.dart';
 import 'package:fqapp/services/app_theme_style.dart';
@@ -17,6 +21,10 @@ import 'package:fqapp/services/native_player.dart';
 import 'package:fqapp/services/reader_device.dart';
 import 'package:fqapp/services/system_tts.dart';
 import 'package:fqapp/services/imported_book_store.dart';
+import 'package:fqapp/services/shelf_group_store.dart';
+import 'package:fqapp/services/shelf_store.dart';
+import 'package:fqapp/services/sync/multi_device_sync_service.dart';
+import 'package:fqapp/services/sync/sync_settings_store.dart';
 
 NativePlayer? _player;
 ReaderDevice? _reader;
@@ -54,6 +62,37 @@ Future<Map<String, Object?>> _run(Map<String, String> args) async {
       final matched = await storage.read(key) == fixture;
       await storage.delete(key);
       return {'ok': matched && await storage.read(key) == null};
+    case 'secureSyncRoundTrip':
+      // The multi-device sync keys must pass the native key whitelist.
+      const storage = HarmonySecureKeyStorage();
+      for (final key in const [
+        'fqapp.multi-device-sync.config.v1',
+        'fqapp.multi-device-sync.providers.v1',
+      ]) {
+        if (await storage.read(key) != null) {
+          return {'ok': false, 'reason': 'existing sync configuration'};
+        }
+        const fixture = '{"provider":"webdav","password":"synthetic"}';
+        await storage.write(key, fixture);
+        final matched = await storage.read(key) == fixture;
+        await storage.delete(key);
+        if (!matched || await storage.read(key) != null) return {'ok': false};
+      }
+      return {'ok': true};
+    case 'shelfSet':
+      await _setShelf(jsonDecode(args['items']!) as List);
+      return {'ok': true, 'shelf': _shelfTitles()};
+    case 'shelfDump':
+      return {
+        'ok': true,
+        'shelf': _shelfTitles(),
+        'groups': ShelfGroupStore.instance.groups.values.toList(),
+      };
+    case 'webdavPreview':
+    case 'webdavConnect':
+    case 'webdavSync':
+    case 'webdavStop':
+      return _webdav(args);
     case 'uiPage':
       final navigator = _navigator();
       navigator.popUntil((route) => route.isFirst);
@@ -61,6 +100,7 @@ Future<Map<String, Object?>> _run(Map<String, String> args) async {
         'settings' => const SettingsPage(),
         'about' => const AboutPage(),
         'webdav' => const WebDavSyncPage(),
+        'sync' => const MultiDeviceSyncPage(),
         'reader' => await _readerFixture(),
         'home' => null,
         _ => throw ArgumentError('Unsupported UI page'),
@@ -203,6 +243,98 @@ Future<Map<String, Object?>> _run(Map<String, String> args) async {
             'error': _player!.lastError != null,
           },
     'ttsEvents': List<String>.of(_ttsEvents),
+  };
+}
+
+/// Accepts the self-signed certificate of the loopback fixture server only.
+class _LoopbackTls extends HttpOverrides {
+  @override
+  HttpClient createHttpClient(SecurityContext? context) =>
+      super.createHttpClient(context)
+        ..badCertificateCallback = (_, host, _) => host == '127.0.0.1';
+}
+
+const _fixturePrefix = '99000';
+
+Map<String, String> _shelfTitles() => {
+  for (final record in ShelfStore.instance.records())
+    if (record.item.id.startsWith(_fixturePrefix))
+      record.item.id: record.item.title,
+};
+
+/// Replaces only the synthetic fixture books; any other record is kept.
+Future<void> _setShelf(List<dynamic> items) async {
+  final shelf = ShelfStore.instance;
+  await shelf.removeKeys([
+    for (final record in shelf.records())
+      if (record.item.id.startsWith(_fixturePrefix))
+        ShelfStore.keyOf(record.item),
+  ]);
+  final folders = <String, String>{};
+  for (final raw in items.cast<Map<String, dynamic>>()) {
+    final id = raw['id'] as String;
+    if (!id.startsWith(_fixturePrefix)) throw ArgumentError('Fixture id');
+    final item = MediaItem(
+      id: id,
+      title: raw['title'] as String,
+      cover: '',
+      author: '',
+      badge: '',
+      ep: '',
+      kind: 'book',
+    );
+    await shelf.restoreAll([
+      ShelfRecord(
+        item: item,
+        addedAt: DateTime.fromMillisecondsSinceEpoch(raw['at'] as int),
+      ),
+    ]);
+    if (raw['group'] case final String group) {
+      folders[ShelfStore.keyOf(item)] = group;
+    }
+  }
+  if (folders.isNotEmpty) {
+    await ShelfGroupStore.instance.fileIntoNamedGroups(folders);
+  }
+}
+
+Future<Map<String, Object?>> _webdav(Map<String, String> args) async {
+  HttpOverrides.global = _LoopbackTls();
+  final service = MultiDeviceSyncService.instance;
+  await service.initialize();
+  final config = {
+    'provider': 'webdav',
+    'endpoint': 'https://127.0.0.1:19443/dav/',
+    'username': args['user'] ?? 'fixture',
+    'password': 'synthetic',
+    'enabled': 'true',
+    if (args['preferLocal'] == 'true') syncPreferLocalKey: 'true',
+  };
+  Map<String, Object?>? counts;
+  if (args['action'] == 'webdavPreview' || args['action'] == 'webdavConnect') {
+    final preview = await service.previewWebDav(config);
+    counts = {
+      'cloud': preview.cloudShelf,
+      'local': preview.localShelf,
+      'merged': preview.mergedShelf,
+      'localRemovals': preview.localRemovals,
+    };
+    if (args['action'] == 'webdavConnect') {
+      await service.configure({...config, 'webdavPreview': preview.revision});
+      await service.sync();
+    }
+  } else if (args['action'] == 'webdavSync') {
+    await service.sync();
+  } else {
+    await service.setAutoSync(false);
+  }
+  return {
+    'ok': true,
+    'preview': ?counts,
+    'status': service.status,
+    'enabled': service.enabled,
+    'preferLocalPending': service.config[syncPreferLocalKey] == 'true',
+    'shelf': _shelfTitles(),
   };
 }
 

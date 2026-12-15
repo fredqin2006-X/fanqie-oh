@@ -1,5 +1,7 @@
 import 'dart:convert';
+
 import 'package:flutter/foundation.dart';
+
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -31,8 +33,14 @@ void main() {
     debugDefaultTargetPlatformOverride = TargetPlatform.linux;
     addTearDown(() => debugDefaultTargetPlatformOverride = null);
     await storage.write(SecureKeyProvider.hiveBoxKeyName, 'malformed');
-    await expectLater(EncryptedHive.openBox(Hive, 'no_key', keys: keys), throwsStateError);
-    await expectLater(EncryptedHive.openLazyBox(Hive, 'no_key_lazy', keys: keys), throwsStateError);
+    await expectLater(
+      EncryptedHive.openBox(Hive, 'no_key', keys: keys),
+      throwsStateError,
+    );
+    await expectLater(
+      EncryptedHive.openLazyBox(Hive, 'no_key_lazy', keys: keys),
+      throwsStateError,
+    );
     expect(dir.listSync().whereType<File>(), isEmpty);
   });
 

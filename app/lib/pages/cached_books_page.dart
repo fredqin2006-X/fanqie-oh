@@ -24,6 +24,7 @@ import '../services/api_client.dart';
 import '../services/book_txt_export.dart';
 import '../services/chapter_cache_store.dart';
 import '../services/library_store.dart';
+import '../services/shuqi_reader_source.dart';
 import '../widgets/app_ui/app_ui_scope.dart';
 import '../widgets/cache/cache_list_anchor.dart';
 import '../widgets/cache/cache_page_widgets.dart';
@@ -37,10 +38,17 @@ class CachedBooksPage extends StatefulWidget {
   final ChapterCacheStore? cacheStore;
   final ReaderStore? readerStore;
 
-  /// 导出时重取的目录与正文加载器、以及落点；都缺省走实时实现，
+  /// 导出时重取的目录、缓存缺章时的正文加载器与落点；
   /// 注入后测试可完全离线（与详情页的 loader 注入同一套路）。
   final Future<List<Chapter>> Function(String bookId)? exportDirectoryLoader;
   final Future<String> Function(Chapter chapter)? exportChapterLoader;
+
+  /// Shuqi exports have separate loaders so a missing override can never
+  /// dispatch a source-qualified cache ID through the Fanqie endpoints.
+  final Future<Map<String, dynamic>> Function(String bookId)?
+  exportShuqiTocLoader;
+  final Future<Map<String, dynamic>> Function(String bookId, String chapterId)?
+  exportShuqiChapterLoader;
   final TxtSink? exportSink;
 
   const CachedBooksPage({
@@ -49,6 +57,8 @@ class CachedBooksPage extends StatefulWidget {
     this.readerStore,
     this.exportDirectoryLoader,
     this.exportChapterLoader,
+    this.exportShuqiTocLoader,
+    this.exportShuqiChapterLoader,
     this.exportSink,
   });
 
@@ -194,16 +204,66 @@ class _CachedBooksPageState extends State<CachedBooksPage> {
     return [for (final volume in volumes) ...volume];
   }
 
+  Future<String> _loadExportChapter(
+    CachedBook book,
+    Chapter chapter, {
+    String? shuqiId,
+    required bool Function() isActive,
+  }) async {
+    if (!isActive()) throw StateError('导出已取消');
+    String? cachedBody;
+    try {
+      final cached = await _store.read(
+        bookId: book.id,
+        chapterId: chapter.itemId,
+      );
+      if (cached != null &&
+          exportChapterBody(cached, chapterTitle: chapter.title) != null) {
+        cachedBody = cached;
+      }
+    } catch (_) {
+      // Damaged or unavailable cache falls back only to its original source.
+    }
+    // Cache reads may outlive cancellation. Do not start a missing chapter's
+    // network request after this export has been cancelled or replaced.
+    if (!isActive()) throw StateError('导出已取消');
+    if (cachedBody != null) return cachedBody;
+    if (shuqiId == null) {
+      return (widget.exportChapterLoader ??
+          (chapter) => ApiClient.instance.contentText(chapter.itemId))(chapter);
+    }
+    return loadShuqiChapter(
+      shuqiId,
+      chapter,
+      loader: widget.exportShuqiChapterLoader,
+    );
+  }
+
   /// Starts one whole-book export at a time. Its row can cancel fetching, but
   /// must wait for the platform result once saving begins.
   void _startExport(CachedBook book) {
     if (_export != null) return;
-    final export = BookTxtExport(
-      directoryLoader: widget.exportDirectoryLoader ?? _loadExportDirectory,
-      // 取文只经 ApiClient：CRIT-005 要求业务请求都过它的 _get 漏斗。
-      chapterLoader:
-          widget.exportChapterLoader ??
-          (chapter) => ApiClient.instance.contentText(chapter.itemId),
+    final shuqiId = shuqiBookIdFromReaderId(book.id);
+    if (book.id.startsWith('shuqi:') && shuqiId == null) {
+      _snack('书旗缓存标识无效，请删除后重新缓存');
+      return;
+    }
+    late final BookTxtExport export;
+    export = BookTxtExport(
+      directoryLoader: shuqiId == null
+          ? widget.exportDirectoryLoader ?? _loadExportDirectory
+          : (_) => loadShuqiDirectory(
+              shuqiId,
+              loader: widget.exportShuqiTocLoader,
+            ),
+      // Both sources reuse only their own readable cache; a fresh TOC includes
+      // new chapters, whose requests still pass through ApiClient's funnel.
+      chapterLoader: (chapter) => _loadExportChapter(
+        book,
+        chapter,
+        shuqiId: shuqiId,
+        isActive: () => identical(_export, export) && export.value.running,
+      ),
       sink: widget.exportSink ?? const PlatformTxtSink(),
     );
     export.addListener(_onExportChanged);
@@ -237,6 +297,9 @@ class _CachedBooksPageState extends State<CachedBooksPage> {
       SnackBar(content: Text(message), duration: const Duration(seconds: 4)),
     );
   }
+
+  String _sourceLabel(CachedBook book) =>
+      book.id.startsWith('shuqi:') ? '书旗' : '番茄';
 
   Color _deleteColor(BuildContext context) =>
       HomePalette.of(context).eink ? Colors.black : ShelfTokens.deleteRed;
@@ -272,7 +335,7 @@ class _CachedBooksPageState extends State<CachedBooksPage> {
         else
           IconButton(
             key: Key('cached_book_export_$bookId'),
-            tooltip: '导出 TXT 到系统「下载」',
+            tooltip: '导出 TXT 文件',
             onPressed: _export == null ? () => _startExport(item.book) : null,
             icon: Icon(LucideIcons.download, size: 20, color: muted),
           ),
@@ -359,6 +422,7 @@ class _CachedBooksPageState extends State<CachedBooksPage> {
                       ),
                       const SizedBox(height: 7),
                       AppText(
+                        '${_sourceLabel(item.book)} · '
                         '${item.stats.chapterCount}/'
                         '${item.book.chapters.length} 章'
                         ' · ${formatCacheBytes(item.stats.byteCount)}',
@@ -412,6 +476,7 @@ class _CachedBooksPageState extends State<CachedBooksPage> {
             iconTile: true,
             title: item.book.title,
             subtitle:
+                '${_sourceLabel(item.book)} · '
                 '${item.stats.chapterCount}/'
                 '${item.book.chapters.length} 章'
                 ' · ${formatCacheBytes(item.stats.byteCount)}',

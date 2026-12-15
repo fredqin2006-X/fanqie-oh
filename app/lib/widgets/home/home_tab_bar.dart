@@ -17,9 +17,10 @@ const homeCategories = [
   HomeCategory('漫剧'),
   HomeCategory('漫画'),
   HomeCategory('听书'),
+  HomeCategory('短篇'),
 ];
 
-/// 六个媒介分类固定在顶部；保留名称和下划线，不再重复分区的编号层级。
+/// 七个媒介分类固定在顶部；保留名称和下划线，不再重复分区的编号层级。
 class HomeTabBar extends StatelessWidget {
   static const double sidePadding = 16;
   static const double tabSpacing = 22;
@@ -30,11 +31,21 @@ class HomeTabBar extends StatelessWidget {
   final ValueChanged<int> onSelect;
   final List<HomeCategory> categories;
 
+  /// The live horizontal swipe progress: -1 is the previous tab, 0 the current
+  /// one, 1 the next one. See [ClassicHomeTabBar.progress].
+  ///
+  /// **只有经典主题（[ClassicHomeTabBar]）会消费它**：档案风格的标签条是
+  /// 每个标签自己带一条下划线，横滑时不做跟手位移，这里仅透传、不参与布局。
+  final double? progress;
+  final bool showBottomBorder;
+
   const HomeTabBar({
     super.key,
     required this.selectedIndex,
     required this.onSelect,
     this.categories = homeCategories,
+    this.progress,
+    this.showBottomBorder = true,
   });
 
   @override
@@ -44,6 +55,7 @@ class HomeTabBar extends StatelessWidget {
         selectedIndex: selectedIndex,
         onSelect: onSelect,
         categories: categories,
+        progress: progress,
       );
     }
     final palette = HomePalette.of(context);
@@ -53,7 +65,9 @@ class HomeTabBar extends StatelessWidget {
     return Container(
       decoration: BoxDecoration(
         color: palette.canvas,
-        border: Border(bottom: BorderSide(color: palette.line, width: 1)),
+        border: showBottomBorder
+            ? Border(bottom: BorderSide(color: palette.line, width: 1))
+            : null,
       ),
       child: SingleChildScrollView(
         scrollDirection: Axis.horizontal,

@@ -10,7 +10,7 @@ part of '../shuqi_detail_page.dart';
 /// Display only. It reads the same `_book` / `_toc` / loader state as the 档案
 /// layout, and the chapter rows stay a lazy `SliverList` so a 400+ chapter 书旗
 /// catalogue still builds only what is on screen. Opening a chapter keeps the
-/// read-only `shuqi:<id>` namespace and store from `_openChapter`.
+/// `shuqi:<id>` namespace and local progress store from `_openChapter`.
 extension _ShuqiDetailClassic on _ShuqiDetailPageState {
   Widget _buildClassicPage(BuildContext context, HomePalette palette) {
     return Scaffold(
@@ -162,9 +162,10 @@ extension _ShuqiDetailClassic on _ShuqiDetailPageState {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
+                    // #477：书名与作者可长按复制（交互取舍见 CopyableText）。
+                    CopyableText(
                       book.name.isEmpty ? _title : book.name,
-                      key: const Key('shuqi-book-title'),
+                      textKey: const Key('shuqi-book-title'),
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
@@ -176,7 +177,7 @@ extension _ShuqiDetailClassic on _ShuqiDetailPageState {
                     ),
                     if (book.author.isNotEmpty) ...[
                       const SizedBox(height: 6),
-                      Text(
+                      CopyableText(
                         book.author,
                         style: TextStyle(color: palette.muted, fontSize: 12.5),
                       ),
@@ -199,12 +200,12 @@ extension _ShuqiDetailClassic on _ShuqiDetailPageState {
                       key: const Key('shuqi-read-button'),
                       onPressed: chapters.isEmpty
                           ? null
-                          : () => unawaited(_openChapter(0)),
+                          : () => unawaited(_openReading()),
                       style: detailPrimaryButtonStyle(
                         palette,
                         minimumSize: const Size(110, 40),
                       ),
-                      child: const Text('开始阅读'),
+                      child: Text(_readLabel),
                     ),
                   ],
                 ),
@@ -213,9 +214,10 @@ extension _ShuqiDetailClassic on _ShuqiDetailPageState {
           ),
           if (book.intro.isNotEmpty) ...[
             const SizedBox(height: 14),
-            Text(
+            // #477：简介长按复制全文（折叠的 6 行只是显示上限）。
+            CopyableText(
               book.intro,
-              key: const Key('shuqi-intro'),
+              textKey: const Key('shuqi-intro'),
               maxLines: 6,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(color: palette.ink, fontSize: 13, height: 1.6),

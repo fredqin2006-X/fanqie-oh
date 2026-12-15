@@ -414,6 +414,70 @@ class ShelfGroupStore implements ShelfCategoryMatcher {
     });
   }
 
+  /// Fanqie import (issue #3): files books into groups named after their
+  /// Fanqie bookshelf folders. Fills gaps only — a book the user already filed
+  /// (including an explicit 未分类) keeps its place, same-name groups are
+  /// reused, and folders beyond the group limits are skipped, not failed.
+  Future<ShelfGroupMerge> fileIntoNamedGroups(Map<String, String> nameByKey) {
+    return _organize(() async {
+      final box = _requireBox();
+      final next = _copyOrganization(exportOrganization());
+      final nextGroups = next['groups'] as Map<String, dynamic>;
+      final nextAssignments = next['assignments'] as Map<String, dynamic>;
+      final idByName = <String, String>{
+        for (final entry in groups.entries) entry.value: entry.key,
+      };
+      var visible = idByName.length;
+      var addedGroups = 0;
+      var addedAssignments = 0;
+      final at = _stamp();
+      for (final entry in nameByKey.entries) {
+        final key = entry.key;
+        if (ShelfIdentity.parseContentKey(key) == null ||
+            ShelfIdentity.isLocalContentKey(key)) {
+          continue;
+        }
+        final prior = nextAssignments[key];
+        if (prior is Map) {
+          final group = prior['group'];
+          if (group == unfiled ||
+              (group is String && _visibleIn(nextGroups, group))) {
+            continue;
+          }
+        }
+        final name = entry.value.trim();
+        if (name.isEmpty || name.length > 30) continue;
+        var id = idByName[name];
+        if (id == null) {
+          if (visible >= maxVisibleGroups ||
+              nextGroups.length >= maxGroupRecords) {
+            continue;
+          }
+          var candidate = _newGroupId();
+          while (nextGroups.containsKey(candidate)) {
+            candidate = _newGroupId();
+          }
+          id = candidate;
+          nextGroups[id] = {'name': name, 'at': at, 'deleted': false};
+          idByName[name] = id;
+          visible++;
+          addedGroups++;
+        }
+        if (!nextAssignments.containsKey(key) &&
+            nextAssignments.length >= maxAssignments) {
+          continue;
+        }
+        nextAssignments[key] = {'group': id, 'at': at};
+        addedAssignments++;
+      }
+      if (addedGroups == 0 && addedAssignments == 0) {
+        return (groups: 0, assignments: 0);
+      }
+      await _commit(box, next);
+      return (groups: addedGroups, assignments: addedAssignments);
+    });
+  }
+
   @visibleForTesting
   Future<void> whenIdle() async {
     try {

@@ -5,17 +5,19 @@ import 'package:http/http.dart' as http;
 
 import 'api_client.dart';
 import 'native_player.dart';
-import 'video_catalogue.dart';
 
 /// User-facing explanations only. Raw exceptions can contain signed video URLs
 /// or backend response bodies and must never become the on-screen message.
 enum PlaybackIssue {
-  offline('此集尚未缓存', '当前离线，请联网后播放或缓存此集，也可以选择已缓存的剧集。'),
   network('网络连接异常', '请检查 Wi-Fi 或移动网络，连接正常后重试。'),
   timeout('加载超时', '网络或视频响应较慢，请稍后重试。'),
   unavailable('视频暂时无法播放', '播放地址可能已失效，可以重试获取新地址，或切换其他剧集。'),
   service('播放服务暂时不可用', '请稍后重试，或先观看其他剧集。'),
   decoding('视频解析失败', '视频格式可能不受支持，可以重试或切换其他剧集。'),
+  unsupportedCodec(
+    '该集暂不支持播放',
+    '这一集只提供当前客户端无法解码的视频编码（bytevc2），重试也无法播放，请先观看其他剧集。',
+  ),
   unknown('播放失败', '请重试，或切换其他剧集。'),
   empty('暂无可播放剧集', '返回后试试其他作品。');
 
@@ -24,8 +26,19 @@ enum PlaybackIssue {
 
   const PlaybackIssue(this.title, this.message);
 
+  /// Rust 核心编码门的拒绝文案（`rust/src/endpoints/video.rs` 的
+  /// `VideoSourceResolution::CodecRejected` 分支）：上游这一集只给了 bytevc2，
+  /// 没有可解码的版本。它和普通 500 同状态码，只能按文案区分；
+  /// `test/rust_host_integration_test.dart` 钉住了两侧一致。
+  static const unsupportedCodecError = '该视频暂不支持播放';
+
+  /// 结论是确定的：换地址、换档位重试都拿不到能解码的流。
+  bool get retryable => this != unsupportedCodec;
+
   static PlaybackIssue fromError(Object error) {
-    if (error is OfflineEpisodeUnavailable) return offline;
+    if (error is ApiException && error.message == unsupportedCodecError) {
+      return unsupportedCodec;
+    }
     if (error is TimeoutException) return timeout;
     if (error is NativePlaybackException) {
       final status = error.httpStatusCode;

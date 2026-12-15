@@ -3,7 +3,8 @@
 //                                   control, current/cached row labels)
 //
 // fqapp keeps its own sheet route, debounced filtering, reversed projection,
-// itemExtent and fast-scroll handle. Available Chapter.volumeName metadata now
+// fixed row extents (volume headers keep a shorter stride) and fast-scroll
+// handle. Available Chapter.volumeName metadata now
 // drives the upstream volume headers/collapse; a single unlabelled group stays
 // flat. Display rows retain the original chapter indices in either order.
 //
@@ -19,6 +20,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/cupertino.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 
@@ -31,6 +33,63 @@ import '../wenku/wenku_ui.dart';
 import 'reader_directory_fast_scroll.dart';
 import 'reader_theme.dart';
 import 'settings/reader_settings_widgets.dart';
+
+// Keep the compact volume headers and find visible rows without walking the
+// chapters before them on every scroll frame.
+int _directoryRowAt(List<double> offsets, double offset) {
+  var first = 0;
+  var last = offsets.length - 1;
+  while (first + 1 < last) {
+    final mid = (first + last) ~/ 2;
+    if (offsets[mid] <= offset) {
+      first = mid;
+    } else {
+      last = mid;
+    }
+  }
+  return first;
+}
+
+class _DirectoryRowsDelegate extends SliverGridDelegate {
+  const _DirectoryRowsDelegate(this.offsets);
+
+  final List<double> offsets;
+
+  @override
+  SliverGridLayout getLayout(SliverConstraints constraints) =>
+      _DirectoryRowsLayout(offsets, constraints.crossAxisExtent);
+
+  @override
+  bool shouldRelayout(_DirectoryRowsDelegate oldDelegate) =>
+      !identical(offsets, oldDelegate.offsets);
+}
+
+class _DirectoryRowsLayout extends SliverGridLayout {
+  const _DirectoryRowsLayout(this.offsets, this.width);
+
+  final List<double> offsets;
+  final double width;
+
+  @override
+  int getMinChildIndexForScrollOffset(double scrollOffset) =>
+      _directoryRowAt(offsets, scrollOffset);
+
+  @override
+  int getMaxChildIndexForScrollOffset(double scrollOffset) =>
+      _directoryRowAt(offsets, scrollOffset);
+
+  @override
+  SliverGridGeometry getGeometryForChildIndex(int index) => SliverGridGeometry(
+    scrollOffset: offsets[index],
+    crossAxisOffset: 0,
+    mainAxisExtent:
+        offsets[math.min(index + 1, offsets.length - 1)] - offsets[index],
+    crossAxisExtent: width,
+  );
+
+  @override
+  double computeMaxScrollOffset(int childCount) => offsets[childCount];
+}
 
 /// Searchable chapter directory using the current reading palette.
 class ReaderDirectorySheet extends StatefulWidget {
@@ -53,7 +112,13 @@ class ReaderDirectorySheet extends StatefulWidget {
     required this.aiStatuses,
     required this.aiController,
     this.preset = ReaderThemePreset.light,
+    this.embedded = false,
+    this.currentProgress = 0,
   });
+
+  /// The classic book panel owns its header, tabs and bottom actions.
+  final bool embedded;
+  final double currentProgress;
 
   @override
   State<ReaderDirectorySheet> createState() => _ReaderDirectorySheetState();
@@ -66,12 +131,14 @@ class _ReaderDirectorySheetState extends State<ReaderDirectorySheet> {
   late List<int> _indexes;
   late final Map<String, AiChapterCheckStatus> _aiStatuses;
   double _itemExtent = 60;
+  double _volumeExtent = 48;
   int _scrollRevision = 0;
   bool _reversed = false;
   bool _searchOpen = false;
   String _query = '';
   final Set<String> _expandedVolumes = {};
   List<({String volume, int? chapter})> _rows = const [];
+  List<double> _rowOffsets = const [0];
 
   /// One anchor chapter index per [_rows] entry for the fast-scroll handle.
   /// Kept as a stable field (not rebuilt per frame) so the handle keeps a drag
@@ -88,10 +155,16 @@ class _ReaderDirectorySheetState extends State<ReaderDirectorySheet> {
   }
 
   void _rebuildRows() {
-    final groups = <String>{
-      for (final chapter in widget.chapters) chapter.volumeName.trim(),
-    };
-    final grouped = groups.where((name) => name.isNotEmpty).length > 1;
+    final groups = <String>{};
+    final firstChapterInVolume = <String, int>{};
+    for (var index = 0; index < widget.chapters.length; index++) {
+      final volume = widget.chapters[index].volumeName;
+      groups.add(volume.trim());
+      firstChapterInVolume.putIfAbsent(volume, () => index);
+    }
+    final grouped = widget.embedded
+        ? groups.any((name) => name.isNotEmpty)
+        : groups.where((name) => name.isNotEmpty).length > 1;
     final rows = <({String volume, int? chapter})>[];
     String? previous;
     for (final index in _indexes) {
@@ -108,12 +181,9 @@ class _ReaderDirectorySheetState extends State<ReaderDirectorySheet> {
       previous = volume;
     }
     _rows = rows;
+    _updateRowOffsets();
     _rowAnchors = [
-      for (final row in rows)
-        row.chapter ??
-            widget.chapters.indexWhere(
-              (chapter) => chapter.volumeName == row.volume,
-            ),
+      for (final row in rows) row.chapter ?? firstChapterInVolume[row.volume]!,
     ];
   }
 
@@ -141,20 +211,91 @@ class _ReaderDirectorySheetState extends State<ReaderDirectorySheet> {
   void didChangeDependencies() {
     super.didChangeDependencies();
     final scaler = MediaQuery.textScalerOf(context);
-    final titleBudget = scaler.scale(15) * 1.35 * 2 + 16;
-    // Classic stacks the AI and cache markers; budget two lines of 11sp so a
-    // large text scale cannot ask for more height than a fixed row allows.
-    // Archive keeps exactly its previous extent.
-    final markerBudget = AppUiScope.isClassic(context)
+    final classic = AppUiScope.isClassic(context);
+    // Keep one maximum extent for direct index/offset fast scrolling. Only
+    // the current row can stack progress, but variable extents would invalidate
+    // those offsets. Measure the same styles/line limits the rows actually use.
+    final titleBudget = widget.embedded
+        ? _measureEmbeddedText(
+                context,
+                '章节\n标题',
+                const TextStyle(fontSize: 15),
+                maxLines: 2,
+              ).height +
+              16 +
+              (widget.currentIndex >= 0 &&
+                      widget.currentIndex < widget.chapters.length
+                  ? _measureEmbeddedText(
+                      context,
+                      '读到100%',
+                      _embeddedMarkerStyle,
+                      maxLines: null,
+                      maxWidth: math.max(
+                        1.0,
+                        MediaQuery.sizeOf(context).width -
+                            32 -
+                            24 -
+                            8 -
+                            _embeddedTrailingWidth(context),
+                      ),
+                    ).height
+                  : 0)
+        : scaler.scale(15) * 1.35 * 2 + 16;
+    // AI and cache each occupy one line, with 14px icons and one 2px gap.
+    final markerBudget = widget.embedded
+        ? math.max(
+                    14.0,
+                    _measureEmbeddedText(
+                      context,
+                      'AI 校对失败',
+                      _embeddedMarkerStyle,
+                    ).height,
+                  ) *
+                  2 +
+              2 +
+              12
+        : classic
         ? scaler.scale(11) * 1.15 * 2 + 12
         : 0.0;
     final extent = math.max(60.0, math.max(titleBudget, markerBudget));
-    if (_itemExtent != extent) {
-      final position = _scrollController.hasClients
-          ? (_scrollController.offset / _itemExtent).floor()
-          : null;
+    // Volume headers carry their own, tighter stride instead of borrowing the
+    // chapter height: the embedded header closes with the same 0.5dp rule as
+    // the chapter rows, so the first group no longer opens with a blank band.
+    final volumeLabel = _measureEmbeddedText(
+      context,
+      '卷名',
+      TextStyle(
+        fontSize: 14,
+        fontWeight: widget.embedded
+            ? FontWeight.w400
+            : classic
+            ? FontWeight.w600
+            : FontWeight.w700,
+      ),
+    ).height;
+    final volumeExtent = widget.embedded
+        ? math.max(48.0, volumeLabel + 16)
+        : classic
+        ? math.max(52.0, volumeLabel + 20)
+        : math.max(48.0, volumeLabel + 18);
+    if (_itemExtent != extent || _volumeExtent != volumeExtent) {
+      // Keep the same row and its residual offset: the new strides are only
+      // known after the fields below change, so re-anchor the saved remainder.
+      int? row;
+      double? residual;
+      if (_scrollController.hasClients) {
+        final before = _scrollController.offset;
+        row = _rowIndexAt(before);
+        residual = before - _rowOffset(row);
+      }
       _itemExtent = extent;
-      _schedulePosition(current: position == null, position: position);
+      _volumeExtent = volumeExtent;
+      _updateRowOffsets();
+      _schedulePosition(
+        current: row == null,
+        position: row,
+        residual: residual,
+      );
     }
   }
 
@@ -220,7 +361,11 @@ class _ReaderDirectorySheetState extends State<ReaderDirectorySheet> {
     }
   }
 
-  void _schedulePosition({bool current = false, int? position}) {
+  void _schedulePosition({
+    bool current = false,
+    int? position,
+    double? residual,
+  }) {
     final revision = ++_scrollRevision;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted ||
@@ -234,15 +379,30 @@ class _ReaderDirectorySheetState extends State<ReaderDirectorySheet> {
           (current
               ? _rows.indexWhere((row) => row.chapter == widget.currentIndex)
               : 0);
+      final anchored = math.max(0, index);
       final offset =
-          math.max(0, index) * _itemExtent +
-          (current ? 8 : 0) -
+          _rowOffset(anchored) +
+          (current ? 8 : 0) +
+          (residual ?? 0) -
           (current
               ? math.max(0, (scroll.viewportDimension - _itemExtent) / 2)
               : 0);
       _scrollController.jumpTo(offset.clamp(0.0, scroll.maxScrollExtent));
     });
   }
+
+  void _updateRowOffsets() {
+    var offset = 0.0;
+    _rowOffsets = [
+      offset,
+      for (final row in _rows)
+        offset += row.chapter == null ? _volumeExtent : _itemExtent,
+    ];
+  }
+
+  double _rowOffset(int index) => _rowOffsets[index.clamp(0, _rows.length)];
+
+  int _rowIndexAt(double offset) => _directoryRowAt(_rowOffsets, offset);
 
   List<int> get _visibleIndexes {
     Iterable<int> indexes = Iterable<int>.generate(widget.chapters.length);
@@ -277,6 +437,94 @@ class _ReaderDirectorySheetState extends State<ReaderDirectorySheet> {
     final currentValid =
         widget.currentIndex >= 0 &&
         widget.currentIndex < widget.chapters.length;
+    final body = LayoutBuilder(
+      builder: (context, constraints) => Column(
+        children: [
+          if (widget.embedded)
+            _embeddedHeader(preset, constraints, currentValid)
+          else if (classic)
+            _classicHeader(preset, constraints, currentValid)
+          else ...[
+            if (MediaQuery.disableAnimationsOf(context) || preset.isEink)
+              _searchField()
+            else
+              AnimatedSize(
+                duration: WenkuMotion.enter,
+                alignment: Alignment.topCenter,
+                child: _searchField(),
+              ),
+            if (currentValid && _query.isEmpty)
+              Align(
+                alignment: Alignment.centerRight,
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 12, 2),
+                  child: TextButton.icon(
+                    onPressed: _locateCurrent,
+                    icon: const ArchiveIcon(
+                      CupertinoIcons.location_fill,
+                      size: 16,
+                    ),
+                    label: const Text(
+                      '定位当前章',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 12),
+                    ),
+                    style: TextButton.styleFrom(
+                      foregroundColor: preset.accentColor,
+                    ),
+                  ),
+                ),
+              ),
+          ],
+          Expanded(
+            child: _indexes.isEmpty
+                ? Center(
+                    child: Text(
+                      widget.chapters.isEmpty ? '暂无章节' : '没有匹配的章节',
+                      style: TextStyle(color: preset.mutedTextColor),
+                    ),
+                  )
+                : ReaderDirectoryFastScroll(
+                    controller: _scrollController,
+                    chapters: widget.chapters,
+                    indexes: _rowAnchors,
+                    preset: preset,
+                    child: CustomScrollView(
+                      key: const ValueKey('reader-directory-scroll'),
+                      controller: _scrollController,
+                      keyboardDismissBehavior:
+                          ScrollViewKeyboardDismissBehavior.onDrag,
+                      semanticChildCount: _rows.length,
+                      slivers: [
+                        SliverPadding(
+                          padding: classic
+                              ? const EdgeInsets.symmetric(vertical: 8)
+                              : const EdgeInsets.fromLTRB(10, 4, 10, 12),
+                          sliver: SliverGrid.builder(
+                            gridDelegate: _DirectoryRowsDelegate(_rowOffsets),
+                            itemCount: _rows.length,
+                            itemBuilder: (context, position) {
+                              final row = _rows[position];
+                              if (row.chapter case final index?) {
+                                return classic
+                                    ? _classicRow(context, index, preset)
+                                    : _row(context, index, preset);
+                              }
+                              return classic
+                                  ? _classicVolumeRow(row.volume, preset)
+                                  : _volumeRow(row.volume, preset);
+                            },
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+          ),
+        ],
+      ),
+    );
+    if (widget.embedded) return body;
     return ReaderSettingsSheetFrame(
       preset: preset,
       title: classic ? '目录 · ${widget.chapters.length} 章' : '目录',
@@ -294,92 +542,59 @@ class _ReaderDirectorySheetState extends State<ReaderDirectorySheet> {
               ),
               _orderButton(preset, classic: false),
             ],
-      // 目录是长列表，用有界 body 让列表自己滚动：软键盘弹起时列表底边
-      // 停在键盘上沿，而不是把整块内容继续往下铺到键盘下面。
-      body: LayoutBuilder(
-        builder: (context, constraints) => Column(
-          children: [
-            if (classic)
-              _classicHeader(preset, constraints, currentValid)
-            else ...[
-              if (MediaQuery.disableAnimationsOf(context) || preset.isEink)
-                _searchField()
-              else
-                AnimatedSize(
-                  duration: WenkuMotion.enter,
-                  alignment: Alignment.topCenter,
-                  child: _searchField(),
+      body: body,
+    );
+  }
+
+  Widget _embeddedHeader(
+    ReaderThemePreset preset,
+    BoxConstraints bounds,
+    bool currentValid,
+  ) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 0, 12, 0),
+          child: Row(
+            children: [
+              Expanded(
+                child: Text(
+                  _query.isEmpty
+                      ? '共 ${widget.chapters.length} 章'
+                      : '找到 ${_indexes.length} 章',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 13, color: preset.mutedTextColor),
                 ),
-              if (currentValid && _query.isEmpty)
-                Align(
-                  alignment: Alignment.centerRight,
-                  child: Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 0, 12, 2),
-                    child: TextButton.icon(
-                      onPressed: _locateCurrent,
-                      icon: const ArchiveIcon(
-                        CupertinoIcons.location_fill,
-                        size: 16,
-                      ),
-                      label: const Text(
-                        '定位当前章',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(fontSize: 12),
-                      ),
-                      style: TextButton.styleFrom(
-                        foregroundColor: preset.accentColor,
-                      ),
-                    ),
-                  ),
-                ),
+              ),
+              IconButton(
+                key: const ValueKey('reader-catalogue-search-toggle'),
+                tooltip: _searchOpen ? '收起章节搜索' : '搜索章节',
+                onPressed: _toggleSearch,
+                icon: const Icon(LucideIcons.search, size: 20),
+              ),
+              IconButton(
+                tooltip: '定位当前章',
+                onPressed: currentValid ? _locateCurrent : null,
+                icon: const Icon(LucideIcons.locate_fixed, size: 20),
+              ),
+              TextButton(
+                key: const ValueKey('reader-catalogue-order'),
+                onPressed: _toggleOrder,
+                style: TextButton.styleFrom(foregroundColor: preset.textColor),
+                child: Text(_reversed ? '正序' : '倒序'),
+              ),
             ],
-            Expanded(
-              child: _indexes.isEmpty
-                  ? Center(
-                      child: Text(
-                        widget.chapters.isEmpty ? '暂无章节' : '没有匹配的章节',
-                        style: TextStyle(color: preset.mutedTextColor),
-                      ),
-                    )
-                  : ReaderDirectoryFastScroll(
-                      controller: _scrollController,
-                      chapters: widget.chapters,
-                      indexes: _rowAnchors,
-                      preset: preset,
-                      child: ListView.builder(
-                        key: const ValueKey('reader-directory-scroll'),
-                        controller: _scrollController,
-                        keyboardDismissBehavior:
-                            ScrollViewKeyboardDismissBehavior.onDrag,
-                        padding: classic
-                            ? const EdgeInsets.symmetric(vertical: 8)
-                            : const EdgeInsets.fromLTRB(10, 4, 10, 12),
-                        itemExtent: _itemExtent,
-                        itemCount: _rows.length,
-                        itemBuilder: (context, position) =>
-                            switch (_rows[position].chapter) {
-                              final int index =>
-                                classic
-                                    ? _classicRow(context, index, preset)
-                                    : _row(context, index, preset),
-                              null =>
-                                classic
-                                    ? _classicVolumeRow(
-                                        _rows[position].volume,
-                                        preset,
-                                      )
-                                    : _volumeRow(
-                                        _rows[position].volume,
-                                        preset,
-                                      ),
-                            },
-                      ),
-                    ),
-            ),
-          ],
+          ),
         ),
-      ),
+        if (_searchOpen && bounds.maxHeight > 140)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+            child: _classicSearchField(preset),
+          ),
+        Divider(height: 1, color: preset.borderColor),
+      ],
     );
   }
 
@@ -535,6 +750,70 @@ class _ReaderDirectorySheetState extends State<ReaderDirectorySheet> {
 
   Widget _classicVolumeRow(String name, ReaderThemePreset preset) {
     final expanded = _query.isNotEmpty || _expandedVolumes.contains(name);
+    if (widget.embedded) {
+      // The header owns its own, shorter extent now (see didChangeDependencies)
+      // and closes with the same 0.5dp rule as the chapter rows, so the first
+      // volume no longer opens the list with a blank band above it.
+      return Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16),
+        child: DecoratedBox(
+          key: ValueKey('reader-volume-rule-$name'),
+          decoration: BoxDecoration(
+            border: Border(
+              bottom: BorderSide(color: preset.borderColor, width: .5),
+            ),
+          ),
+          child: Semantics(
+            expanded: expanded,
+            child: Material(
+              type: MaterialType.transparency,
+              child: InkWell(
+                key: ValueKey('reader-volume-$name'),
+                onTap: _query.isNotEmpty
+                    ? null
+                    : () => setState(() {
+                        if (!_expandedVolumes.add(name)) {
+                          _expandedVolumes.remove(name);
+                        }
+                        _rebuildRows();
+                      }),
+                child: Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.end,
+                    children: [
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              name,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 14,
+                                color: preset.mutedTextColor,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Icon(
+                            expanded
+                                ? LucideIcons.chevron_down
+                                : LucideIcons.chevron_right,
+                            size: 16,
+                            color: preset.mutedTextColor,
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
     final count = widget.chapters
         .where((chapter) => chapter.volumeName == name)
         .length;
@@ -542,12 +821,15 @@ class _ReaderDirectorySheetState extends State<ReaderDirectorySheet> {
       expanded: expanded,
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
+        // The header owns its own extent now; the whole slot stays tappable and
+        // the filled bar keeps its 40dp minimum anchored to the slot bottom,
+        // so any spare height reads as separation above the group instead of a
+        // gap between the volume header and its first chapter.
         child: Material(
-          borderRadius: BorderRadius.circular(8),
-          clipBehavior: Clip.antiAlias,
-          color: preset.fieldColor,
+          type: MaterialType.transparency,
           child: InkWell(
             key: ValueKey('reader-volume-$name'),
+            borderRadius: BorderRadius.circular(8),
             onTap: _query.isNotEmpty
                 ? null
                 : () => setState(() {
@@ -556,41 +838,60 @@ class _ReaderDirectorySheetState extends State<ReaderDirectorySheet> {
                     }
                     _rebuildRows();
                   }),
-            child: SizedBox(
-              height: math.max(0.0, _itemExtent - 4),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 12),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        name,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 14,
-                          fontWeight: FontWeight.w600,
-                          color: preset.textColor,
+            child: Align(
+              alignment: Alignment.bottomCenter,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(minHeight: 40),
+                // Ink instead of a plain DecoratedBox: the fill has to live in
+                // the Material ink layer, otherwise it paints over the
+                // InkWell splash and the header loses its press feedback.
+                child: Ink(
+                  key: ValueKey('reader-volume-fill-$name'),
+                  decoration: BoxDecoration(
+                    color: preset.fieldColor,
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                name,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.w600,
+                                  color: preset.textColor,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 10),
+                            Text(
+                              '$count 章',
+                              style: TextStyle(
+                                fontSize: 11,
+                                color: preset.mutedTextColor,
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Icon(
+                              expanded
+                                  ? LucideIcons.chevron_down
+                                  : LucideIcons.chevron_right,
+                              size: 16,
+                              color: preset.mutedTextColor,
+                            ),
+                          ],
                         ),
-                      ),
+                      ],
                     ),
-                    const SizedBox(width: 10),
-                    Text(
-                      '$count 章',
-                      style: TextStyle(
-                        fontSize: 11,
-                        color: preset.mutedTextColor,
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Icon(
-                      expanded
-                          ? LucideIcons.chevron_down
-                          : LucideIcons.chevron_right,
-                      size: 16,
-                      color: preset.mutedTextColor,
-                    ),
-                  ],
+                  ),
                 ),
               ),
             ),
@@ -607,6 +908,7 @@ class _ReaderDirectorySheetState extends State<ReaderDirectorySheet> {
   ) {
     final chapter = widget.chapters[index];
     final current = index == widget.currentIndex;
+    if (widget.embedded) return _embeddedRow(index, preset);
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
       child: Material(
@@ -668,6 +970,180 @@ class _ReaderDirectorySheetState extends State<ReaderDirectorySheet> {
       ),
     );
   }
+
+  static const _embeddedMarkerStyle = TextStyle(fontSize: 11, height: 1.2);
+
+  Size _measureEmbeddedText(
+    BuildContext context,
+    String text,
+    TextStyle style, {
+    int? maxLines = 1,
+    double maxWidth = double.infinity,
+  }) {
+    final painter = TextPainter(
+      text: TextSpan(
+        text: text,
+        style: DefaultTextStyle.of(context).style.merge(style),
+      ),
+      textScaler: MediaQuery.textScalerOf(context),
+      textDirection: Directionality.of(context),
+      maxLines: maxLines,
+    )..layout(maxWidth: maxWidth);
+    final size = painter.size;
+    painter.dispose();
+    return size;
+  }
+
+  Widget _embeddedRow(int index, ReaderThemePreset preset) {
+    final chapter = widget.chapters[index];
+    final current = index == widget.currentIndex;
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          border: Border(
+            bottom: BorderSide(color: preset.borderColor, width: .5),
+          ),
+        ),
+        child: Semantics(
+          selected: current,
+          button: true,
+          child: InkWell(
+            key: ValueKey('reader-directory-row-$index'),
+            onTap: () => Navigator.pop(context, index),
+            child: SizedBox(
+              height: _itemExtent,
+              child: Row(
+                children: [
+                  if (current) ...[
+                    Icon(
+                      LucideIcons.locate_fixed,
+                      color: preset.accentColor,
+                      size: 18,
+                    ),
+                    const SizedBox(width: 6),
+                  ],
+                  Expanded(
+                    child: LayoutBuilder(
+                      builder: (context, bounds) {
+                        final title = Text(
+                          chapter.title,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 15,
+                            color: current
+                                ? preset.accentColor
+                                : preset.textColor,
+                          ),
+                        );
+                        if (!current) return title;
+                        final progressLabel =
+                            '读到${(widget.currentProgress.clamp(0, 1) * 100).round()}%';
+                        final progress = Text(
+                          progressLabel,
+                          key: const ValueKey(
+                            'reader-directory-title-progress',
+                          ),
+                          style: _embeddedMarkerStyle.copyWith(
+                            color: preset.mutedTextColor,
+                          ),
+                        );
+                        final progressWidth = _measureEmbeddedText(
+                          context,
+                          progressLabel,
+                          _embeddedMarkerStyle,
+                        ).width;
+                        final readableTitleWidth =
+                            MediaQuery.textScalerOf(context).scale(15) * 6;
+                        if (bounds.maxWidth - progressWidth - 6 <
+                            readableTitleWidth) {
+                          return Column(
+                            mainAxisSize: MainAxisSize.min,
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [title, progress],
+                          );
+                        }
+                        return Row(
+                          children: [
+                            Flexible(child: title),
+                            const SizedBox(width: 6),
+                            progress,
+                          ],
+                        );
+                      },
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  ConstrainedBox(
+                    constraints: BoxConstraints(
+                      maxWidth: _embeddedTrailingWidth(context),
+                    ),
+                    child: _embeddedMarkers(chapter, preset),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _embeddedMarkers(Chapter chapter, ReaderThemePreset preset) {
+    final status = _statusFor(chapter);
+    final cached = widget.cachedIds.contains(chapter.itemId);
+    final label = switch (status?.state) {
+      AiChapterCheckState.checked => 'AI 已校对',
+      AiChapterCheckState.failed => 'AI 校对失败',
+      AiChapterCheckState.running => 'AI 校对中',
+      AiChapterCheckState.unchecked => 'AI 未校对',
+      null => null,
+    };
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.end,
+      children: [
+        if (label != null)
+          _embeddedLabel(label, switch (status!.state) {
+            AiChapterCheckState.checked => Icons.check_circle_outline,
+            AiChapterCheckState.failed => Icons.error_outline,
+            AiChapterCheckState.running => Icons.hourglass_top,
+            AiChapterCheckState.unchecked => Icons.circle_outlined,
+          }, preset),
+        if (label != null && cached) const SizedBox(height: 2),
+        if (cached) _embeddedLabel('已缓存', Icons.download_outlined, preset),
+      ],
+    );
+  }
+
+  Widget _embeddedLabel(
+    String label,
+    IconData icon,
+    ReaderThemePreset preset,
+  ) => Row(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      ExcludeSemantics(
+        child: Icon(icon, size: 14, color: preset.mutedTextColor),
+      ),
+      const SizedBox(width: 5),
+      Flexible(
+        child: Text(
+          label,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          textAlign: TextAlign.end,
+          style: _embeddedMarkerStyle.copyWith(color: preset.mutedTextColor),
+        ),
+      ),
+    ],
+  );
+
+  double _embeddedTrailingWidth(BuildContext context) => math.min(
+    math.max(1, MediaQuery.sizeOf(context).width - 32) * .5,
+    MediaQuery.textScalerOf(context).scale(11) * 6 + 19,
+  );
 
   /// Width the classic trailing column may take: the widest marker label at
   /// the current text scale, capped to a third of the row so the chapter title
@@ -836,33 +1312,44 @@ class _ReaderDirectorySheetState extends State<ReaderDirectorySheet> {
                 if (!_expandedVolumes.add(name)) _expandedVolumes.remove(name);
                 _rebuildRows();
               }),
+        // The row keeps its own (shorter) extent; bottom-aligning the header
+        // contents moves the spare height above the group instead of leaving a
+        // gap between the volume header and its first chapter.
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
-          child: Row(
+          padding: const EdgeInsets.fromLTRB(10, 0, 10, 10),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.end,
             children: [
-              Expanded(
-                child: Text(
-                  name,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 14,
-                    fontWeight: FontWeight.w700,
-                    color: preset.textColor,
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w700,
+                        color: preset.textColor,
+                      ),
+                    ),
                   ),
-                ),
-              ),
-              const SizedBox(width: 10),
-              Text(
-                '$count 章',
-                style: TextStyle(fontSize: 11, color: preset.mutedTextColor),
-              ),
-              const SizedBox(width: 10),
-              Icon(
-                expanded
-                    ? CupertinoIcons.chevron_down
-                    : CupertinoIcons.chevron_right,
-                size: 12,
+                  const SizedBox(width: 10),
+                  Text(
+                    '$count 章',
+                    style: TextStyle(
+                      fontSize: 11,
+                      color: preset.mutedTextColor,
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Icon(
+                    expanded
+                        ? CupertinoIcons.chevron_down
+                        : CupertinoIcons.chevron_right,
+                    size: 12,
+                  ),
+                ],
               ),
             ],
           ),

@@ -28,7 +28,7 @@ base64 = "0.22"
 rand = "0.8"
 num-bigint = { version = "0.4", features = ["rand"] }
 num-traits = "0.2"
-flate2 = "1"
+flate2 = { version = "1", default-features = false, features = ["zlib"] }
 percent-encoding = "2"
 once_cell = "1"
 zeroize = { version = "1", features = ["derive"] }
@@ -44,7 +44,9 @@ log = "0.4"
 [build-dependencies]
 cc = "=1.4.7"
 
-[target.'cfg(any(windows, all(target_os = "linux", not(target_env = "ohos"))))'.dependencies]
+# desktop_fetch 用 reqwest::blocking 起本地回环分发，macOS 与 linux/ios 走同一套代码，
+# 缺这个 feature 时 `cargo build` 直接 E0432（#489）。
+[target.'cfg(any(windows, all(target_os = "linux", not(target_env = "ohos")), target_os = "ios", target_os = "macos"))'.dependencies]
 reqwest = { version = "0.13", default-features = false, features = ["blocking"] }
 
 # The shipping app runs the core in-process on Android; `adb logcat` is the

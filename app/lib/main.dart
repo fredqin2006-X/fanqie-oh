@@ -1,5 +1,6 @@
 import 'services/audio_downloader.dart';
 import 'widgets/desktop_app_frame.dart';
+import 'widgets/desktop_shell_scope.dart';
 import 'services/native_player.dart';
 import 'services/desktop_platform.dart';
 import 'services/platform_capabilities.dart';
@@ -7,6 +8,8 @@ import 'services/platform_channel.dart';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
+import 'package:flutter/foundation.dart'
+    show LicenseRegistry, LicenseEntryWithLineBreaks;
 import 'package:flutter/services.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
@@ -15,9 +18,12 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:hive_ce_flutter/hive_flutter.dart';
 
 import 'dart:async';
+
 import 'services/linux_platform.dart';
+import 'services/ios_platform.dart';
 
 import 'pages/home_page.dart';
+import 'pages/api_service_page.dart';
 import 'pages/audio_page.dart';
 import 'pages/cached_books_page.dart';
 import 'pages/drama_page.dart';
@@ -25,18 +31,26 @@ import 'pages/library_page.dart';
 import 'pages/mine_page.dart';
 import 'pages/theme_page.dart';
 import 'services/app_log.dart';
+import 'services/frame_stats.dart';
+import 'services/shell_visibility.dart';
 import 'services/app_theme.dart';
 import 'services/app_theme_style.dart';
+import 'services/appearance_prewarm.dart';
+import 'services/app_style_tokens.dart';
 import 'services/api_client.dart';
 import 'services/ai_reading/ai_controller.dart';
-import 'services/webdav_sync_service.dart';
+import 'services/sync/multi_device_sync_service.dart';
 import 'services/audio_download_store.dart';
 import 'services/audio_floating_routes.dart';
 import 'services/drama_cache_preferences.dart';
 import 'services/audio_preferences.dart';
+import 'services/drama_feature_preferences.dart';
+import 'services/player_panel_preferences.dart';
 import 'services/player_preferences.dart';
 import 'services/player_layout_preferences.dart';
 import 'services/backend_service.dart';
+import 'services/boss_key_preferences.dart';
+import 'services/boss_key_service.dart';
 import 'services/network_proxy_preferences.dart';
 import 'services/digg_store.dart';
 import 'services/drama_channel_preferences.dart';
@@ -61,10 +75,13 @@ import 'services/swipe_guide_store.dart';
 import 'services/third_party_licenses.dart';
 import 'widgets/lazy_indexed_stack.dart';
 import 'widgets/app_ui/app_ui_scope.dart';
+import 'widgets/dock_auto_hide.dart';
 import 'widgets/shell_dock.dart';
 import 'widgets/unsupported_feature_page.dart';
 import 'widgets/home/home_design.dart';
 import 'platform/display_safe_area.dart';
+import 'widgets/home/home_skeleton.dart';
+import 'widgets/home/classic_home_skeleton.dart';
 
 Future<void> main() async {
   // 绑定初始化与 runApp 必须处在同一个 Zone：此前 `ensureInitialized` 在
@@ -81,6 +98,13 @@ Future<void> main() async {
     } catch (error, stack) {
       AppLog.e('main', '启动装配失败，继续挂载界面', error: error, stack: stack);
     }
+    // 首帧主题：本地数据还没读完就画骨架，会让「系统浅色 + 应用内强制深色 /
+    // 墨水屏」的用户先闪一整屏浅色。外观偏好只有几个键，读它比整包本地数据
+    // 快得多，所以先单独预热一次，再进 runApp。
+    //
+    // 但这条 I/O 走平台通道，不能无上限地挡住 runApp：超时就用默认值启动，
+    // `_loadLocalData` 后面还会再读一次并纠正。
+    await primeWithBudget(const Duration(milliseconds: 300));
     runApp(const ProviderScope(child: FqApp()));
   }, (error, stack) => AppLog.e('zone', '未捕获异步异常', error: error, stack: stack));
 }
@@ -89,12 +113,25 @@ Future<void> main() async {
 /// 这些都不决定界面能不能起来，所以失败只记日志（见 [main]）。
 Future<void> _prepareRuntime() async {
   registerPortedUiLicenses();
+  LicenseRegistry.addLicense(() async* {
+    yield LicenseEntryWithLineBreaks(const [
+      'sync_storage',
+    ], await rootBundle.loadString('assets/licenses/sync_storage.txt'));
+  });
   if (isLinuxDesktop) await LinuxPlatform.install();
-  if (isWindowsDesktop) await DesktopPlatform.instance.initialize();
+  if (isWindowsDesktop || isMacOSDesktop) {
+    await DesktopPlatform.instance.initialize();
+  }
+  // iOS 没有原生播放器通道也没有窗口管理器:把 fqapp/native_player 接到
+  // 进程内的 media_kit,文件通路接到 Dart 侧实现(见 ios_platform.dart)。
+  if (isIOSPlatform) await IosPlatform.install();
   // 应用内日志：接管 debugPrint 与 FlutterError.onError，未处理异步异常由
   // [main] 的 runZonedGuarded 捕获；文件持久化异步开启，失败只退回内存模式。
   AppLog.instance.install();
   unawaited(AppLog.instance.startPersistence());
+  // 帧耗时采样（debug/profile）：真机上唯一能拿到 UI/raster 拆分的手段。
+  // release 里 install() 直接返回，不产生任何开销。
+  FrameStats.install();
   // 短剧分享的「系统分享」走 Android 的 Intent.ACTION_SEND
   //（官方同一条路径）。桥不可用时 PlayletShare 自动降级为复制链接，
   // 不会把失败说成成功。
@@ -109,24 +146,33 @@ Future<void> _prepareRuntime() async {
   // Rust 核心日志的读取入口：日志页「Rust」视图读 runtime_dir/rust.log。
   // 核心只在 Android 落盘（桌面/测试构建不装 logger），读不到时页面给空态。
   RustLogSource.reader = BackendService.instance.readRustLog;
-  if (isWindowsDesktop || isLinuxDesktop) {
+  if (isMediaDesktop) {
     DesktopPlatform.instance.beforeClose = LinuxPlatform.beforeClose =
         () async {
-          DramaDownloader.instance.pauseAll();
-          AudioDownloader.instance.pauseAll();
-          await FairMemoryService.instance.flushForExit();
           try {
-            if (isMediaDesktop) await NativePlayer.pauseOthers();
-          } catch (error, stack) {
-            // 退出路径继续往下走，但失败要留痕：否则「关闭后还有声音」无从查起。
-            AppLog.w('exit', '退出前暂停播放器失败', error: error, stack: stack);
+            try {
+              await BossKeyService.instance.shutdown();
+            } catch (error, stack) {
+              AppLog.w('exit', '退出前注销老板键失败', error: error, stack: stack);
+            }
+            DramaDownloader.instance.pauseAll();
+            AudioDownloader.instance.pauseAll();
+            await FairMemoryService.instance.flushForExit();
+            try {
+              if (isMediaDesktop) await NativePlayer.pauseOthers();
+            } catch (error, stack) {
+              // 退出路径继续往下走，但失败要留痕：否则「关闭后还有声音」无从查起。
+              AppLog.w('exit', '退出前暂停播放器失败', error: error, stack: stack);
+            }
+            try {
+              await BackendService.instance.stop();
+            } catch (error, stack) {
+              AppLog.w('exit', '退出前停止后端失败', error: error, stack: stack);
+            }
+            await MultiDeviceSyncService.instance.shutdown();
+          } finally {
+            await Hive.close();
           }
-          try {
-            await BackendService.instance.stop();
-          } catch (error, stack) {
-            AppLog.w('exit', '退出前停止后端失败', error: error, stack: stack);
-          }
-          await Hive.close();
         };
   }
 }
@@ -151,6 +197,12 @@ Future<void> _loadLocalData() async {
       AppLog.w('startup', '可选本地数据初始化失败，已跳过', error: error, stack: stack);
     }
   }
+
+  // SharedPreferences 与主题样式原本串在并行段之后：闸门要等它们依次返回，
+  // 冷启动因此多出两轮顺序 I/O。并入并行段后，闸门时长从「两段串行」变成
+  // 「取最慢的一段」——等待感来自最慢的那项，不是项数之和（#318）。
+  final spFuture = SharedPreferences.getInstance();
+  final themeStyleFuture = AppThemeStyleStore.instance.load();
 
   await Future.wait<void>([
     // Load before interactive pages mount, so a saved opt-out applies at launch.
@@ -197,6 +249,8 @@ Future<void> _loadLocalData() async {
     // 解码器偏好必须先进内存：`NativePlayer.create` 在起播路径上直接读它，
     // 不能在那里再 await 读盘（见 DecoderPreferenceCache 的说明）。
     optional(DecoderPreferenceCache.load),
+    // 播放器独立音量同理：起播与解除静音直接读内存里的档位。
+    optional(PlayerPanelPreferences.loadVolumeLevel),
     // 离线缓存的记录箱启动即打开：播放器的离线命中只在 box 就绪时才查
     // （避免运行中途首次 openBox 失败产生游离异步错误）。可选数据，失败
     // 只退化为「本会话不查离线」。
@@ -205,16 +259,38 @@ Future<void> _loadLocalData() async {
     optional(HiveAudioDownloadStore.instance.warmUp),
     // AI 设置/缓存/反馈箱：失败只让 AI 功能退化，不能拖住阅读。
     optional(AiReadingController.instance.init),
+    // 主题样式与 SharedPreferences 一并并行：两者都是启动链上的必要项，
+    // 不该排在并行段之后串行等。prefs 读失败即启动失败(失败页 + 重试);
+    // 样式 store 是可选外观偏好,内部吞错,读失败只回落默认外观(#421)。
+    spFuture,
+    themeStyleFuture,
   ]);
-  // WebDAV 为可选功能；网络或安全存储故障不阻塞本机阅读。
-  unawaited(optional(WebDavSyncService.instance.init));
-  // 听书后台播放开关：异步读取 SharedPreferences，失败退化为默认开启。
-  unawaited(AudioPreferences.instance.load());
+  unawaited(optional(AudioPreferences.instance.load));
+  unawaited(optional(DramaFeaturePreferences.instance.load));
+  // Until the saved profile loads, retain history so a startup write cannot
+  // turn old cloud records into deletions.
+  LibraryStore.instance.keepHistoryForSync = true;
+  // 多端同步的网络或安全存储故障不阻塞本机阅读。旧 WebDAV 配置由统一服务只读接管，绝不在这里启动云端覆盖流程。
+  unawaited(
+    optional(() async {
+      final sync = MultiDeviceSyncService.instance;
+      await sync.initialize();
+    }),
+  );
   // 短剧「边看边往后缓存」的开关与集数：同一条装配链里读，避免播放页
   // 起来时还没加载完、拿默认值把用户关掉的开关又打开。
   unawaited(DramaCachePreferences.instance.load());
   // 短剧切后台悬浮窗开关（#24）：异步读取，失败退化为默认关闭。
   unawaited(PlayerPreferences.loadFloatingWindow());
+  // 桌面端老板键偏好与全局热键监听：可选能力，失败只退化为未启用。
+  if (isMediaDesktop) {
+    unawaited(
+      optional(() async {
+        await BossKeyPreferences.instance.load();
+        await BossKeyService.instance.initialize();
+      }),
+    );
+  }
   // 离线缓存的网络门（官方 onNetChangeCheck）：断网/只剩计费链路时
   // 自动暂停下载队列，半成品保留。监听失败只退化为「无自动暂停」。
   try {
@@ -239,8 +315,7 @@ Future<void> _loadLocalData() async {
   // 小米澎湃 OS 公平运行内存：注册 TRIM/KILL 通道回调。必须在启动时构造，
   // 否则广播到达时 Dart 侧还没有处理函数，原生侧只能按“未处理”回。
   FairMemoryService.instance.init();
-  final sp = await SharedPreferences.getInstance();
-  await AppThemeStyleStore.instance.load();
+  final sp = await spFuture;
   // Note: Optional preference schemas cannot block local data startup; see
   // .agents/notes/implemented/bug-fix/2026-09-17-persistent-data-and-web-cancellation.md.
   final savedTheme = sp.get(themeModeKey);
@@ -286,15 +361,18 @@ class FqApp extends StatefulWidget {
 class _FqAppState extends State<FqApp> {
   AppThemeStyleStore get _styleStore =>
       widget.styleStore ?? AppThemeStyleStore.instance;
-  // Official tabbar + 18dp applies on every page. Our floating dock is 64
-  // high with an 8px gap; the desktop shell has no bottom bar.
+  // Official tabbar + 18dp applies on every page. Our bottom chrome is a
+  // floating dock: 56 high with an 8dp gap in the classic style, 54 high with
+  // a 12dp gap in the archive style (issue #478). 72 keeps the floating audio
+  // pill clear of both; the desktop shell has no bottom bar.
   final _audioRoutes = AudioFloatingRoutes(
     defaultBottomInset: isWindowsDesktop ? 0 : 72,
   );
+  final _desktopRoutes = DesktopRouteObserver();
   // Desktop fullscreen reparents the content; keep the playback owner alive.
   final _audioScopeKey = GlobalKey();
   final _displaySafeArea = DisplaySafeAreaController();
-  final _navigatorKey = isWindowsDesktop
+  final _navigatorKey = isMediaDesktop
       ? DesktopPlatform.navigatorKey
       : GlobalKey<NavigatorState>();
   final _localDataReady = Completer<void>();
@@ -338,7 +416,11 @@ class _FqAppState extends State<FqApp> {
                   valueListenable: _styleStore,
                   builder: (context, style, _) => MaterialApp(
                     navigatorKey: _navigatorKey,
-                    navigatorObservers: [_audioRoutes, _displaySafeArea],
+                    navigatorObservers: [
+                      _audioRoutes,
+                      _displaySafeArea,
+                      if (isWindowsDesktop) _desktopRoutes,
+                    ],
                     builder: (context, child) {
                       final palette = HomePalette.of(context);
                       final playback = AudioPlaybackScope(
@@ -505,24 +587,21 @@ class _AppBootstrapState extends State<AppBootstrap> {
   @override
   Widget build(BuildContext context) {
     if (_ready) return widget.child;
-    return Scaffold(
-      body: SafeArea(
-        child: Center(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.all(24),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (_failed)
+    if (_failed) {
+      return Scaffold(
+        body: SafeArea(
+          child: Center(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.all(24),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
                   Icon(
                     LucideIcons.triangle_alert,
                     color: Theme.of(context).colorScheme.error,
-                  )
-                else
-                  const CircularProgressIndicator(),
-                const SizedBox(height: 16),
-                Text(_failed ? '无法读取本地数据' : '正在读取本地数据…'),
-                if (_failed) ...[
+                  ),
+                  const SizedBox(height: 16),
+                  const Text('无法读取本地数据'),
                   const SizedBox(height: 8),
                   const Text('请检查设备可用空间后重试。', textAlign: TextAlign.center),
                   const SizedBox(height: 16),
@@ -531,6 +610,42 @@ class _AppBootstrapState extends State<AppBootstrap> {
                     child: const Text('重试'),
                   ),
                 ],
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+    // 成功路径不再整屏「转圈 + 文案」：本地数据就绪前用首页骨架占住版式。
+    // 骨架屏的价值正是让真卡片落位时不跳，而一句「正在读取本地数据…」配
+    // 转圈只会让人读成应用卡住。提示语留给失败路径——那一屏必须说清
+    // 「没读到」并给出重试（#318）。
+    return Scaffold(
+      body: SafeArea(
+        child: Semantics(
+          // 骨架是纯形状，读屏用户拿不到任何加载提示：旧实现有一句
+          // 「正在读取本地数据…」，这里把它降级成无障碍标签——文案不再占屏，
+          // 但状态仍然说得出。
+          label: '正在读取本地数据…',
+          liveRegion: true,
+          child: ExcludeSemantics(
+            child: CustomScrollView(
+              // 滚动物理跟真实首页一致，否则骨架 → 首页时手感会变一次。
+              physics: const BouncingScrollPhysics(
+                parent: AlwaysScrollableScrollPhysics(),
+              ),
+              slivers: [
+                SliverToBoxAdapter(
+                  // 骨架自带的脉动保留：它在说「还在加载」，而不是界面卡住。
+                  //
+                  // 代价是「本地数据未就绪」态没有静止的一帧——测试里不能靠
+                  // `pumpAndSettle()` 等它停下来（会卡到超时），要用有界推进
+                  // 推到目标出现为止（见 test/support/pump_until.dart 的
+                  // pumpUntilFound）。
+                  child: AppStyleTokens.of(context).isClassic
+                      ? const ClassicHomeSkeleton()
+                      : const HomeSkeleton(),
+                ),
               ],
             ),
           ),
@@ -551,17 +666,21 @@ class RootShell extends StatefulWidget {
 
 class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
   int _index = 0;
-  bool _backendReady = false;
   bool _legacyNoticeScheduled = false;
 
   /// 页面滑动过渡动画：dock 点击 / 拖动松手 / 页面回调统一经 [_selectTab]
   /// 驱动。页面用 Stack + Transform.translate 按动画值平移（与 PageView
   /// 的滑动观感一致），但挂载时机完全可控——首次访问的目标页先在静止帧
   /// 挂载完，再启动滑动，页面构建不会冻住滑动中的 dock 高亮。
-  late final AnimationController _pageMotion = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 260),
-  )..value = 1;
+  ///
+  /// Created on first use: Flutter-OH 3.44 asserts when a ticker is first
+  /// created inside [dispose], e.g. when the shell never switched tabs.
+  AnimationController? _pageMotionController;
+  AnimationController get _pageMotion =>
+      _pageMotionController ??= AnimationController(
+        vsync: this,
+        duration: const Duration(milliseconds: 260),
+      )..value = 1;
 
   /// 滑动动画的起点页码（可为小数：打断上一次动画时从当前显示位置继续）。
   double _pageFrom = 0;
@@ -586,6 +705,29 @@ class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
   /// 首页 feed 的滚动控制器，由壳层持有以便底部栏触发回顶部。
   final ScrollController _homeScroll = ScrollController();
 
+  /// 底栏滚动自动隐藏状态（对齐 PiliPlus）：body 的用户拖动驱动，
+  /// bottomNavigationBar 经 [DockAutoHideSlide] 滑入滑出，切 tab 强制露出。
+  ///
+  /// 这套接线在 `331c58e0`（PR #429 整合）里整段丢失过，widget 与
+  /// dock_auto_hide_test 一直留着、三条壳层用例却被改成了「底栏常驻」
+  /// 守卫（#385/#386 也一直开着），于是按“合并事故”恢复。
+  ///
+  /// 短路探针：
+  /// - 桌面平台：Flutter 会把 PointerScrollEvent 转成
+  ///   UserScrollNotification，鼠标滚轮每格都让 dock 抖一下；PiliPlus 只有
+  ///   Android/iOS，滚轮语义不同，直接禁用。
+  /// - 墨水屏：局部刷新代价高，dock 显隐跳变会看到明显残影，完全禁用。
+  final DockAutoHide _dockAutoHide = DockAutoHide(
+    disabledProbe: () =>
+        isWindowsDesktop || isLinuxDesktop || einkModeNotifier.value,
+  );
+
+  /// 盖在 RootShell 之上的路由的动画监听：子路由 pop 回 RootShell 时把
+  /// dock 强制露出（对齐 PiliPlus 的 didPopNext）。
+  /// 约定与 [VideoPlayerChrome] 一致：不引入全局 RouteObserver，而是订阅
+  /// 本页的 secondaryAnimation，测试里裸 MaterialApp 也能生效。
+  late final DockRouteReveal _dockReveal = DockRouteReveal(_dockAutoHide);
+
   /// 上一次「重复点击底部首页 tab」的时间，用于 800ms 防抖。
   ///
   /// 官方对重复点击用 `throttleFirst(800L, MILLISECONDS)`
@@ -599,7 +741,15 @@ class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
   /// 首页头部是普通 sliver（不是折叠 AppBar），把 offset 归零即等价，吸顶的
   /// 分类栏会自己重新吸住。
   void _selectTab(int index) {
+    if (index == 1 && !DramaFeaturePreferences.instance.enabled.value) return;
+    // 切 tab 是「回到入口」的明确动作：dock 收起时用户够不到它，必须在
+    // 这类操作里无条件露出（与 DockAutoHide.reveal 的约定一致）。
+    _dockAutoHide.reveal();
     if (index != _index) {
+      FrameStats.mark('shell tab $index');
+      // 先广播可见性：页面据此暂停/恢复播放器与定时器，不靠 TickerMode 翻转
+      // 触发整页重建。
+      shellVisibleTab.value = index;
       // 任何实际切换都使待执行的预挂载回调失效，防止过期回调覆盖新选择。
       final generation = ++_premountGeneration;
       if (_visitedTabs.contains(index) ||
@@ -688,7 +838,9 @@ class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
         // 切到短剧 tab。
         return LibraryPage(
           onBrowse: () => _selectTab(0),
-          onFindDrama: () => _selectTab(1),
+          onFindDrama: DramaFeaturePreferences.instance.enabled.value
+              ? () => _selectTab(1)
+              : null,
         );
       default:
         return const MinePage();
@@ -703,7 +855,13 @@ class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
     // 短剧频道在推荐（视频流）与浅色页之间切换时，悬浮 dock 和系统导航栏
     // 要跟着换肤，所以停在壳层的 build 里监听。
     dramaLightPageNotifier.addListener(_onDramaChromeChanged);
-    _pageMotion.addStatusListener(_onPageMotionStatus);
+    // 墨水屏切换后重建壳层:部分子组件据此降级动效。
+    einkModeNotifier.addListener(_onEinkModeChanged);
+    // 初始可见页：页面据此决定是否暂停播放器/定时器。
+    shellVisibleTab.value = _index;
+    DramaFeaturePreferences.instance.enabled.addListener(
+      _onDramaFeatureChanged,
+    );
     _startBackend();
   }
 
@@ -711,14 +869,48 @@ class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
     if (mounted) setState(() {});
   }
 
-  /// 页面滑动动画结束时触发一次 rebuild：让 dock 恢复 BackdropFilter
-  /// 实时模糊（动画期间跳过了模糊以避免逐帧全屏高斯开销）。
-  void _onPageMotionStatus(AnimationStatus status) {
-    if ((status == AnimationStatus.completed ||
-            status == AnimationStatus.dismissed) &&
-        mounted) {
-      setState(() {});
-    }
+  void _onEinkModeChanged() {
+    // 墨水屏开启时 dock 必须常驻（见 _dockAutoHide 的 disabledProbe）：
+    // 切換前若正处于收起态，不主动 reveal 就会永远停在屏幕外。
+    if (einkModeNotifier.value) _dockAutoHide.reveal();
+    if (mounted) setState(() {});
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // 子路由（详情页等）pop 回 RootShell 时把 dock 强制露出：离开前 dock
+    // 可能已被滚动手势收起，但用户直觉上认为「回到入口页 dock 应该可见」。
+    _dockReveal.attach(context);
+  }
+
+  /// 壳层 body 冒泡上来的用户拖动 → 底栏收起/露出。
+  ///
+  /// 横轴（频道 pager、卡片横排）由控制器忽略；平台与墨水屏的短路在
+  /// disabledProbe 里。返回 false 让通知继续上冒，不影响既有消费者。
+  bool _onShellUserScroll(UserScrollNotification notification) {
+    _dockAutoHide.handleUserScroll(notification);
+    return false;
+  }
+
+  void _onDramaFeatureChanged() {
+    if (!mounted) return;
+    final enabled = DramaFeaturePreferences.instance.enabled.value;
+    if (!enabled && desktopTab.value == 1) desktopTab.value = 0;
+    setState(() {
+      if (enabled) return;
+      _visitedTabs.remove(1);
+      _tabCache.remove(1);
+      _tabCache.remove(2);
+      if (_index == 1 || _premount == 1) {
+        ++_premountGeneration;
+        if (_index == 1) _index = 0;
+        _premount = null;
+        _pageFrom = _index.toDouble();
+        _pageMotion.value = 1;
+        shellVisibleTab.value = _index;
+      }
+    });
   }
 
   Future<void> _startBackend() async {
@@ -727,10 +919,8 @@ class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
     });
     try {
       await (widget.backendStarter ?? BackendService.instance.start)();
-      if (mounted) {
-        setState(() => _backendReady = true);
-        _scheduleLegacyUiNotice();
-      }
+      // 成功路径不再有整屏闸门，界面不需要为此重建；只有失败才要换屏。
+      if (mounted) _scheduleLegacyUiNotice();
     } catch (e) {
       if (mounted) {
         setState(() {
@@ -778,7 +968,7 @@ class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
     ).push(MaterialPageRoute<void>(builder: (_) => const ThemePage()));
   }
 
-  Future<void> _retryWithDirectConnection() async {
+  Future<void> _resetProxyAndRetry() async {
     setState(() => _backendError = null);
     try {
       await NetworkProxyPreferences.instance.save(const NetworkProxyConfig());
@@ -791,70 +981,26 @@ class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
   @override
   void dispose() {
     dramaLightPageNotifier.removeListener(_onDramaChromeChanged);
-    _pageMotion.removeStatusListener(_onPageMotionStatus);
+    einkModeNotifier.removeListener(_onEinkModeChanged);
+    DramaFeaturePreferences.instance.enabled.removeListener(
+      _onDramaFeatureChanged,
+    );
+    _dockReveal.detach();
     _homeScroll.dispose();
-    _pageMotion.dispose();
+    _dockAutoHide.dispose();
+    _pageMotionController?.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    if (!_backendReady) {
-      return Scaffold(
-        body: SafeArea(
-          child: Center(
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.symmetric(vertical: 24),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (_backendError == null)
-                    const CircularProgressIndicator()
-                  else
-                    Icon(
-                      LucideIcons.triangle_alert,
-                      color: Theme.of(context).colorScheme.error,
-                    ),
-                  const SizedBox(height: 16),
-                  Text(_backendError == null ? '正在启动本地服务...' : '启动失败'),
-                  TextButton.icon(
-                    onPressed: () => Navigator.push(
-                      context,
-                      MaterialPageRoute(
-                        builder: (_) => const CachedBooksPage(),
-                      ),
-                    ),
-                    icon: const Icon(LucideIcons.download),
-                    label: const Text('离线阅读'),
-                  ),
-                  if (_backendError != null) ...[
-                    const SizedBox(height: 8),
-                    Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 24),
-                      child: Text(
-                        _backendError!,
-                        textAlign: TextAlign.center,
-                        style: const TextStyle(fontSize: 12, color: Colors.red),
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    OutlinedButton(
-                      onPressed: _startBackend,
-                      child: const Text('重试'),
-                    ),
-                    if (isWindowsDesktop)
-                      TextButton(
-                        onPressed: _retryWithDirectConnection,
-                        child: const Text('重置代理为直连并重试'),
-                      ),
-                  ],
-                ],
-              ),
-            ),
-          ),
-        ),
-      );
-    }
+    // 后端起不来时保留整屏错误页：原因、重试与服务面板入口都必须在。
+    // 本地服务没起来时用户仍要能进离线阅读、查服务面板、或重置代理再试
+    // （#318 只动成功路径的等待提示）。
+    if (_backendError != null) return _backendFailureView(context);
+    // 成功路径不再整屏遮罩：壳层与首页立刻出现，本地服务在后台静默启动，
+    // 等待反馈交给首页自己的骨架。核心就绪后数据直接落位，用户无需重试
+    // （传输层会把启动期间的请求排队到核心就绪为止）。
     if (isWindowsDesktop) {
       return ValueListenableBuilder<int>(
         valueListenable: desktopTab,
@@ -864,10 +1010,15 @@ class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
             index: index,
             children: [
               HomePage(cueLoader: ApiClient.instance.searchCue),
-              const DramaPage(),
+              if (DramaFeaturePreferences.instance.enabled.value)
+                const DramaPage()
+              else
+                const SizedBox.shrink(),
               LibraryPage(
                 onBrowse: () => desktopTab.value = 0,
-                onFindDrama: () => desktopTab.value = 1,
+                onFindDrama: DramaFeaturePreferences.instance.enabled.value
+                    ? () => desktopTab.value = 1
+                    : null,
               ),
               const MinePage(),
             ],
@@ -914,60 +1065,138 @@ class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
                       ? Brightness.light
                       : Brightness.dark,
                 ),
-        child: LayoutBuilder(
-          builder: (context, constraints) {
-            final width = constraints.maxWidth;
-            return AnimatedBuilder(
-              animation: _pageMotion,
-              builder: (context, _) {
-                final page = _currentPage();
-                return Stack(
-                  key: const ValueKey('root-page-stack'),
-                  fit: StackFit.expand,
-                  children: [
-                    for (var i = 0; i < 4; i++)
-                      if (_visitedTabs.contains(i))
-                        KeyedSubtree(
-                          key: ValueKey('root-tab-$i'),
-                          child: Offstage(
-                            key: ValueKey('root-tab-offstage-$i'),
-                            // 静止时只显示当前页；预挂载帧额外显示目标页
-                            // （Transform 放在屏外，完成 layout 但不显示）；
-                            // 动画中显示视口范围内的页（旧页滑出 + 新页滑入）。
-                            offstage:
-                                !(i == _index ||
-                                    i == _premount ||
-                                    (_pageMotion.isAnimating &&
-                                        (i - page).abs() < 1)),
-                            child: Transform.translate(
-                              offset: Offset((i - page) * width, 0),
-                              // RepaintBoundary 把页面内容缓存为独立图层：
-                              // 动画期间 Transform 只移动图层（GPU 合成），
-                              // 不触发页面内容的逐帧 repaint。
-                              child: RepaintBoundary(
-                                child: TickerMode(
-                                  enabled: i == _index,
-                                  child: _tabChild(i),
+        // 底栏滚动自动隐藏（对齐 PiliPlus）：把用户拖动方向递送给控制器。
+        // 弹层与上层路由不在本壳层子树、通知不会经过这里，不会被误触发。
+        child: NotificationListener<UserScrollNotification>(
+          onNotification: _onShellUserScroll,
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final width = constraints.maxWidth;
+              return AnimatedBuilder(
+                animation: _pageMotion,
+                builder: (context, _) {
+                  final page = _currentPage();
+                  return Stack(
+                    key: const ValueKey('root-page-stack'),
+                    fit: StackFit.expand,
+                    children: [
+                      for (var i = 0; i < 4; i++)
+                        if (_visitedTabs.contains(i))
+                          KeyedSubtree(
+                            key: ValueKey('root-tab-$i'),
+                            child: Offstage(
+                              key: ValueKey('root-tab-offstage-$i'),
+                              // 静止时只显示当前页；预挂载帧额外显示目标页
+                              // （Transform 放在屏外，完成 layout 但不显示）；
+                              // 动画中显示视口范围内的页（旧页滑出 + 新页滑入）。
+                              offstage:
+                                  !(i == _index ||
+                                      i == _premount ||
+                                      (_pageMotion.isAnimating &&
+                                          (i - page).abs() < 1)),
+                              child: Transform.translate(
+                                offset: Offset((i - page) * width, 0),
+                                // RepaintBoundary 把页面内容缓存为独立图层：
+                                // 动画期间 Transform 只移动图层（GPU 合成），
+                                // 不触发页面内容的逐帧 repaint。
+                                child: RepaintBoundary(
+                                  child: TickerMode(
+                                    enabled: i == _index,
+                                    child: _tabChild(i),
+                                  ),
                                 ),
                               ),
                             ),
                           ),
-                        ),
-                  ],
-                );
-              },
-            );
-          },
+                    ],
+                  );
+                },
+              );
+            },
+          ),
         ),
       ),
       // 上游 Wenku8 GlassDock：胶囊、拖动预览和液态玻璃选中区；短剧视频流
       // 与 OLED 纯黑下改用同色静态底板，不对每帧变化的画面做实时折射。
-      bottomNavigationBar: ShellDock(
-        selectedIndex: _index,
-        onSelected: _selectTab,
-        overVideo: dramaOnVideo,
-        staticMaterial: shellDockStaticMaterial(overVideo: dramaOnVideo),
-        animating: _pageMotion.isAnimating,
+      //
+      // DockAutoHideSlide 把底栏包成“下滚收起 / 上滑露出”（PiliPlus 同参：
+      // 500ms 强调三段曲线）。收起只平移不改变槽位高度（extendBody 下内容
+      // 本来就画在 dock 下方），滚动位置与安全区都不因它变化。
+      bottomNavigationBar: DockAutoHideSlide(
+        hide: _dockAutoHide,
+        // 墨水屏已通过 disabledProbe 完全禁用收起；此处只保证进入 eink 时
+        // reveal 回正的过渡零帧落位，不跑 500ms 残影。
+        reduceMotion: einkModeNotifier.value,
+        child: ShellDock(
+          selectedIndex: _index,
+          onSelected: _selectTab,
+          overVideo: dramaOnVideo,
+          staticMaterial: shellDockStaticMaterial(overVideo: dramaOnVideo),
+          showDrama: DramaFeaturePreferences.instance.enabled.value,
+        ),
+      ),
+    );
+  }
+
+  /// 后端启动失败时的整屏错误页。
+  ///
+  /// 失败路径必须说清原因并留下重试与服务面板入口：本地服务没起来时，用户
+  /// 仍要能进离线阅读、查服务面板、或重置代理后再试。成功路径不再显示这层
+  /// 整屏提示（#318），所以这里是唯一还会整屏接管的地方。
+  Widget _backendFailureView(BuildContext context) {
+    return Scaffold(
+      body: SafeArea(
+        child: Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.symmetric(vertical: 24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  LucideIcons.triangle_alert,
+                  color: Theme.of(context).colorScheme.error,
+                ),
+                const SizedBox(height: 16),
+                const Text('启动失败'),
+                TextButton.icon(
+                  onPressed: () => Navigator.push(
+                    context,
+                    MaterialPageRoute(builder: (_) => const CachedBooksPage()),
+                  ),
+                  icon: const Icon(LucideIcons.download),
+                  label: const Text('离线阅读'),
+                ),
+                const SizedBox(height: 8),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 24),
+                  child: Text(
+                    _backendError ?? '',
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(fontSize: 12, color: Colors.red),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                OutlinedButton(
+                  onPressed: _startBackend,
+                  child: const Text('重试'),
+                ),
+                TextButton.icon(
+                  onPressed: () => Navigator.push(
+                    context,
+                    MaterialPageRoute(builder: (_) => const ApiServicePage()),
+                  ),
+                  icon: const Icon(LucideIcons.settings),
+                  label: const Text('服务面板'),
+                ),
+                if (isWindowsDesktop || isLinuxDesktop)
+                  TextButton(
+                    onPressed: _resetProxyAndRetry,
+                    child: Text(isLinuxDesktop ? '重置代理为默认连接并重试' : '重置代理为直连并重试'),
+                  ),
+              ],
+            ),
+          ),
+        ),
       ),
     );
   }

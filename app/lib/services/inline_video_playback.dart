@@ -10,7 +10,8 @@ import 'package:flutter/foundation.dart';
 import '../models/media_item.dart';
 import '../widgets/player/player_video_layout.dart';
 import 'api_client.dart';
-import 'connectivity_status.dart';
+import 'app_log.dart';
+import 'bytevc2_transcode.dart';
 import 'drama_download_store.dart';
 import 'drama_mute_preferences.dart';
 import 'episode_source_cache.dart';
@@ -34,10 +35,10 @@ import 'video_catalogue.dart';
 /// superseded activation is disposed instead of being adopted.
 ///
 /// Progress is saved when a player is stopped or released, using the same
-/// fields as the full page player (`player_page.dart`). Deliberately *not*
-/// implemented in this round: 累计阅读时长/统计、诊断日志、自动连播、相邻剧
-/// 地址预取 — the inline feed only starts, stops and remembers where the
-/// viewer was. 倍速（面板选档 + 长按快进）与横滑 seek 已在会话内支持。
+/// fields as the full page player (`player_page.dart`). A completed episode
+/// advances within the same series while playback is still wanted. Statistics,
+/// diagnostics, and adjacent-series prefetch remain intentionally out of scope.
+/// 倍速(面板选档 + 长按快进)与横滑 seek 已在会话内支持。
 class InlineVideoPlayback {
   InlineVideoPlayback({
     this.directoryLoader,
@@ -52,8 +53,10 @@ class InlineVideoPlayback {
     _sources =
         sources ??
         EpisodeSourceCache(
-          loader: (chapter) async =>
-              EpisodeSource.fromResponse(await _content(chapter.itemId)),
+          loader: (chapter, {required bool prefetch}) async =>
+              EpisodeSource.fromResponse(
+                await _content(chapter.itemId, prefetch: prefetch),
+              ),
         );
   }
 
@@ -182,6 +185,10 @@ class InlineVideoPlayback {
   bool _disposed = false;
   bool _reusedFromPool = false;
 
+  /// 首帧前可重试的取流/播放失败还能静默恢复几次。每次显式 [activate]
+  /// 重新装填一次；内部恢复直接走 [_activate]，避免持续失败时循环取流。
+  int _silentMediaRetriesLeft = 0;
+
   /// True while a player instance exists (playing or paused).
   bool get hasPlayer => _player != null;
 
@@ -238,10 +245,20 @@ class InlineVideoPlayback {
   bool _playbackRequested(NativePlayer player) =>
       player.playing || (player.playWhenReady && !player.completed);
 
-  Future<Map<String, dynamic>> _content(String itemId) {
+  Future<Map<String, dynamic>> _content(
+    String itemId, {
+    bool prefetch = false,
+  }) async {
     final loader = contentLoader;
     if (loader != null) return loader(itemId, _tab);
-    return ApiClient.instance.content(itemId, tab: _tab, mode: 'stream');
+    return ApiClient.instance.content(
+      itemId,
+      tab: _tab,
+      mode: 'stream',
+      // 装了内置转码器就声明自己吃 bytevc2(#466);否则核心维持原拒绝结论。
+      transcode: await Bytevc2TranscodeService.instance.available(),
+      purpose: prefetch ? PlaybackPurpose.prefetch : PlaybackPurpose.foreground,
+    );
   }
 
   /// The series directory, cached once per page session. A single-episode
@@ -289,8 +306,28 @@ class InlineVideoPlayback {
     MediaItem series, {
     int? startEpisodeIndex,
     Duration? startPosition,
+  }) {
+    _silentMediaRetriesLeft = 1;
+    return _activate(
+      series,
+      startEpisodeIndex: startEpisodeIndex,
+      startPosition: startPosition,
+    );
+  }
+
+  /// [activate] 的共享实现。静默恢复沿用会话当前的播放意图，用户若在
+  /// 拆除旧解码器期间已手动暂停，重建不会把视频重新拉起来。
+  Future<void> _activate(
+    MediaItem series, {
+    int? startEpisodeIndex,
+    Duration? startPosition,
+    bool preservePlayIntent = false,
   }) async {
     if (_disposed) return;
+    if (!isVideoKind(series.kind)) {
+      AppLog.w('drama-inline', '拒绝为非视频内容启动播放器: ${series.kind}:${series.id}');
+      return;
+    }
     final generation = ++_generation;
     final contentId = series.seriesId ?? series.id;
     final tab = series.kind == 'manju' ? '漫剧' : '短剧';
@@ -304,7 +341,7 @@ class InlineVideoPlayback {
     _active = series;
     _hasDisplayed = false;
     _progressDirty = false;
-    _wantsPlay = true;
+    if (!preservePlayIntent) _wantsPlay = true;
     _playIssued = false;
     _reusedFromPool = false;
     activeId.value = series.id;
@@ -622,9 +659,13 @@ class InlineVideoPlayback {
     await _applyPlaybackPrefs(player);
     if (!_current(generation, player)) return;
     if (!_wantsPlay) return;
-    _playIssued = true;
-    _progressDirty = true;
     try {
+      if (player.completed) {
+        await seek(Duration.zero);
+        if (!_current(generation, player) || !_wantsPlay) return;
+      }
+      _playIssued = true;
+      _progressDirty = true;
       await player.play();
     } catch (failure) {
       if (_current(generation, player)) await _fail(failure);
@@ -668,9 +709,13 @@ class InlineVideoPlayback {
     final player = _player;
     if (player == null || !player.isCreated || error.value != null) return;
     final generation = _generation;
-    _playIssued = true;
-    _progressDirty = true;
     try {
+      if (player.completed) {
+        await seek(Duration.zero);
+        if (!_current(generation, player) || !_wantsPlay) return;
+      }
+      _playIssued = true;
+      _progressDirty = true;
       await player.play();
     } catch (failure) {
       if (_current(generation, player)) await _fail(failure);
@@ -690,7 +735,8 @@ class InlineVideoPlayback {
     value = value.clamp(0, 1);
     _muted = value == 0;
     muted.value = _muted;
-    PlayerPanelPreferences.setDefaultMute(_muted);
+    // 记住这一档：解除静音和下一张卡/下一集都回到它，而不是系统满音量。
+    PlayerPanelPreferences.selectVolume(value);
     final player = _player;
     if (player != null && player.isCreated) {
       await player.setVolume(value);
@@ -701,10 +747,12 @@ class InlineVideoPlayback {
     _muted = !_muted;
     muted.value = _muted;
     PlayerPanelPreferences.setDefaultMute(_muted);
+    // 先定档位再看播放器：没有播放器时下一张卡也要用这一档起播。
+    final level = _muted ? 0.0 : PlayerPanelPreferences.takeUnmuteLevel();
     final player = _player;
     if (player == null || !player.isCreated) return;
     try {
-      await player.setVolume(_muted ? 0.0 : 1.0);
+      await player.setVolume(level);
     } catch (_) {
       // A player that refuses a volume change is on its way out.
     }
@@ -767,10 +815,10 @@ class InlineVideoPlayback {
         // 离线索引读不出来就当没有缓存。
       }
     }
-    if (contentLoader == null && !(await currentConnectivity()).online) {
-      throw const OfflineEpisodeUnavailable();
-    }
-    return _sources.request(episode).future;
+    return Bytevc2TranscodeService.playable(
+      episode,
+      await _sources.request(episode).future,
+    );
   }
 
   Future<EpisodeSource?> resolveListenSource(Chapter episode) async {
@@ -964,6 +1012,23 @@ class InlineVideoPlayback {
           playing.value = _playbackRequested(player);
         }
       }),
+      player.completedStream.listen((completed) {
+        if (!completed ||
+            !_current(generation, player) ||
+            !_wantsPlay ||
+            !player.playWhenReady) {
+          return;
+        }
+        final series = _active;
+        final index = _activeIndex;
+        if (series == null || index == null) return;
+        if (index + 1 < _episodes.length) {
+          unawaited(activate(series, startEpisodeIndex: index + 1));
+          return;
+        }
+        playing.value = false;
+        unawaited(_persistProgress());
+      }),
       player.errorStream.listen((failure) {
         if (_current(generation, player)) unawaited(_fail(failure));
       }),
@@ -1031,7 +1096,7 @@ class InlineVideoPlayback {
       rate.value = _rate;
     }
     try {
-      await player.setVolume(_muted ? 0.0 : 1.0);
+      await player.setVolume(_muted ? 0.0 : PlayerPanelPreferences.volumeLevel);
     } catch (_) {
       // Volume is best effort: a player that rejects it still plays.
     }
@@ -1064,13 +1129,48 @@ class InlineVideoPlayback {
 
   Future<void> _fail(Object failure) async {
     if (_disposed) return;
-    ++_generation;
-    error.value = failure is NativePlaybackException
-        ? PlaybackIssue.fromError(failure).title
-        : userFacingError(failure);
+    final issue = PlaybackIssue.fromError(failure);
+    final retry =
+        !_hasDisplayed &&
+            _wantsPlay &&
+            issue.retryable &&
+            _silentMediaRetriesLeft > 0 &&
+            _active != null &&
+            _activeIndex != null
+        ? (series: _active!, index: _activeIndex!)
+        : null;
+    if (retry != null) _silentMediaRetriesLeft--;
+    final resume = position.value;
+    final failureGeneration = ++_generation;
+    // The address may have expired or failed during native preparation. Drop
+    // this episode before teardown clears its identity: a retry must fetch a
+    // fresh source, not re-open the same failed two-minute cache entry.
+    final episode = activeEpisode;
+    if (episode != null) _sources.invalidate(episode.itemId);
+    _currentSource = null;
+    AppLog.e('drama', '内联短剧取流或播放失败', error: failure);
+    if (retry == null) {
+      error.value = failure is NativePlaybackException
+          ? issue.title
+          : userFacingError(failure);
+    } else {
+      AppLog.w('drama-inline', '首帧前媒体失败，静默重新取流一次: ${issue.name}');
+    }
     firstFrame.value = false;
     playing.value = false;
     await _teardown();
+    if (retry == null ||
+        _disposed ||
+        failureGeneration != _generation ||
+        !identical(_active, retry.series)) {
+      return;
+    }
+    await _activate(
+      retry.series,
+      startEpisodeIndex: retry.index,
+      startPosition: resume,
+      preservePlayIntent: true,
+    );
   }
 
   /// Detach the current player and queue its **release**. Every later creation

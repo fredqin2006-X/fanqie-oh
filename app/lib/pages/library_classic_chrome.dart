@@ -3,10 +3,13 @@ part of 'library_page.dart';
 /// Restored from the pre-archive shelf chrome (f329399). Only action wiring and
 /// the compact access to newer filters/groups differ from the original UI.
 mixin _LibraryClassicChrome on _LibraryShelfViews {
-  bool get _classicHasFilters =>
-      _activeFilters > 0 ||
-      _category != ShelfCategory.all ||
-      (_tab == 2 && _collectionFilter != null);
+  bool get _classicHasFilters => _classicHasFiltersForTab(_tab);
+
+  bool _classicHasFiltersForTab(int tab) =>
+      _activeFiltersForTab(tab) > 0 ||
+      _categoryForTab(tab) != ShelfCategory.all ||
+      (tab == 0 && _shelfKindFilter != null) ||
+      (tab == 2 && _collectionFilter != null);
 
   void _setClassicLayout(BookshelfLayout layout) {
     unawaited(
@@ -15,9 +18,12 @@ mixin _LibraryClassicChrome on _LibraryShelfViews {
   }
 
   Widget _classicTabRow(HomePalette palette) => Padding(
+    // 页头收缩（issue #478）：上 12 → 6、下 7 → 4。一级 tab 与状态栏、
+    // 工具条各自留 6/4 的呼吸，仍看得出层级，但比原来少占 9dp，
+    // 这 9dp 直接变成了书封宫格的高度。
     padding: const EdgeInsets.only(
-      top: ShelfTokens.spaceM,
-      bottom: 7,
+      top: 6,
+      bottom: 4,
       left: ShelfTokens.screenPadding,
     ),
     child: Row(
@@ -28,36 +34,77 @@ mixin _LibraryClassicChrome on _LibraryShelfViews {
           // can scroll the tabs without pushing search/more off screen.
           child: SingleChildScrollView(
             scrollDirection: Axis.horizontal,
-            child: Row(
-              key: const Key('library-tabs'),
+            child: Stack(
               children: [
-                for (var index = 0; index < _tabTitles.length; index++) ...[
-                  if (index > 0) const SizedBox(width: 20),
-                  _ClassicTabButton(
-                    label: _tabTitles[index],
-                    selected: _tab == index,
-                    palette: palette,
-                    onTap: () => _selectTab(index),
-                  ),
-                ],
+                Row(
+                  key: const Key('library-tabs'),
+                  children: [
+                    for (var index = 0; index < _tabTitles.length; index++) ...[
+                      if (index > 0) const SizedBox(width: 20),
+                      _ClassicTabButton(
+                        key: _classicTabKeys[index],
+                        label: _tabTitles[index],
+                        selected: _tab == index,
+                        palette: palette,
+                        width: _classicTabWidth(index),
+                        onTap: () => _selectTab(index),
+                      ),
+                    ],
+                  ],
+                ),
+                // The underline is drawn once for the row, so it slides
+                // between the tabs while a finger is down. It listens to the
+                // swipe progress, so it follows the finger frame by frame.
+                ValueListenableBuilder<double>(
+                  valueListenable: _tabProgress,
+                  builder: (context, progress, _) {
+                    final position = _classicFloatingPosition(progress);
+                    final indicatorWidth = _classicIndicatorWidth(position);
+                    final left = _classicUnderlineLeftForPosition(
+                      position,
+                      indicatorWidth,
+                    );
+                    if (left == null) return const SizedBox.shrink();
+                    // While a finger is down the underline tracks the content
+                    // exactly; an implicit animation here would lag behind the
+                    // gesture and then visibly catch up (a hop) at the end.
+                    return AnimatedPositioned(
+                      key: const Key('classic-tab-underline'),
+                      left: left,
+                      bottom: 0,
+                      width: indicatorWidth,
+                      height: 3,
+                      duration: progress == 0
+                          ? _classicUnderlineDuration
+                          : Duration.zero,
+                      curve: Curves.easeOutCubic,
+                      child: Container(
+                        decoration: BoxDecoration(
+                          color: HomePalette.accent,
+                          borderRadius: BorderRadius.circular(2),
+                        ),
+                      ),
+                    );
+                  },
+                ),
               ],
             ),
           ),
         ),
-        Tooltip(
-          message: '搜索',
-          child: IconButton(
+        if (!(isWindowsDesktop && DesktopShellScope.hasFrameOf(context))) ...[
+          IconButton(
             key: const Key('library-search-button'),
+            tooltip: '搜索',
             onPressed: _openSearch,
             style: IconButton.styleFrom(
               foregroundColor: palette.ink,
               padding: const EdgeInsets.all(8),
-              minimumSize: const Size(38, 38),
+              minimumSize: const Size(48, 48),
             ),
             icon: const Icon(LucideIcons.search, size: 21),
           ),
-        ),
-        const SizedBox(width: 6),
+          const SizedBox(width: 6),
+        ],
         PopupMenuButton<_ClassicMenuAction>(
           key: const Key('library-more-button'),
           tooltip: '更多',
@@ -142,89 +189,150 @@ mixin _LibraryClassicChrome on _LibraryShelfViews {
     }
   }
 
-  /// L2 工具栏：左「今日已读」胶囊，中间分组筛选胶囊（书架 tab），右侧版式
-  /// 分段。分组胶囊把 `_category` 写成胶囊文案，也是分组入口（点开现有分类
-  /// 弹层，选择 / 新建 / 重命名 / 删除都在那里）。窄屏或 2x 字号整行会放
-  /// 不下，胶囊与「今日已读」一起横向滚动，版式分段固定不动，不出现 overflow。
-  Widget _classicToolbar(HomePalette palette) => Padding(
+  /// 手机使用紧凑工具栏，宽屏保持原有分段版式开关。
+  Widget _classicToolbar(HomePalette palette, int tab) => Padding(
+    // 上下留白 4/8 → 2/6（issue #478）：tab 行已经提供了分隔，工具条
+    // 只需要不贴边的余量。
     padding: const EdgeInsets.fromLTRB(
       ShelfTokens.screenPadding,
-      ShelfTokens.spaceXS,
+      2,
       ShelfTokens.screenPadding,
-      ShelfTokens.spaceS,
+      6,
     ),
-    child: Row(
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Expanded(
-          child: _tab == 0
-              ? LayoutBuilder(
-                  builder: (context, constraints) {
-                    final compact =
-                        constraints.maxWidth < 260 ||
-                        MediaQuery.textScalerOf(context).scale(1) > 1.4;
-                    if (compact) {
-                      // Narrow or large-text: keep both controls reachable by
-                      // scrolling instead of pushing the layout segments off.
-                      return SingleChildScrollView(
-                        scrollDirection: Axis.horizontal,
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            _classicTodayPill(palette),
-                            const SizedBox(width: 8),
-                            _classicGroupChip(palette),
-                          ],
-                        ),
-                      );
-                    }
-                    return Row(
-                      children: [
-                        _classicTodayPill(palette),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Align(
-                            alignment: Alignment.centerRight,
-                            child: Padding(
-                              padding: const EdgeInsets.only(left: 8),
-                              child: _classicGroupChip(palette),
-                            ),
-                          ),
-                        ),
-                      ],
-                    );
-                  },
-                )
-              : SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: Row(
-                    children: [
-                      for (final (value, label) in const [
-                        (null, '全部'),
-                        ('video', '短剧'),
-                        ('manju', '漫剧'),
-                      ]) ...[
-                        if (value != null) const SizedBox(width: 8),
-                        HomeChip(
-                          key: Key(
-                            'library-collection-filter-${value ?? 'all'}',
-                          ),
-                          label: label,
-                          selected: _collectionFilter == value,
-                          onTap: () =>
-                              setState(() => _collectionFilter = value),
-                        ),
-                      ],
-                    ],
+        LayoutBuilder(
+          builder: (context, constraints) {
+            final wide = constraints.maxWidth >= 480;
+            if (!isWindowsDesktop && MediaQuery.sizeOf(context).width < 600) {
+              return _classicCompactToolbar(palette, tab);
+            }
+            final stacked =
+                !wide || MediaQuery.textScalerOf(context).scale(1) > 1.4;
+            final collectionFilters = Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                for (final (value, label) in const [
+                  (null, '全部'),
+                  ('video', '短剧'),
+                  ('manju', '漫剧'),
+                ])
+                  HomeChip(
+                    key: Key('library-collection-filter-${value ?? 'all'}'),
+                    label: label,
+                    selected: _collectionFilter == value,
+                    onTap: () => setState(() => _collectionFilter = value),
+                  ),
+              ],
+            );
+            final shelfFilters = Row(
+              children: [
+                _classicTodayPill(palette),
+                Expanded(
+                  child: Align(
+                    alignment: Alignment.centerRight,
+                    child: _classicGroupChip(palette, tab),
                   ),
                 ),
+              ],
+            );
+            final layouts = _ClassicLayoutSegments(
+              current: _classicLayout.value,
+              palette: palette,
+              onChanged: _setClassicLayout,
+            );
+            if (!stacked) {
+              return Row(
+                children: [
+                  Expanded(child: tab == 0 ? shelfFilters : collectionFilters),
+                  const SizedBox(width: 8),
+                  layouts,
+                ],
+              );
+            }
+            if (tab == 0) {
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: _classicTodayPill(palette),
+                  ),
+                  const SizedBox(height: 4),
+                  Row(
+                    children: [
+                      Flexible(
+                        child: Align(
+                          alignment: Alignment.centerLeft,
+                          child: _classicGroupChip(palette, tab),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      layouts,
+                    ],
+                  ),
+                ],
+              );
+            }
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                collectionFilters,
+                const SizedBox(height: 4),
+                Align(alignment: Alignment.centerRight, child: layouts),
+              ],
+            );
+          },
         ),
-        const SizedBox(width: 8),
-        _ClassicLayoutSegments(
-          current: _classicLayout.value,
-          palette: palette,
-          onChanged: _setClassicLayout,
-        ),
+        if (tab == 0) ...[
+          _buildShelfGroupStrip(0),
+          const SizedBox(height: 2),
+          _ShelfKindFilter(
+            selected: _shelfKindFilter,
+            onChanged: (value) => setState(() => _shelfKindFilter = value),
+          ),
+        ],
       ],
+    ),
+  );
+
+  /// 窄屏或大字号时让整块控件换行，保留每个入口的触控宽度。
+  Widget _classicCompactToolbar(HomePalette palette, int tab) => Wrap(
+    alignment: WrapAlignment.spaceBetween,
+    crossAxisAlignment: WrapCrossAlignment.center,
+    runSpacing: ShelfTokens.spaceXS,
+    children: [
+      if (tab == 0) ...[
+        _classicGroupChip(palette, tab, showChevron: true),
+        _classicTodayText(palette),
+      ] else
+        for (final (value, label) in const [
+          (null, '全部'),
+          ('video', '短剧'),
+          ('manju', '漫剧'),
+        ])
+          HomeChip(
+            key: Key('library-collection-filter-${value ?? 'all'}'),
+            label: label,
+            selected: _collectionFilter == value,
+            onTap: () => setState(() => _collectionFilter = value),
+          ),
+      _ClassicLayoutPicker(
+        current: _classicLayout.value,
+        palette: palette,
+        onChanged: _setClassicLayout,
+      ),
+    ],
+  );
+
+  Widget _classicTodayText(HomePalette palette) => Text(
+    '今日已读$_todayMinutes分钟',
+    style: TextStyle(
+      fontSize: ShelfTokens.subtitle,
+      fontWeight: FontWeight.w400,
+      color: palette.muted,
     ),
   );
 
@@ -257,8 +365,12 @@ mixin _LibraryClassicChrome on _LibraryShelfViews {
   );
 
   /// 分组胶囊的宽度上限：长分组名只省略，不把工具栏推出去换行。
-  Widget _classicGroupChip(HomePalette palette) {
-    final category = _category;
+  Widget _classicGroupChip(
+    HomePalette palette,
+    int tab, {
+    bool showChevron = false,
+  }) {
+    final category = _categoryForTab(tab);
     return ConstrainedBox(
       constraints: const BoxConstraints(maxWidth: 148),
       child: _ClassicGroupChip(
@@ -266,6 +378,7 @@ mixin _LibraryClassicChrome on _LibraryShelfViews {
         label: ShelfGroupStore.instance.nameOf(category),
         active: category != ShelfCategory.all,
         palette: palette,
+        showChevron: showChevron,
         onTap: () => unawaited(_openCategorySheet()),
       ),
     );
@@ -273,7 +386,7 @@ mixin _LibraryClassicChrome on _LibraryShelfViews {
 
   /// No permanent archive toolbar. Applied filters must nevertheless never be
   /// invisible, including a category selected while the archive was active.
-  Widget _classicFilterStatus(HomePalette palette) => SizedBox(
+  Widget _classicFilterStatus(HomePalette palette, int tab) => SizedBox(
     // 定高等于 M3 TextButton 默认 40：与 [ShelfTokens.filterStatusHeight]
     // 互为约定，空态锚点按它补偿。
     height: ShelfTokens.filterStatusHeight,
@@ -293,7 +406,7 @@ mixin _LibraryClassicChrome on _LibraryShelfViews {
             const SizedBox(width: 5),
             Expanded(
               child: Text(
-                '已筛选${_category == ShelfCategory.all ? '' : ' · ${ShelfGroupStore.instance.nameOf(_category)}'}',
+                '已筛选${_categoryForTab(tab) == ShelfCategory.all ? '' : ' · ${ShelfGroupStore.instance.nameOf(_categoryForTab(tab))}'}',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(

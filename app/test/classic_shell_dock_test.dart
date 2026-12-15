@@ -1,6 +1,7 @@
 // Classic dock regression: concentric geometry (outer capsule vs selection
-// backdrop), full icon+label coverage, and the draggable highlight that
-// follows the finger and switches pages on release.
+// backdrop, both continuous-curvature squircles), full icon+label coverage,
+// and the draggable highlight that follows the finger and switches pages on
+// release.
 import 'package:flutter/material.dart';
 import 'package:flutter/semantics.dart'
     show SemanticsAction, SemanticsActionEvent;
@@ -15,8 +16,9 @@ import 'package:fqapp/widgets/home/home_design.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  // dock 外轮廓：64 高全胶囊（圆角 32）；选中背景内缩 4、圆角 28 = 32 − 4。
-  const outerRadius = 32.0;
+  // dock 外轮廓：56 高全胶囊（圆角 28）；选中背景内缩 4、圆角 24 = 28 − 4。
+  // 64 → 56 是 issue #478 的收窄：底部条更矮，宫格多露一截。
+  const outerRadius = 28.0;
   const inset = 4.0;
   const innerRadius = outerRadius - inset;
 
@@ -46,7 +48,10 @@ void main() {
           extensions: const [AppStyleTokens.classic()],
         ),
         home: MediaQuery(
-          data: MediaQueryData(size: size, disableAnimations: disableAnimations),
+          data: MediaQueryData(
+            size: size,
+            disableAnimations: disableAnimations,
+          ),
           child: Scaffold(
             body: const SizedBox.expand(),
             bottomNavigationBar: ClassicShellDock(
@@ -103,24 +108,29 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  BoxDecoration selectionDecoration(WidgetTester tester) =>
+  ShapeDecoration selectionDecoration(WidgetTester tester) =>
       tester
               .widget<DecoratedBox>(
                 find.byKey(const ValueKey('classic-dock-selection')),
               )
               .decoration
-          as BoxDecoration;
+          as ShapeDecoration;
 
-  BoxDecoration surfaceDecoration(WidgetTester tester) =>
+  ShapeDecoration surfaceDecoration(WidgetTester tester) =>
       tester
               .widget<Container>(
                 find.byKey(const ValueKey('classic-dock-surface')),
               )
               .decoration!
-          as BoxDecoration;
+          as ShapeDecoration;
 
-  double radiusOf(BoxDecoration decoration) =>
-      decoration.borderRadius!.resolve(TextDirection.ltr).topLeft.x;
+  // 圆角必须挂在连续曲率形状上：普通 RoundedRectangleBorder 也算「有
+  // 圆角」，断言收紧到 RoundedSuperellipseBorder 才能守住 squircle 回归。
+  double radiusOf(ShapeDecoration decoration) =>
+      (decoration.shape as RoundedSuperellipseBorder).borderRadius
+          .resolve(TextDirection.ltr)
+          .topLeft
+          .x;
 
   Rect selectionRect(WidgetTester tester) =>
       tester.getRect(find.byKey(const ValueKey('classic-dock-selection')));
@@ -135,8 +145,8 @@ void main() {
     );
     final bgRect = selectionRect(tester);
 
-    // 外轮廓 64 高、圆角 32 = 高/2 的全胶囊。
-    expect(dockRect.height, 64);
+    // 外轮廓 56 高、圆角 28 = 高/2 的全胶囊。
+    expect(dockRect.height, 56);
     expect(radiusOf(surfaceDecoration(tester)), outerRadius);
 
     // 贴边侧（左侧、上下）内缩均匀 4px；右侧是相邻项边界不贴边。
@@ -163,6 +173,15 @@ void main() {
     // 背景不溢出 dock。
     expect(dockRect.contains(bgRect.topLeft), isTrue);
     expect(dockRect.contains(bgRect.bottomRight), isTrue);
+
+    // clip 必须与 ShapeDecoration 形状一致（连续曲率），防止退化为 ClipRRect。
+    expect(
+      find.ancestor(
+        of: find.byKey(const ValueKey('classic-dock-surface')),
+        matching: find.byType(ClipRSuperellipse),
+      ),
+      findsOneWidget,
+    );
   });
 
   testWidgets('selection backdrop wraps the icon and the label', (
@@ -523,7 +542,7 @@ void main() {
       find.byKey(const ValueKey('classic-dock-surface')),
     );
     // 同心几何在 eink 下不变。
-    expect(bgRect.height, 64 - 2 * inset);
+    expect(bgRect.height, 56 - 2 * inset);
     expect(bgRect.top - dockRect.top, inset);
     expect(radiusOf(selectionDecoration(tester)), innerRadius);
 
@@ -552,9 +571,7 @@ void main() {
     );
   });
 
-  testWidgets('入口 Semantics 注册 tap 激活动作，屏幕阅读器双击可切换', (
-    tester,
-  ) async {
+  testWidgets('入口 Semantics 注册 tap 激活动作，屏幕阅读器双击可切换', (tester) async {
     // PR #320 审查遗留：手势在子级 GestureDetector 上，外层 Semantics 只标
     // button/selected 时 TalkBack 能读出但双击无法激活，须显式补 onTap。
     final handle = tester.ensureSemantics();
