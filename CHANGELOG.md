@@ -1,5 +1,16 @@
 # 变更日志
 
+## v1.5.0  2026-12-28
+
+- 修复 [Issue #4](https://github.com/fredqin2006-X/fanqie-oh/issues/4)：原评论接口失效，段评、回复和短剧评论改用可用的新接口。
+- 合入 [novel-sound v1.0.208](https://github.com/ch6vip/novel-sound/releases/tag/v1.0.208) 共享代码，包括听书选章下载与定时、阅读器改进、TXT/EPUB 导出、真人剧频道等。
+- 鸿蒙原生端新增本地书多选导入（TXT、EPUB、MOBI、AZW3）、导出到 Download 和系统朗读音色选择。
+- PDF 阅读随上游代码带入，未经验证，后续不再开发。
+- 弹幕因上游接口返回错误暂不可用。
+- 版本为 `1.5.0+133`，最低系统保持 HarmonyOS 6.1.0（API 23）。ARM64 真机未验收。
+
+详见 [发布说明](docs/releases/v1.5.0.md) 和 [验收报告](docs/acceptance/2026-12-28-v1.5.0.md)。
+
 ## v1.4.0  2026-12-15
 
 - 书架新增分组栏，支持一键筛选、查看数量和管理分组。导入番茄书架时按文件夹自动创建或复用分组，保留手动归类。

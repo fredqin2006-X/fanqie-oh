@@ -4,16 +4,19 @@
 
 - 最低系统：**HarmonyOS 6.1.0（API 23）**，支持 6.1 及以上版本。
 - 发布目标：ARM64 手机；Flutter-OH + ArkTS + Rust/C。
-- 当前版本 **1.4.0（132）**。
+- 当前版本 **1.5.0（133）**。
 - 源码与反馈：[fredqin2006-X/fanqie-oh](https://github.com/fredqin2006-X/fanqie-oh)。
-- 下载 [v1.4.0 Release](https://github.com/fredqin2006-X/fanqie-oh/releases/tag/v1.4.0)。
+- 下载 [v1.5.0 Release](https://github.com/fredqin2006-X/fanqie-oh/releases/tag/v1.5.0)。
 
 ## 功能
 
 - 小说、漫画、听书与短剧入口，收藏、历史、本地书籍与备份。
 - 书架支持点选分组。导入番茄书架时按有名称的文件夹自动建组，保留手动归类。
 - 设置 → 数据 → 多端同步 → WebDAV。首次同步可选“以本机记录为准”，同一条目使用本机记录，云端独有记录仍会合入。标准模式支持保存前预览。
-- 原生视频播放、弹幕、倍速、全屏与强制横屏，返回后恢复方向。
+- 小说段评、书评与短剧评论。
+- 本地书可多选导入 TXT、EPUB、MOBI、AZW3；小说可导出为 TXT、EPUB，保存到系统 Download。
+- 听书按章或区间下载，按章数或自定义时长定时关闭。
+- 原生视频播放、弹幕（上游接口目前返回错误，暂不可用）、倍速、全屏与强制横屏，返回后恢复方向。
 - 根据系统开孔和安全区避让内容，处理旋转后旧边距造成的画面偏移。
 - 设置 → 短剧 → 默认分辨率；未设置或所选档位不可用时选最高可用分辨率。
 - 听书后台媒体会话与后台播放。
@@ -50,6 +53,8 @@ Pop-Location
 输出：`app/build/ohos/hap/entry-default-unsigned.hap`。每次 HAP 构建尝试后须审查源码与 `docs/builds/` 记录并做本地 Git 提交。构建不依赖安卓参考源码；`verify-upstream-ui.ps1` 是有本地上游参考时才执行的可选比对。
 
 ## 验证与维护
+
+2026-12-28 发布 [v1.5.0](docs/releases/v1.5.0.md)，同步上游 [v1.0.208](https://github.com/ch6vip/novel-sound/releases/tag/v1.0.208) 的共享代码并修复 Issue #4。段评、本地书导入、导出和短剧播放已在 API 26 x86_64 模拟器验证。ARM64 真机尚未验收，模拟器崩溃等未解决问题见 [验收报告](docs/acceptance/2026-12-28-v1.5.0.md)。
 
 2026-12-15 发布 [v1.4.0](docs/releases/v1.4.0.md)，同步上游 [v1.0.207](https://github.com/ch6vip/novel-sound/releases/tag/v1.0.207) 的共享代码。书架和 WebDAV 已在 API 26 x86_64 模拟器复测。ARM64 真机尚未验收，详见 [验收报告](docs/acceptance/2026-12-15-v1.4.0.md)。
 
