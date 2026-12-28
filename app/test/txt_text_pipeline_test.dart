@@ -1,5 +1,3 @@
-import 'dart:typed_data';
-
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/services/txt_text_pipeline.dart';
 
@@ -14,7 +12,11 @@ void main() {
         TxtEncoding.utf16Be,
       ]) {
         final bytes = encodeTxtText(text, encoding);
-        expect(decodeTxtBytes(bytes), text, reason: encoding.label);
+        expect(
+          decodeTxtBytes(bytes, encoding: encoding),
+          text,
+          reason: encoding.label,
+        );
       }
 
       const gbkText = '第一章 · 中文《测试》\n';
@@ -35,41 +37,8 @@ void main() {
       );
     });
 
-    test('auto-detects only BOM-marked UTF and strict UTF-8', () {
-      expect(
-        decodeTxtBytes(
-          Uint8List.fromList([
-            0xef,
-            0xbb,
-            0xbf,
-            ...[0x41],
-          ]),
-        ),
-        'A',
-      );
-      expect(decodeTxtBytes(encodeTxtText('标题', TxtEncoding.utf16Le)), '标题');
-      expect(
-        () => decodeTxtBytes(Uint8List.fromList([0xd6, 0xd0, 0xce, 0xc4])),
-        throwsA(isA<TxtEncodingSelectionRequired>()),
-      );
-      expect(
-        decodeTxtBytes(
-          Uint8List.fromList([0xd6, 0xd0, 0xce, 0xc4]),
-          encoding: TxtEncoding.gbk,
-        ),
-        '中文',
-      );
+    test('display sanitation preserves source offsets', () {
+      expect(sanitizeTxtForDisplay('甲\u0001乙'), '甲\u200B乙');
     });
-
-    test(
-      'import sanitation removes BOM, controls and noncanonical newlines',
-      () {
-        expect(
-          sanitizeTxtForImport('\uFEFF甲\u0001乙\r\n丙\r丁\u0000'),
-          '甲\u200B乙\n丙\n丁',
-        );
-        expect(sanitizeTxtForDisplay('甲\u0001乙'), '甲\u200B乙');
-      },
-    );
   });
 }

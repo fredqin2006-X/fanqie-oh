@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -345,7 +346,10 @@ void main() {
         expect(sink.byteCalls, hasLength(1));
         expect(sink.byteCalls.single.take(3), [0xef, 0xbb, 0xbf]);
         expect(
-          decodeTxtBytes(sink.byteCalls.single),
+          decodeTxtBytes(
+            sink.byteCalls.single,
+            encoding: TxtEncoding.utf8Bom,
+          ),
           '# 第一章 · 😀\n正文「甲」乙\n\n# 第二章 & <尾声>\n正文：Café\n\n',
         );
         expect(export.value.failed, 0);
@@ -425,7 +429,12 @@ class _ByteRecordingSink extends _RecordingSink implements ByteTxtSink {
     required Uint8List bytes,
   }) async {
     byteCalls.add(bytes);
-    calls.add((fileName: fileName, text: decodeTxtBytes(bytes)));
+    calls.add(
+      (
+        fileName: fileName,
+        text: utf8.decode(bytes).replaceFirst('\uFEFF', ''),
+      ),
+    );
     return overrideTarget ??
         ExportTarget(path: '/sdcard/Download/$fileName', isPublic: true);
   }

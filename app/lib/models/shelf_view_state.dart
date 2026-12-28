@@ -196,7 +196,7 @@ class BookShelfContentPreferences {
     'reading',
     'finished',
   };
-  static const Set<String> sources = {'all', 'local', 'cached', 'online'};
+  static const Set<String> sources = {'all', 'cached', 'online'};
 
   final bool followCollection;
   final String category;
