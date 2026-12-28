@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:archive/archive.dart';
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -160,8 +161,11 @@ class ReaderChineseConverter {
 
   static Future<void> _load() async {
     for (final entry in {1: 't2s', 2: 's2t'}.entries) {
-      final raw = await rootBundle.loadString(
-        'assets/reader/chinese/${entry.value}.txt',
+      final compressed = await rootBundle.load(
+        'assets/reader/chinese/${entry.value}.txt.gz',
+      );
+      final raw = utf8.decode(
+        GZipDecoder().decodeBytes(compressed.buffer.asUint8List()),
       );
       _tries[entry.key] = _buildTrie(raw, excludeT2s: entry.key == 1);
     }
