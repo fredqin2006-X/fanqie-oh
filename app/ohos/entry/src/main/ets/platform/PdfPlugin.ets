@@ -3,15 +3,13 @@ import { taskpool } from '@kit.ArkTS';
 import { image } from '@kit.ImageKit';
 import { pdfService } from '@kit.PDFKit';
 
-class PdfReply {
-  error: string = ''; count: number = 0; width: number = 0; height: number = 0; bytes: ArrayBuffer | null = null;
-}
+interface PdfReply { error: string; count: number; width: number; height: number; bytes: ArrayBuffer | null; }
 
 // Each call opens the document itself, off the UI thread: a PdfDocument cannot
 // be shared between threads and imported books are at most 32 MB.
 @Concurrent
 async function renderPdf(path: string, index: number, targetWidth: number): Promise<PdfReply> {
-  const reply = new PdfReply();
+  const reply: PdfReply = { error: '', count: 0, width: 0, height: 0, bytes: null };
   const document = new pdfService.PdfDocument();
   const state = document.loadDocument(path);
   if (state !== pdfService.ParseResult.PARSE_SUCCESS) {
