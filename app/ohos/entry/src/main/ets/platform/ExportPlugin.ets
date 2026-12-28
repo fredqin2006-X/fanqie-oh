@@ -4,14 +4,14 @@ import { BusinessError } from '@kit.BasicServicesKit';
 import { fileIo as fs, fileUri, picker } from '@kit.CoreFileKit';
 import { photoAccessHelper } from '@kit.MediaLibraryKit';
 import { util } from '@kit.ArkTS';
-import { HostError, fileName, selectFolder, writeFile } from './DocumentFiles';
+import { HostError, writeFile } from './DocumentFiles';
 
 const METHODS: string[] = ['saveText', 'saveBytes', 'saveImage', 'saveMediaFile', 'openFile',
-  'getDefaultExportDirectory', 'pickExportDirectory', 'releaseExportDirectory'];
+  'getDefaultExportDirectory'];
 
 // Exports go to Download/<bundle name>, which the system authorizes through the
-// picker's DOWNLOAD mode without any storage permission. A folder chosen by the
-// user is only authorized for this process, so Dart does not remember it.
+// picker's DOWNLOAD mode without any storage permission. Phones have no
+// usable folder picker, so there is no other destination.
 export class ExportPlugin implements FlutterPlugin, MethodCallHandler {
   private channel: MethodChannel | null = null;
   private queue: Promise<void> = Promise.resolve();
@@ -47,20 +47,11 @@ export class ExportPlugin implements FlutterPlugin, MethodCallHandler {
       case 'saveMediaFile': return this.saveMedia(call);
       case 'openFile': return this.open(call);
       case 'getDefaultExportDirectory': return this.label('');
-      case 'pickExportDirectory': {
-        const uri = await selectFolder(this.context); if (!uri) { return null; }
-        const reply = new Map<string, Object>(); reply.set('uri', uri); reply.set('displayPath', fileName(uri)); return reply;
-      }
     }
     return null;
   }
   private label(name: string): string { return `Download/${this.context.abilityInfo.bundleName}${name ? '/' + name : ''}`; }
-  private async directory(custom: string | null | undefined): Promise<string> {
-    if (custom) {
-      const path = new fileUri.FileUri(custom).path;
-      if (!fs.accessSync(path)) { throw new HostError('directory_unavailable', '导出文件夹的授权已失效，请重新选择'); }
-      return path;
-    }
+  private async directory(): Promise<string> {
     if (this.downloads && fs.accessSync(this.downloads)) { return this.downloads; }
     const options = new picker.DocumentSaveOptions(); options.pickerMode = picker.DocumentPickerMode.DOWNLOAD;
     const uris = await new picker.DocumentViewPicker(this.context).save(options);
@@ -80,33 +71,32 @@ export class ExportPlugin implements FlutterPlugin, MethodCallHandler {
     for (let n = 2; fs.accessSync(path); n++) { path = `${dir}/${stem} (${n})${suffix}`; }
     return path;
   }
-  private saved(path: string, custom: boolean, folder: string): Map<string, Object> {
+  private saved(path: string, folder: string): Map<string, Object> {
     const name = path.substring(path.lastIndexOf('/') + 1); const reply = new Map<string, Object>();
     const shown = folder ? folder + '/' + name : name;
-    reply.set('path', custom ? shown : this.label(shown));
+    reply.set('path', this.label(shown));
     reply.set('uri', fileUri.getUriFromPath(path)); reply.set('public', true); return reply;
   }
   private async saveBytes(call: MethodCall, bytes: Uint8Array): Promise<Map<string, Object>> {
     if (!(bytes instanceof Uint8Array) || bytes.length < 1) { throw new HostError('invalid_arguments', '导出内容为空'); }
     const name = this.checkedName(call.argument('fileName') as string);
-    const custom = call.argument('directoryUri') as string | null;
-    const path = this.freePath(await this.directory(custom), name);
+    const path = this.freePath(await this.directory(), name);
     try { await writeFile(path, bytes); } catch (error) { this.discard(path); throw error as Error; }
-    return this.saved(path, !!custom, '');
+    return this.saved(path, '');
   }
   private async saveMedia(call: MethodCall): Promise<Map<string, Object>> {
     const source = call.argument('sourcePath') as string; const size = call.argument('size') as number;
     const name = this.checkedName(call.argument('fileName') as string);
-    const custom = call.argument('directoryUri') as string | null; const folder = call.argument('folder') as string | null;
+    const folder = call.argument('folder') as string | null;
     if (typeof source !== 'string' || !fs.accessSync(source)) { throw new HostError('invalid_arguments', '缓存文件不存在'); }
-    let dir = await this.directory(custom);
+    let dir = await this.directory();
     if (folder) { dir += '/' + this.checkedName(folder); if (!fs.accessSync(dir)) { fs.mkdirSync(dir); } }
     const path = this.freePath(dir, name);
     try {
       await fs.copyFile(source, path);
       if ((await fs.stat(path)).size !== size) { throw new HostError('source_changed', '缓存文件已变更'); }
     } catch (error) { this.discard(path); throw error as Error; }
-    return this.saved(path, !!custom, folder ?? '');
+    return this.saved(path, folder ?? '');
   }
   private discard(path: string): void { try { if (fs.accessSync(path)) { fs.unlinkSync(path); } } catch (_) { /* best effort */ } }
   // The system dialog grants write access to exactly one new gallery asset.

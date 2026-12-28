@@ -31,6 +31,10 @@ bool get supportsVideoPlayback =>
 
 /// Whether the platform supports picking an entire folder for batch local book
 /// import (`ACTION_OPEN_DOCUMENT_TREE` on Android, `getDirectoryPath` on desktop;
-/// `file_selector_ios` does not implement `getDirectoryPath`).
+/// `file_selector_ios` does not implement `getDirectoryPath`). HarmonyOS phones
+/// open a folder picker, but tapping a folder only enters it, so nothing can be
+/// chosen; books are imported with the multi-select file picker instead.
 bool get supportsLocalFolderImport =>
-    !kIsWeb && defaultTargetPlatform != TargetPlatform.iOS;
+    !kIsWeb &&
+    defaultTargetPlatform != TargetPlatform.iOS &&
+    defaultTargetPlatform != TargetPlatform.ohos;

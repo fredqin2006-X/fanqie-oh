@@ -251,10 +251,6 @@ class _BookExportConfigSheetState extends State<_BookExportConfigSheet> {
   bool get _selectMacFolder =>
       widget.media.isNotEmpty && defaultTargetPlatform == TargetPlatform.macOS;
 
-  /// Folder grants from the system picker end with this process.
-  bool get _sessionFolder =>
-      _selectMacFolder || defaultTargetPlatform == TargetPlatform.ohos;
-
   final _checks = <MediaExportCheck>[];
   final _noCachedBook = <int, String>{};
   bool _checkingBooks = false;
@@ -307,13 +303,19 @@ class _BookExportConfigSheetState extends State<_BookExportConfigSheet> {
 
   bool get _supportsCustomDirectory =>
       widget.hooks?.supportsCustomDirectory ??
-      (!kIsWeb && defaultTargetPlatform != TargetPlatform.iOS);
+      (!kIsWeb &&
+          defaultTargetPlatform != TargetPlatform.iOS &&
+          !_savesToDownloads);
+
+  /// HarmonyOS phones have no usable folder picker; exports always go to the
+  /// app's folder in Download.
+  bool get _savesToDownloads => defaultTargetPlatform == TargetPlatform.ohos;
 
   @override
   void initState() {
     super.initState();
     // Sandbox permissions from an earlier session may have expired.
-    _directory = _sessionFolder
+    _directory = _selectMacFolder
         ? ExportDirectorySelection.defaultDirectory
         : ExportDirectoryPreferences.instance.value;
     unawaited(_loadDefaultDirectory());
@@ -408,10 +410,10 @@ class _BookExportConfigSheetState extends State<_BookExportConfigSheet> {
       final picked = widget.hooks?.directoryPicker != null
           ? await widget.hooks!.directoryPicker!()
           : await ExportDirectoryPreferences.instance
-                .pickAndSaveCustomDirectory(remember: !_sessionFolder);
+                .pickAndSaveCustomDirectory(remember: !_selectMacFolder);
       if (!mounted) return;
       if (picked != null) {
-        if (!_sessionFolder &&
+        if (!_selectMacFolder &&
             widget.hooks?.directoryPicker != null &&
             picked.isCustom) {
           await ExportDirectoryPreferences.instance.setCustomDirectory(
@@ -421,7 +423,7 @@ class _BookExportConfigSheetState extends State<_BookExportConfigSheet> {
         }
         setState(() {
           _directory = picked;
-          _directoryHint = _sessionFolder ? '本次导出将保存到此处' : '已记住此导出位置';
+          _directoryHint = _selectMacFolder ? '本次导出将保存到此处' : '已记住此导出位置';
         });
       }
     } on PlatformException catch (error) {
@@ -1249,7 +1251,7 @@ class _BookExportConfigSheetState extends State<_BookExportConfigSheet> {
                       : _selectMacFolder
                       ? '本次导出位置'
                       : _directory.isCustom
-                      ? (_sessionFolder ? '本次导出位置' : '自定义导出文件夹（已记住）')
+                      ? (_selectMacFolder ? '本次导出位置' : '自定义导出文件夹（已记住）')
                       : '默认：系统下载目录',
                   style: TextStyle(
                     fontSize: 13.5,
@@ -1300,7 +1302,7 @@ class _BookExportConfigSheetState extends State<_BookExportConfigSheet> {
                   ),
               ],
             ),
-          ] else ...[
+          ] else if (!_savesToDownloads) ...[
             const SizedBox(height: 6),
             Text(
               '当前平台将在生成文件后通过系统分享面板保存。',

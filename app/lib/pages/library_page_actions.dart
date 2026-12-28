@@ -520,13 +520,15 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
             key: const ValueKey('local-book-import-sheet'),
             mainAxisSize: MainAxisSize.min,
             children: [
-              const ListTile(
-                title: Text(
+              ListTile(
+                title: const Text(
                   '导入本地书籍',
                   style: TextStyle(fontWeight: FontWeight.w600),
                 ),
                 subtitle: Text(
-                  '支持 TXT / EPUB / PDF / MOBI / AZW3 批量多选与文件夹扫描导入',
+                  supportsLocalFolderImport
+                      ? '支持 TXT / EPUB / PDF / MOBI / AZW3 批量多选与文件夹扫描导入'
+                      : '支持 TXT / EPUB / PDF / MOBI / AZW3 批量多选导入',
                 ),
               ),
               const Divider(height: 1),

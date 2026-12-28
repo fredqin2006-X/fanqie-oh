@@ -16,15 +16,6 @@ export async function selectDocuments(context: common.UIAbilityContext, filters:
   return new picker.DocumentViewPicker(context).select(options);
 }
 
-/** Returns null when the user cancels or this device has no folder picker. */
-export async function selectFolder(context: common.UIAbilityContext): Promise<string | null> {
-  if (!canIUse('SystemCapability.FileManagement.UserFileService.FolderSelection')) {
-    throw new HostError('FOLDER_UNSUPPORTED', '当前设备不支持选择文件夹');
-  }
-  const uris = await new picker.DocumentViewPicker(context).select({ maxSelectNumber: 1, selectMode: picker.DocumentSelectMode.FOLDER });
-  return uris.length > 0 ? uris[0] : null;
-}
-
 export async function readFile(uri: string, limit: number): Promise<Uint8Array> {
   const file = await fs.open(uri, fs.OpenMode.READ_ONLY);
   try {

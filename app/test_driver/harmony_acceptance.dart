@@ -479,12 +479,8 @@ Future<Map<String, Object?>> _host(Map<String, String> args) async {
           });
       return {'ok': true, 'path': reply?['path']};
     case 'pickBooks':
-    case 'pickFolder':
       final store = ImportedBookStore.instance;
-      final folder = args['step'] == 'pickFolder'
-          ? await store.pickBookFolder()
-          : null;
-      final books = folder?.files ?? await store.pickBookFiles();
+      final books = await store.pickBookFiles();
       if (books == null) return {'ok': true, 'cancelled': true};
       final result = await store.importBatch(books, skipDuplicates: false);
       return {
