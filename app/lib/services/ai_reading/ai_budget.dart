@@ -61,19 +61,6 @@ class AiBudgetSnapshot {
   final AiBudgetProjection daily;
   final AiBudgetProjection book;
   final AiEffectiveSettings settings;
-
-  double get dailyTokenRatio => settings.dailyTokenLimit <= 0
-      ? 0
-      : daily.tokenSum / settings.dailyTokenLimit;
-  double get bookTokenRatio => settings.bookTokenLimit <= 0
-      ? 0
-      : book.tokenSum / settings.bookTokenLimit;
-  double get dailyRequestRatio => settings.dailyRequestLimit <= 0
-      ? 0
-      : daily.totalRequestCount / settings.dailyRequestLimit;
-  double get bookRequestRatio => settings.bookRequestLimit <= 0
-      ? 0
-      : book.totalRequestCount / settings.bookRequestLimit;
 }
 
 class AiBudgetService {
@@ -179,10 +166,11 @@ class AiBudgetService {
           usageRatio: 1,
         );
       }
-      if (requireConsent && !_settings.device.cloudConsent) {
-        return const AiBudgetDecision(
+      if (requireConsent && !_settings.device.hasCloudConsent) {
+        return AiBudgetDecision(
           allowed: false,
-          reason: '还没有同意把章节正文发送给第三方',
+          reason:
+              _settings.device.cloudConsentBlockedReason ?? '需要同意上传章节正文与读者评论',
           code: 'CONSENT_REQUIRED',
           usageRatio: 1,
         );
@@ -399,6 +387,12 @@ class AiBudgetService {
   /// probe can start before the reading controller's init; without this gate it
   /// could be mistaken for a leftover reservation by that later init.
   Future<void> ensureRecovered() {
+    if (!_store.isAvailable) {
+      // A failed key read during startup must not cache a successful no-op;
+      // a confirmed data reset retries against the fresh empty boxes.
+      _recoveryFuture = null;
+      return Future.value();
+    }
     final pending = _recoveryFuture;
     if (pending != null) return pending;
     final future = _recoverOnce().catchError((Object error, StackTrace stack) {

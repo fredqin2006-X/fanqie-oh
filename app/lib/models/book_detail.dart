@@ -200,9 +200,7 @@ class BookDetail {
     return BookDetail(
       bookId: _string(data['book_id']),
       title: _string(data['book_name']),
-      author: BookAuthor.fromRaw(data['author_info']).name.isEmpty
-          ? _fallbackAuthor(data)
-          : BookAuthor.fromRaw(data['author_info']),
+      author: _resolveAuthor(data),
       abstract: _string(data['abstract']),
       cover: _string(
         data['detail_page_thumb_url'],
@@ -210,9 +208,9 @@ class BookDetail {
       category: category.isEmpty && tags.isNotEmpty ? tags.first : category,
       creationStatus: _int(data['creation_status'], fallback: -1),
       wordNumber: _int(data['word_number']),
-      serialCount: _int(
-        data['serial_count'],
-        fallback: _int(data['content_chapter_number']),
+      serialCount: _positiveOr(
+        _int(data['serial_count']),
+        _int(data['content_chapter_number']),
       ),
       readCount: _string(data['read_count']),
       readCountAll: _string(data['read_count_all']),
@@ -227,8 +225,26 @@ class BookDetail {
     );
   }
 
-  /// Without `author_info` the top-level `author_id` is the only identity
-  /// hint, but it is namespaced: `2_` novel authors resolve on
+  /// Resolves the author row: keep the display fields from `author_info`,
+  /// but take the account id from a valid `author_info.user_id` or, when that
+  /// is missing/invalid, from the top-level `author_id`. The fallback also
+  /// supplies the nickname when `author_info` has none, while avatar, level
+  /// badge and follow state still come from `author_info`.
+  static BookAuthor _resolveAuthor(Map<String, dynamic> data) {
+    final info = BookAuthor.fromRaw(data['author_info']);
+    final fallback = _fallbackAuthor(data);
+    final infoId = _validAuthorId(info.id);
+    final fallbackId = _validAuthorId(fallback.id);
+    return BookAuthor(
+      name: info.name.isNotEmpty ? info.name : fallback.name,
+      id: infoId.isNotEmpty ? infoId : fallbackId,
+      avatar: info.avatar,
+      title: info.title,
+      canFollow: info.canFollow,
+    );
+  }
+
+  /// Top-level author ids are namespaced: `2_` novel authors resolve on
   /// `/reading/user/basic_info/get/v` while `1_` manga/manju authors do not —
   /// the service answers CALL_SERVICE_FAIL for them, and the bare numeric
   /// part resolves to a placeholder non-author user. Both leave the author
@@ -236,11 +252,28 @@ class BookDetail {
   // Note: 上游对未知裸数字伪造占位用户、对 1_ 报 CALL_SERVICE_FAIL —
   // 见 .agents/notes/implemented/bug-fix/2026-10-01-manga-author-id-namespace.md
   static BookAuthor _fallbackAuthor(Map<String, dynamic> data) {
-    final id = _string(data['author_id']);
     return BookAuthor(
       name: _string(data['author']),
-      id: id.startsWith('1_') ? '' : id,
+      id: _validAuthorId(_string(data['author_id'])),
     );
+  }
+
+  /// Rejects empty sentinel ids, masked per-request tokens and the `1_`
+  /// manga/manju namespace. A `2_` prefix is kept verbatim and normalized
+  /// only when comparing accounts.
+  static String _validAuthorId(String raw) {
+    final id = raw.trim();
+    if (id.isEmpty || id == '0' || id == '-1' || id == 'null') return '';
+    if (id.startsWith('1_') || id.startsWith('#')) return '';
+    final normalized = id.startsWith('2_') ? id.substring(2) : id;
+    if (normalized.isEmpty ||
+        normalized == '0' ||
+        normalized == '-1' ||
+        normalized == 'null' ||
+        normalized.startsWith('#')) {
+      return '';
+    }
+    return id;
   }
 }
 
@@ -301,6 +334,8 @@ List<BookRankInfo> _rankList(dynamic raw) {
 }
 
 String _string(dynamic value) => value == null ? '' : '$value'.trim();
+
+int _positiveOr(int value, int fallback) => value > 0 ? value : fallback;
 
 int _int(dynamic value, {int fallback = 0}) {
   if (value is int) return value;

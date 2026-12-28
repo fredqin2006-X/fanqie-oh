@@ -107,8 +107,8 @@ class _AiPromptCandidatePageState extends State<AiPromptCandidatePage> {
   Future<void> _generateFromFeedback() async {
     if (_busy || _generating) return;
     final controller = AiReadingController.instance;
-    if (!controller.settings.device.cloudConsent) {
-      aiShowSnack(context, '请先在全局设置里同意云端正文传输');
+    if (!controller.settings.device.hasCloudConsent) {
+      aiShowSnack(context, '请先在全局设置里同意上传章节正文与读者评论');
       return;
     }
     final effective = controller.settings.resolve(widget.bookId);
@@ -120,13 +120,19 @@ class _AiPromptCandidatePageState extends State<AiPromptCandidatePage> {
       widget.bookId,
     );
     if (!mounted) return;
-    final cases = [
+    final activeCases = [
       for (final aggregate in aggregates)
         for (final item in aggregate.cases)
           if (item.isActive) item,
     ];
-    if (cases.isEmpty) {
+    if (activeCases.isEmpty) {
       aiShowSnack(context, '还没有生效中的反馈用例');
+      return;
+    }
+    final cases = aiFeedbackCasesForPromptOptimization(activeCases);
+    final skipped = activeCases.length - cases.length;
+    if (cases.isEmpty) {
+      aiShowSnack(context, '生效中的反馈都来自读者评论，读者评论不会随提示词优化发给云端');
       return;
     }
     setState(() => _generating = true);
@@ -136,7 +142,12 @@ class _AiPromptCandidatePageState extends State<AiPromptCandidatePage> {
         feedback: cases,
       );
       if (!mounted) return;
-      aiShowSnack(context, '候选已生成，请检查 diff 后再采纳');
+      aiShowSnack(
+        context,
+        skipped > 0
+            ? '候选已生成（已跳过 $skipped 条读者评论来源的反馈），请检查 diff 后再采纳'
+            : '候选已生成，请检查 diff 后再采纳',
+      );
       await _load();
     } catch (error) {
       if (mounted) aiShowSnack(context, '生成候选失败：$error');

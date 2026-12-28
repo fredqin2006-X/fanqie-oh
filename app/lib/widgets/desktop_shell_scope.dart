@@ -1,5 +1,69 @@
+import 'package:flutter/foundation.dart' show setEquals;
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/material.dart';
+
+enum DesktopReaderAction {
+  search,
+  theme,
+  shelf,
+  download,
+  bubbles,
+  details,
+  refresh,
+  find,
+  replace,
+  proofread,
+  bookmark,
+  comments,
+  share,
+  immersive,
+}
+
+/// A route-owned command set shared by the integrated Windows caption and the
+/// in-page desktop bar. Commands resolve the reader's current state on use.
+@immutable
+class DesktopReaderActions {
+  const DesktopReaderActions({
+    required this.onAction,
+    required this.inShelf,
+    required this.bubblesVisible,
+    required this.available,
+    this.pinned = const {
+      DesktopReaderAction.search,
+      DesktopReaderAction.download,
+      DesktopReaderAction.bubbles,
+    },
+    this.pinMini = false,
+  });
+
+  final ValueChanged<DesktopReaderAction> onAction;
+  final bool inShelf;
+  final bool bubblesVisible;
+  final Set<DesktopReaderAction> available;
+  final Set<DesktopReaderAction> pinned;
+  final bool pinMini;
+
+  // DesktopReaderChrome already compares owners. Comparing freshly bound
+  // callbacks as well would republish the shell on every page rebuild.
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is DesktopReaderActions &&
+          inShelf == other.inShelf &&
+          bubblesVisible == other.bubblesVisible &&
+          pinMini == other.pinMini &&
+          setEquals(available, other.available) &&
+          setEquals(pinned, other.pinned);
+
+  @override
+  int get hashCode => Object.hash(
+    inShelf,
+    bubblesVisible,
+    pinMini,
+    Object.hashAllUnordered(available),
+    Object.hashAllUnordered(pinned),
+  );
+}
 
 /// Theme and control descriptor published by an active desktop reader route so
 /// [DesktopAppFrame] and [DesktopWindowBar] can match the reader's surface.
@@ -20,7 +84,10 @@ class DesktopReaderChrome {
     this.canToggleSidebar = false,
     this.sidebarOpen = false,
     this.canToggleFullscreen = false,
+    this.canToggleMiniWindow = false,
     this.onToggleSidebar,
+    this.onToggleMiniWindow,
+    this.actions,
   });
 
   final Object owner;
@@ -37,7 +104,10 @@ class DesktopReaderChrome {
   final bool canToggleSidebar;
   final bool sidebarOpen;
   final bool canToggleFullscreen;
+  final bool canToggleMiniWindow;
   final VoidCallback? onToggleSidebar;
+  final VoidCallback? onToggleMiniWindow;
+  final DesktopReaderActions? actions;
 
   @override
   bool operator ==(Object other) =>
@@ -57,7 +127,10 @@ class DesktopReaderChrome {
           canToggleSidebar == other.canToggleSidebar &&
           sidebarOpen == other.sidebarOpen &&
           canToggleFullscreen == other.canToggleFullscreen &&
-          (onToggleSidebar != null) == (other.onToggleSidebar != null);
+          canToggleMiniWindow == other.canToggleMiniWindow &&
+          actions == other.actions &&
+          (onToggleSidebar != null) == (other.onToggleSidebar != null) &&
+          (onToggleMiniWindow != null) == (other.onToggleMiniWindow != null);
 
   @override
   int get hashCode => Object.hash(
@@ -75,8 +148,32 @@ class DesktopReaderChrome {
     canToggleSidebar,
     sidebarOpen,
     canToggleFullscreen,
+    canToggleMiniWindow,
+    actions,
     onToggleSidebar != null,
+    onToggleMiniWindow != null,
   );
+}
+
+/// Published by the desktop drama player while clean-screen mode is active so
+/// [DesktopAppFrame] hides the navigation pane and uses a dark minimal window
+/// bar without search or sidebar clutter.
+@immutable
+class DesktopPlayerCleanScreen {
+  const DesktopPlayerCleanScreen({required this.owner, required this.title});
+
+  final Object owner;
+  final String title;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is DesktopPlayerCleanScreen &&
+          identical(owner, other.owner) &&
+          title == other.title;
+
+  @override
+  int get hashCode => Object.hash(identityHashCode(owner), title);
 }
 
 /// Shared navigation and chrome state for the Windows Fluent desktop shell.
@@ -86,12 +183,18 @@ class DesktopShellState {
   static final canPop = ValueNotifier<bool>(false);
   static final onSearchPage = ValueNotifier<bool>(false);
   static final onSettingsPage = ValueNotifier<bool>(false);
+  static final windowsAuxiliaryRoute = ValueNotifier<bool>(false);
   static final sidebarExpanded = ValueNotifier<bool>(true);
   static final readerChrome = ValueNotifier<DesktopReaderChrome?>(null);
+  static final playerCleanScreen = ValueNotifier<DesktopPlayerCleanScreen?>(
+    null,
+  );
 
   static int _searchRoutes = 0;
   static int _settingsRoutes = 0;
+  static int _windowsAuxiliaryRoutes = 0;
   static DesktopReaderChrome? _pendingReaderChrome;
+  static DesktopPlayerCleanScreen? _pendingPlayerCleanScreen;
 
   static void _publish(VoidCallback fn) {
     final phase = WidgetsBinding.instance.schedulerPhase;
@@ -140,6 +243,22 @@ class DesktopShellState {
     }
   }
 
+  static void enterWindowsAuxiliaryRoute() {
+    _windowsAuxiliaryRoutes++;
+    final active = _windowsAuxiliaryRoutes > 0;
+    if (windowsAuxiliaryRoute.value != active) {
+      _publish(() => windowsAuxiliaryRoute.value = active);
+    }
+  }
+
+  static void exitWindowsAuxiliaryRoute() {
+    if (_windowsAuxiliaryRoutes > 0) _windowsAuxiliaryRoutes--;
+    final active = _windowsAuxiliaryRoutes > 0;
+    if (windowsAuxiliaryRoute.value != active) {
+      _publish(() => windowsAuxiliaryRoute.value = active);
+    }
+  }
+
   static void toggleSidebar() {
     sidebarExpanded.value = !sidebarExpanded.value;
   }
@@ -168,16 +287,48 @@ class DesktopShellState {
     });
   }
 
+  static void setPlayerCleanScreen(DesktopPlayerCleanScreen chrome) {
+    if (_pendingPlayerCleanScreen == chrome &&
+        playerCleanScreen.value == chrome) {
+      return;
+    }
+    _pendingPlayerCleanScreen = chrome;
+    _publish(() {
+      if (identical(_pendingPlayerCleanScreen, chrome) &&
+          playerCleanScreen.value != chrome) {
+        playerCleanScreen.value = chrome;
+      }
+    });
+  }
+
+  static void clearPlayerCleanScreen(Object owner) {
+    if (_pendingPlayerCleanScreen == null ||
+        !identical(_pendingPlayerCleanScreen!.owner, owner)) {
+      return;
+    }
+    _pendingPlayerCleanScreen = null;
+    _publish(() {
+      if (_pendingPlayerCleanScreen == null &&
+          playerCleanScreen.value != null) {
+        playerCleanScreen.value = null;
+      }
+    });
+  }
+
   @visibleForTesting
   static void reset() {
     _searchRoutes = 0;
     _settingsRoutes = 0;
+    _windowsAuxiliaryRoutes = 0;
     _pendingReaderChrome = null;
+    _pendingPlayerCleanScreen = null;
     canPop.value = false;
     onSearchPage.value = false;
     onSettingsPage.value = false;
+    windowsAuxiliaryRoute.value = false;
     sidebarExpanded.value = true;
     readerChrome.value = null;
+    playerCleanScreen.value = null;
   }
 }
 

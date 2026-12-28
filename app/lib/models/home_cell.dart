@@ -185,7 +185,16 @@ List<HomeCell> parseHomeCells(Map<String, dynamic> payload) {
   blocks ??= data['cell_data'];
   if (blocks == null) {
     final cellView = data['cell_view'];
-    if (cellView is Map) blocks = cellView['cell_data'];
+    if (cellView is Map) {
+      // 听书第二段（`cell/change`）的 `cell_view` 自己就是 337 区块
+      // 「爆款网文听听看」，下面再包 338 → 339 → book_data；保留外层块，
+      // 让归属判断/日志看到的仍是 337。其他频道的第二段仍从 cell_data 解析。
+      if (_intOf(cellView['show_type']) == 337) {
+        final cell = _parseCell(Map<String, dynamic>.from(cellView), 0);
+        return cell.isEmpty ? const [] : [cell];
+      }
+      blocks = cellView['cell_data'];
+    }
   }
 
   final cells = _parseCellList(blocks);

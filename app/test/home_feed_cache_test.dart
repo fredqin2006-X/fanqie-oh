@@ -91,6 +91,27 @@ void main() {
     await cache.close();
   });
 
+  test('warmUp 去重在途调用并暴露 pendingWarmUp，预热后可读已有快照', () async {
+    HomeFeedCache.hiveReady = true;
+    final writer = HomeFeedCache();
+    await writer.save(2, [_item('cached')], hasMore: true);
+    await writer.close();
+
+    final reader = HomeFeedCache();
+    expect(reader.pendingWarmUp, isNull);
+    expect(reader.load(2), isNull, reason: '预热前未开箱，读不到磁盘快照');
+
+    final first = reader.warmUp();
+    expect(reader.pendingWarmUp, isNotNull);
+    final second = reader.warmUp();
+    expect(identical(first, second), isTrue);
+
+    await Future.wait([first, second]);
+    expect(reader.pendingWarmUp, isNull);
+    expect(reader.load(2)?.items.single.id, 'cached');
+    await reader.close();
+  });
+
   test('cells round trip and old stream layouts fall back', () async {
     HomeFeedCache.hiveReady = true;
     final cache = HomeFeedCache();

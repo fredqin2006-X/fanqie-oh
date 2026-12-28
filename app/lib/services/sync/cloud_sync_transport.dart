@@ -35,6 +35,10 @@ class AndroidCloudSyncTransport implements SyncTransport {
   final SaveSyncCredentials save;
   static const channel = AppMethodChannel('fqapp/cloud_storage');
   String? session;
+
+  /// 最近一次已知的凭据串：避免每次操作都写一遍安全存储。
+  String? _savedCredentials;
+
   Future<T?> call<T>(
     String method, [
     Map<String, dynamic> values = const {},
@@ -43,12 +47,36 @@ class AndroidCloudSyncTransport implements SyncTransport {
       throw const SyncFailure('这家网盘的登录和同步目前在 Android 端提供');
     }
     try {
-      return await channel.invokeMethod<T>(method, {
+      final result = await channel.invokeMethod<T>(method, {
         'session': session,
         ...values,
       });
+      // 服务端可能在任意一次调用里轮换 token，例如夸克的长效 token 过期后自动刷新。
+      // 原生侧按设计不落盘，只能在这里把新凭据交回安全存储；否则下次启动
+      // 仍拿旧的 refresh_token 去用，用户又得重新授权。
+      if (method != 'open' && method != 'close' && method != 'credentials') {
+        await _persistRotated();
+      }
+      return result;
     } on PlatformException catch (error) {
       throw SyncFailure(error.message ?? '网盘请求失败，请重新登录后再试');
+    }
+  }
+
+  Future<void> _persistRotated() async {
+    final id = session;
+    if (id == null) return;
+    try {
+      final current = await channel.invokeMethod<String>('credentials', {
+        'session': id,
+      });
+      if (current == null || current.isEmpty || current == _savedCredentials) {
+        return;
+      }
+      await save({'password': current});
+      _savedCredentials = current;
+    } catch (_) {
+      // 写安全存储失败不该让同步失败：本次会话内 token 仍然可用。
     }
   }
 
@@ -62,7 +90,9 @@ class AndroidCloudSyncTransport implements SyncTransport {
     if (opened == null) throw const SyncFailure('未能创建网盘会话');
     session = opened['session'] as String;
     // Persist a rotated token before any folder operation can fail.
-    await save({'password': opened['credentials'] as String});
+    final credentials = opened['credentials'] as String;
+    await save({'password': credentials});
+    _savedCredentials = credentials;
   }
 
   @override

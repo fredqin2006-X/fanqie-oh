@@ -1,49 +1,37 @@
 part of '../pages/audio_page.dart';
 
-/// 应用睡眠定时档位。
-///
-/// 分钟档沿用原来的「到点暂停」；「听完本章」不挂计时器，只置一个标志，
-/// 由 [_onChapterFinished] 在章末兑现。
-void _applySleepTimerChoice(
-  _AudioPlaybackController c,
-  SleepTimerChoice? choice,
-) {
+/// 分钟档到点暂停，按章定时由 [_onChapterFinished] 在章末处理。
+void _applySleepTimerChoice(_AudioPlaybackController c, SleepTimerChoice next) {
   if (c._closed) return;
   c._sleepTimer?.cancel();
   c._sleepTimer = null;
   c._sleepTimerTick?.cancel();
   c._sleepTimerTick = null;
 
-  final next = choice ?? const SleepTimerChoice.off();
   final atChapterEnd = next.endOfChapter;
-  if (c._sleepAtChapterEnd != atChapterEnd) {
-    c._sleepAtChapterEnd = atChapterEnd;
+  if (c._sleepChoice.endOfChapter != atChapterEnd) {
     if (atChapterEnd) c._discardNextAudio();
     unawaited(AudioPreferences.instance.setSleepAtChapterEnd(atChapterEnd));
   }
 
   final minutes = next.minutes;
-  if (minutes == null) {
-    c._update(() => c._sleepRemaining = null);
-    c._publishMoreState();
-    return;
-  }
-
-  c._update(() => c._sleepRemaining = Duration(minutes: minutes));
+  c._update(() {
+    c._sleepChoice = next;
+    c._sleepRemaining = minutes == null ? null : Duration(minutes: minutes);
+  });
   c._publishMoreState();
+  if (minutes == null) return;
   c._sleepTimer = Timer(Duration(minutes: minutes), () {
     c._sleepTimer = null;
     c._sleepTimerTick?.cancel();
     if (c._closed) return;
+    // 到期也要撤销锁屏、挂起和音频中断留下的自动恢复意图。
+    unawaited(c._pauseForOtherMedia());
     c._update(() {
+      c._sleepChoice = const SleepTimerChoice.off();
       c._sleepRemaining = null;
-      c._wantPlay = false;
     });
     c._publishMoreState();
-    final player = c._player;
-    if (player != null && player.isCreated) {
-      unawaited(c._pause(player, c._generation));
-    }
   });
   _startSleepTicker(c);
 }
@@ -51,10 +39,10 @@ void _applySleepTimerChoice(
 /// 睡眠定时的秒级倒计时刷新。
 void _startSleepTicker(_AudioPlaybackController c) {
   c._sleepTimerTick?.cancel();
-  c._sleepTimerTick = Timer.periodic(const Duration(seconds: 1), (_) {
-    final remaining = c._sleepRemaining;
-    if (remaining == null || c._closed) return;
-    final next = remaining - const Duration(seconds: 1);
+  final duration = c._sleepRemaining!;
+  c._sleepTimerTick = Timer.periodic(const Duration(seconds: 1), (timer) {
+    if (c._closed) return;
+    final next = duration - Duration(seconds: timer.tick);
     c._update(() => c._sleepRemaining = next > Duration.zero ? next : null);
     c._publishMoreState();
     if (next <= Duration.zero) c._sleepTimerTick?.cancel();
@@ -210,16 +198,27 @@ void _onChapterFinished(
   required NativePlayer player,
   required int generation,
 }) {
-  // 「听完本章」优先于连播：停在章末并把档位清掉（一次性语义）。
-  if (c._sleepAtChapterEnd) {
-    c._sleepAtChapterEnd = false;
-    unawaited(AudioPreferences.instance.setSleepAtChapterEnd(false));
+  if (c._sleepChoice.chapters != null) {
+    final next = c._sleepChoice.afterChapter(isLast: c.atLastChapter);
+    if (next.isOff) {
+      c._visibilityResumeGeneration = null;
+      IosAudioSession.cancelInterruption(c._mediaOwner);
+      _applySleepTimerChoice(c, next);
+      unawaited(c._pause(player, generation));
+      return;
+    }
+    // 从两章减到一章时，已预取的下一章仍需播放。
+    c._update(() => c._sleepChoice = next);
     c._publishMoreState();
-    unawaited(c._pause(player, generation));
-    return;
   }
   if (shouldAdvance && c._index + 1 < c._chapters.length) {
-    unawaited(c._switchChapter(c._index + 1, expectedGeneration: generation));
+    unawaited(
+      c._switchChapter(
+        c._index + 1,
+        expectedGeneration: generation,
+        automatic: true,
+      ),
+    );
     return;
   }
   unawaited(c._pause(player, generation));
@@ -235,6 +234,14 @@ void _handleChapterCompleted(
   int generation,
 ) {
   if (c._closed || c._completed) return;
+  final pending = c._stagedSelection;
+  if (pending != null && !pending.installed) {
+    if (c._sleepChoice.chapters == null) return;
+    // 在新音色就绪前，旧播放器仍持有当前章。它的章末只结算一次，
+    // 同时撤销为该章准备的候选，防止迟到的安装或回滚重新起播。
+    if (!identical(pending.oldPlayer, player)) return;
+    unawaited(c._cancelSourceSelection());
+  }
   AppLog.d(
     'audio',
     'event=completed generation=$generation '
@@ -278,14 +285,8 @@ extension _AudioPlaybackQueries on _AudioPlaybackController {
   /// 当前是否停在本轮目录的最后一章。
   bool get atLastChapter => _index + 1 >= _chapters.length;
 
-  /// 睡眠定时是否停在「听完本章」。
-  bool get sleepAtChapterEnd => _sleepAtChapterEnd;
-
   /// 当前字幕轨是否由本地估算生成（服务端没有文稿时的兜底）。
   bool get subtitlesEstimated => _subtitlesEstimated;
-
-  /// 当前这本书的跳过片头/片尾配置。
-  AudioSkipPoints get skipPoints => _skipPoints;
 
   /// 写入跳过片头/片尾（按书持久化）。
   Future<void> setSkipPoints(AudioSkipPoints points) async {

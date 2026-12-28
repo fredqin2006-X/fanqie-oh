@@ -4,6 +4,7 @@
 // remain owned by ReaderPage. The source's hint, semantics and drag lifecycle
 // are retained through ReaderValueSlider.
 import 'package:flutter/cupertino.dart';
+import 'package:flutter/foundation.dart' show ValueListenable;
 
 import '../../services/reader_preferences.dart';
 import '../wenku/wenku_ui.dart';
@@ -21,6 +22,9 @@ class ReaderChapterProgress extends StatefulWidget {
     required this.onPreviewChanged,
     this.onPrevious,
     this.onNext,
+    this.fractionListenable,
+    this.fractionOf,
+    this.fractionEnabled,
   });
 
   final ReaderThemePreset preset;
@@ -32,6 +36,13 @@ class ReaderChapterProgress extends StatefulWidget {
   final VoidCallback? onPrevious;
   final VoidCallback? onNext;
 
+  /// When set, scroll notifications refresh only the slider value instead of
+  /// rebuilding the reader controls. [fractionOf] reads the latest value and
+  /// [fractionEnabled] pauses updates while the controls are hidden.
+  final Listenable? fractionListenable;
+  final double? Function()? fractionOf;
+  final ValueListenable<bool>? fractionEnabled;
+
   @override
   State<ReaderChapterProgress> createState() => _ReaderChapterProgressState();
 }
@@ -40,9 +51,47 @@ class _ReaderChapterProgressState extends State<ReaderChapterProgress> {
   final _hint = OverlayPortalController();
   final _hintLink = LayerLink();
   late final _preview = ValueNotifier<double>(widget.fraction ?? 0);
+  late final ValueNotifier<double?> _fraction;
+
+  @override
+  void initState() {
+    super.initState();
+    _fraction = ValueNotifier<double?>(widget.fraction);
+    widget.fractionListenable?.addListener(_onFractionChanged);
+    widget.fractionEnabled?.addListener(_onFractionEnabledChanged);
+  }
+
+  @override
+  void didUpdateWidget(covariant ReaderChapterProgress oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _fraction.value = widget.fraction;
+    if (!identical(oldWidget.fractionListenable, widget.fractionListenable)) {
+      oldWidget.fractionListenable?.removeListener(_onFractionChanged);
+      widget.fractionListenable?.addListener(_onFractionChanged);
+    }
+    if (!identical(oldWidget.fractionEnabled, widget.fractionEnabled)) {
+      oldWidget.fractionEnabled?.removeListener(_onFractionEnabledChanged);
+      widget.fractionEnabled?.addListener(_onFractionEnabledChanged);
+    }
+  }
+
+  void _onFractionEnabledChanged() {
+    if (mounted && widget.fractionEnabled?.value == true) {
+      _onFractionChanged();
+    }
+  }
+
+  void _onFractionChanged() {
+    if (!mounted || widget.fractionEnabled?.value == false) return;
+    final next = widget.fractionOf?.call() ?? widget.fraction;
+    if (next != _fraction.value) _fraction.value = next;
+  }
 
   @override
   void dispose() {
+    widget.fractionListenable?.removeListener(_onFractionChanged);
+    widget.fractionEnabled?.removeListener(_onFractionEnabledChanged);
+    _fraction.dispose();
     _preview.dispose();
     super.dispose();
   }
@@ -67,7 +116,7 @@ class _ReaderChapterProgressState extends State<ReaderChapterProgress> {
               builder: (context, value, _) => LiquidGlass(
                 key: const ValueKey('reader-progress-drag-hint'),
                 radius: 24,
-                tintColor: widget.preset.panelColor,
+                tintColor: widget.preset.paletteOf(context).panelColor,
                 padding: const EdgeInsets.symmetric(
                   horizontal: 16,
                   vertical: 10,
@@ -77,7 +126,7 @@ class _ReaderChapterProgressState extends State<ReaderChapterProgress> {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                    color: widget.preset.textColor,
+                    color: widget.preset.paletteOf(context).textColor,
                     fontSize: 13,
                     fontWeight: FontWeight.w600,
                   ),
@@ -99,7 +148,7 @@ class _ReaderChapterProgressState extends State<ReaderChapterProgress> {
       child: LiquidGlass(
         key: const ValueKey('reader-progress-capsule'),
         radius: 24,
-        tintColor: widget.preset.panelColor,
+        tintColor: widget.preset.paletteOf(context).panelColor,
         padding: const EdgeInsets.symmetric(horizontal: 6),
         child: Row(
           children: [
@@ -114,37 +163,38 @@ class _ReaderChapterProgressState extends State<ReaderChapterProgress> {
             ),
             const SizedBox(width: 4),
             Expanded(
-              child: ReaderValueSlider(
-                sliderKey: const ValueKey('reader-chrome-progress-slider'),
-                label: '本章进度',
-                inline: true,
-                showLabels: false,
-                value: widget.fraction ?? 0,
-                reconcileValue: true,
-                preset: widget.preset,
-                min: 0,
-                max: 1,
-                divisions: 500,
-                hapticSteps: 100,
-                format: (value) => '${(value * 100).round()}%',
-                onPreview: (value) {
-                  if (!mounted) return;
-                  _preview.value = value;
-                  widget.onPreview(value);
-                },
-                onCommitted: widget.fraction == null
-                    ? null
-                    : widget.onCommitted,
-                onInteractionChanged: (active) {
-                  if (!mounted) return;
-                  if (active) {
-                    _preview.value = widget.fraction ?? 0;
-                    _hint.show();
-                  } else {
-                    _hint.hide();
-                  }
-                  widget.onPreviewChanged(active);
-                },
+              child: ValueListenableBuilder<double?>(
+                valueListenable: _fraction,
+                builder: (context, fraction, _) => ReaderValueSlider(
+                  sliderKey: const ValueKey('reader-chrome-progress-slider'),
+                  label: '本章进度',
+                  inline: true,
+                  showLabels: false,
+                  value: fraction ?? 0,
+                  reconcileValue: true,
+                  preset: widget.preset,
+                  min: 0,
+                  max: 1,
+                  divisions: 500,
+                  hapticSteps: 100,
+                  format: (value) => '${(value * 100).round()}%',
+                  onPreview: (value) {
+                    if (!mounted) return;
+                    _preview.value = value;
+                    widget.onPreview(value);
+                  },
+                  onCommitted: fraction == null ? null : widget.onCommitted,
+                  onInteractionChanged: (active) {
+                    if (!mounted) return;
+                    if (active) {
+                      _preview.value = fraction ?? 0;
+                      _hint.show();
+                    } else {
+                      _hint.hide();
+                    }
+                    widget.onPreviewChanged(active);
+                  },
+                ),
               ),
             ),
             const SizedBox(width: 4),

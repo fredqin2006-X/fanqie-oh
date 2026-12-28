@@ -76,6 +76,14 @@ SubtitleTrack layoutInlineSubtitleLines({
         var low = start + 1;
         var high = limit;
         var end = low;
+        // The capacity estimate normally fits. Only binary-search mixed or
+        // wide glyphs when the full candidate overflows.
+        if (measure(characters.sublist(start, limit).join()) <= width) {
+          end = limit;
+          high = start;
+        } else {
+          high--;
+        }
         while (low <= high) {
           final mid = (low + high) >> 1;
           if (measure(characters.sublist(start, mid).join()) <= width) {

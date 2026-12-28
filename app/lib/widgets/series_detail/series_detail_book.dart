@@ -1,9 +1,12 @@
+import '../../services/poster_cache.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 
 import '../../models/book_detail.dart' show formatWordCount;
 import '../../models/series_detail.dart' show SeriesRelateBook;
 import '../../services/api_client.dart';
+import '../../services/desktop_platform.dart';
+import '../app_ui/app_ui_scope.dart';
 import '../home/home_design.dart';
 import 'series_detail_common.dart';
 
@@ -22,6 +25,7 @@ class SeriesDetailBookSection extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
+    final cardMode = !isWindowsDesktop && AppUiScope.isClassic(context);
     final meta = _meta();
     return SeriesSection(
       key: const ValueKey('series-detail-original-book'),
@@ -33,15 +37,17 @@ class SeriesDetailBookSection extends StatelessWidget {
             behavior: HitTestBehavior.opaque,
             onTap: onOpen,
             child: Container(
-              padding: const EdgeInsets.all(10),
+              padding: EdgeInsets.all(cardMode ? 12 : 10),
               decoration: BoxDecoration(
-                color: palette.surface,
-                borderRadius: BorderRadius.circular(10),
+                color: cardMode && !palette.eink
+                    ? palette.soft
+                    : palette.surface,
+                borderRadius: BorderRadius.circular(cardMode ? 12 : 10),
                 border: palette.eink ? Border.all(color: palette.line) : null,
               ),
               child: Row(
                 children: [
-                  _cover(palette),
+                  _cover(palette, radius: cardMode ? 8 : 6),
                   const SizedBox(width: 10),
                   Expanded(
                     child: Column(
@@ -52,10 +58,14 @@ class SeriesDetailBookSection extends StatelessWidget {
                           book.title,
                           maxLines: 2,
                           overflow: TextOverflow.ellipsis,
-                          style: TextStyle(fontSize: 13, color: palette.ink),
+                          style: TextStyle(
+                            fontSize: cardMode ? 14 : 13,
+                            fontWeight: cardMode ? FontWeight.w500 : null,
+                            color: palette.ink,
+                          ),
                         ),
                         if (meta.isNotEmpty) ...[
-                          const SizedBox(height: 2),
+                          const SizedBox(height: 3),
                           Text(
                             meta,
                             maxLines: 1,
@@ -71,16 +81,24 @@ class SeriesDetailBookSection extends StatelessWidget {
                   ),
                   const SizedBox(width: 8),
                   Container(
-                    height: 30,
+                    height: 32,
                     padding: const EdgeInsets.symmetric(horizontal: 12),
                     alignment: Alignment.center,
                     decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(99),
-                      border: Border.all(color: palette.line),
+                      color: cardMode ? palette.surface : null,
+                      borderRadius: BorderRadius.circular(cardMode ? 10 : 99),
+                      border: Border.all(
+                        color: palette.line,
+                        width: palette.eink ? 1 : 0.6,
+                      ),
                     ),
                     child: Text(
                       '立即阅读',
-                      style: TextStyle(fontSize: 12, color: palette.ink),
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: cardMode ? FontWeight.w500 : null,
+                        color: palette.ink,
+                      ),
                     ),
                   ),
                 ],
@@ -92,8 +110,8 @@ class SeriesDetailBookSection extends StatelessWidget {
     );
   }
 
-  Widget _cover(HomePalette palette) => ClipRRect(
-    borderRadius: BorderRadius.circular(6),
+  Widget _cover(HomePalette palette, {double radius = 6}) => ClipRRect(
+    borderRadius: BorderRadius.circular(radius),
     child: book.cover.isEmpty
         ? SizedBox(
             width: 40,
@@ -101,6 +119,10 @@ class SeriesDetailBookSection extends StatelessWidget {
             child: ColoredBox(color: palette.soft),
           )
         : CachedNetworkImage(
+            cacheManager: PosterCache.instance,
+            memCacheWidth: 120,
+            fadeInDuration: Duration.zero,
+            fadeOutDuration: Duration.zero,
             imageUrl: ApiClient.instance.absoluteUrl(book.cover),
             width: 40,
             height: 54,

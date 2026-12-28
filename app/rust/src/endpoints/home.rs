@@ -216,6 +216,13 @@ fn series_feed<'a>(ctx: &'a Ctx, params: &'a Params) -> BoxFuture<'a, ApiResult<
         if !session_id.is_empty() {
             p.set("session_id", session_id.clone());
         }
+        // 真人剧三级题材筛选与听书 HAR 参数：调用方给了才下发。
+        for key in ["panel_selected_items", "change_type", "algo_type"] {
+            let value = params.get_str(key);
+            if !value.is_empty() {
+                p.set(key, value);
+            }
+        }
         let filter_ids = params.get_str("filter_ids");
         if !filter_ids.is_empty() {
             p.set("filter_ids", filter_ids);

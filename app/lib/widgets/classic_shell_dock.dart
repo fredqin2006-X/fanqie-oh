@@ -1,5 +1,6 @@
 // Restored from fqapp-backup@f329399 (issue #288), RootShell bottom navigation.
 // Only presentation is copied; selection and the retained tabs stay in RootShell.
+import 'wenku/src/performance_preferences.dart';
 import 'dart:math' show cos, exp, sin, sqrt;
 import 'dart:ui' show ImageFilter;
 
@@ -8,7 +9,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart' show Ticker;
 import 'package:flutter_lucide/flutter_lucide.dart';
 
+import '../l10n/app_localizations.dart';
 import '../services/app_theme.dart';
+import '../services/renderer_capabilities.dart';
 import 'home/home_design.dart';
 
 class ClassicShellDock extends StatefulWidget {
@@ -115,6 +118,17 @@ class _ClassicShellDockState extends State<ClassicShellDock> {
   /// 驱动背景层重绘，拖动不触发整条 dock rebuild。
   final ValueNotifier<double?> _dragDx = ValueNotifier(null);
   double _contentWidth = 0;
+
+  String _localizedLabel(BuildContext context, String raw) {
+    final l10n = AppLocalizations.of(context);
+    return switch (raw) {
+      '首页' => l10n.navHome,
+      '短剧' => l10n.navDrama,
+      '书架' => l10n.navBookshelf,
+      '我的' => l10n.navMine,
+      _ => raw,
+    };
+  }
 
   double get _itemWidth => _contentWidth / _items.length;
 
@@ -303,6 +317,8 @@ class _ClassicShellDockState extends State<ClassicShellDock> {
     final oled = oledActive();
     final surfaceColor = eink
         ? Colors.white
+        : palette.custom != null && !widget.overVideo
+        ? palette.surface.withValues(alpha: .92)
         : oled
         ? const Color(0xFF0C0C0E)
         : glassDark
@@ -310,12 +326,16 @@ class _ClassicShellDockState extends State<ClassicShellDock> {
         : Colors.white.withValues(alpha: .82);
     final borderColor = eink
         ? Colors.black
+        : palette.custom != null && !widget.overVideo
+        ? palette.line
         : glassDark
         ? Colors.white.withValues(alpha: .16)
         : Colors.white.withValues(alpha: .75);
     final indicatorColor = eink
         ? Colors.black
-        : HomePalette.accent.withValues(alpha: glassDark ? .20 : .12);
+        : HomePalette.accentOf(
+            context,
+          ).withValues(alpha: glassDark ? .20 : .12);
     final borderRadius = BorderRadius.circular(_dockRadius);
     final navBar = SizedBox(
       key: const ValueKey('classic-navigation-bar'),
@@ -363,7 +383,7 @@ class _ClassicShellDockState extends State<ClassicShellDock> {
                       Expanded(
                         child: _ClassicDockDestination(
                           icon: item.$1,
-                          label: item.$2,
+                          label: _localizedLabel(context, item.$2),
                           selected: index == widget.selectedIndex,
                           onTap: () => _handleTap(index),
                           onHorizontalDragStart: _handleDragStart,
@@ -417,7 +437,7 @@ class _ClassicShellDockState extends State<ClassicShellDock> {
               child: Container(
                 decoration: BoxDecoration(
                   borderRadius: borderRadius,
-                  boxShadow: eink
+                  boxShadow: eink || usesSoftwareGpuRendering
                       ? null
                       : [
                           BoxShadow(
@@ -428,9 +448,9 @@ class _ClassicShellDockState extends State<ClassicShellDock> {
                             offset: const Offset(0, 8),
                           ),
                           BoxShadow(
-                            color: HomePalette.accent.withValues(
-                              alpha: glassDark ? .06 : .03,
-                            ),
+                            color: HomePalette.accentOf(
+                              context,
+                            ).withValues(alpha: glassDark ? .06 : .03),
                             blurRadius: 14,
                             offset: const Offset(0, 2),
                           ),
@@ -441,7 +461,9 @@ class _ClassicShellDockState extends State<ClassicShellDock> {
                   child:
                       eink ||
                           (widget.showDrama && widget.selectedIndex == 1) ||
-                          oled
+                          oled ||
+                          !PerformanceScope.of(context).blur ||
+                          usesSoftwareGpuRendering
                       ? bar
                       : BackdropFilter(
                           filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
@@ -491,11 +513,13 @@ class _ClassicDockDestination extends StatelessWidget {
   Widget build(BuildContext context) {
     final unselectedColor = eink
         ? Colors.black
+        : palette.custom != null
+        ? palette.muted
         : glassDark
         ? Colors.white.withValues(alpha: .65)
         : palette.muted;
     final iconColor = selected
-        ? (eink ? Colors.white : HomePalette.accent)
+        ? (eink ? Colors.white : HomePalette.accentOf(context))
         : unselectedColor;
     // 高亮背景包住文字：eink 黑底上的选中文字随图标一起反白；亮色 /
     // 玻璃暗色沿用原选中文字色。
@@ -503,7 +527,7 @@ class _ClassicDockDestination extends StatelessWidget {
         ? (eink
               ? Colors.white
               : glassDark
-              ? HomePalette.accent
+              ? HomePalette.accentOf(context)
               : palette.accentText)
         : unselectedColor;
     return Semantics(

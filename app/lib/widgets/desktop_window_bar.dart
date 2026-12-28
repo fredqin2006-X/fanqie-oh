@@ -3,11 +3,12 @@ import 'dart:async';
 import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:flutter/material.dart';
 
-import '../pages/search_page.dart';
+import '../pages/plugin_source_pages.dart';
 import '../services/desktop_platform.dart';
 import 'desktop_app_frame.dart' show desktopTab;
 import 'desktop_shell_scope.dart';
 import 'home/home_design.dart';
+import 'reader/desktop_reader_top_bar.dart';
 
 /// Custom Fluent / Windows 11 integrated title bar replacing the native OS caption
 /// bar when `TitleBarStyle.hidden` is active.
@@ -17,6 +18,7 @@ class DesktopWindowBar extends StatefulWidget {
     required this.canToggleSidebar,
     required this.sidebarExpanded,
     this.readerChrome,
+    this.playerCleanScreen,
   });
 
   static const double height = 44.0;
@@ -24,6 +26,7 @@ class DesktopWindowBar extends StatefulWidget {
   final bool canToggleSidebar;
   final bool sidebarExpanded;
   final DesktopReaderChrome? readerChrome;
+  final DesktopPlayerCleanScreen? playerCleanScreen;
 
   @override
   State<DesktopWindowBar> createState() => _DesktopWindowBarState();
@@ -41,11 +44,10 @@ class _DesktopWindowBarState extends State<DesktopWindowBar> {
   void _submitSearch(BuildContext context, String raw) {
     final query = raw.trim();
     FocusManager.instance.primaryFocus?.unfocus();
-    DesktopPlatform.navigatorKey.currentState?.push(
-      SearchRoute.open<void>(
-        context,
-        builder: (_) => SearchPage(initialQuery: query.isEmpty ? null : query),
-      ),
+    final nav = DesktopPlatform.navigatorKey.currentState;
+    if (nav == null) return;
+    unawaited(
+      openBookSourceSearch(context, initialQuery: query, navigator: nav),
     );
   }
 
@@ -53,12 +55,35 @@ class _DesktopWindowBarState extends State<DesktopWindowBar> {
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
     final reader = widget.readerChrome;
-    final barBg = reader?.barBackground ?? palette.canvas;
-    final hoverColor = reader?.hoverBackground ?? palette.soft;
-    final inkColor = reader?.ink ?? palette.ink;
-    final mutedColor = reader?.muted ?? palette.muted;
-    final eink = reader?.isEink ?? palette.eink;
-    final accent = palette.eink ? palette.ink : HomePalette.accent;
+    if (reader != null) {
+      return Container(
+        key: const Key('desktop-window-bar'),
+        color: reader.barBackground,
+        child: DesktopReaderTopBar(
+          chrome: reader,
+          onBack: () =>
+              (DesktopPlatform.navigatorKey.currentState ??
+                      Navigator.maybeOf(context))
+                  ?.maybePop(),
+          captionButtons: _WindowCaptionButtons(
+            ink: reader.ink,
+            hoverColor: reader.hoverBackground,
+            eink: reader.isEink,
+          ),
+        ),
+      );
+    }
+    final cleanPlayer = widget.playerCleanScreen;
+    final barBg = cleanPlayer != null
+        ? const Color(0xFF0A0B0E)
+        : palette.canvas;
+    final hoverColor = cleanPlayer != null
+        ? const Color(0x1FFFFFFF)
+        : palette.soft;
+    final inkColor = cleanPlayer != null ? Colors.white : palette.ink;
+    final mutedColor = cleanPlayer != null ? Colors.white70 : palette.muted;
+    final eink = cleanPlayer != null ? false : palette.eink;
+    final accent = palette.eink ? palette.ink : HomePalette.accentOf(context);
     return MediaQuery.withClampedTextScaling(
       maxScaleFactor: 1.25,
       child: Container(
@@ -81,24 +106,7 @@ class _DesktopWindowBarState extends State<DesktopWindowBar> {
                     DesktopPlatform.navigatorKey.currentState?.maybePop(),
               ),
             ),
-            if (reader != null) ...[
-              if (reader.canToggleSidebar &&
-                  reader.onToggleSidebar != null) ...[
-                const SizedBox(width: 2),
-                _TitleBarIconButton(
-                  key: const Key('desktop-reader-toc-toggle'),
-                  tooltip: reader.sidebarOpen
-                      ? '收起目录 (Ctrl+B)'
-                      : '展开目录 (Ctrl+B)',
-                  icon: reader.sidebarOpen
-                      ? LucideIcons.panel_left_close
-                      : LucideIcons.panel_left_open,
-                  color: inkColor,
-                  hoverColor: hoverColor,
-                  eink: eink,
-                  onTap: reader.onToggleSidebar!,
-                ),
-              ],
+            if (cleanPlayer != null) ...[
               const SizedBox(width: 10),
               Expanded(
                 child: GestureDetector(
@@ -115,14 +123,16 @@ class _DesktopWindowBarState extends State<DesktopWindowBar> {
                       child: Padding(
                         padding: const EdgeInsets.only(right: 12),
                         child: Text(
-                          reader.title.trim().isNotEmpty ? reader.title : '什锦铺',
-                          key: const Key('desktop-reader-title'),
+                          cleanPlayer.title.trim().isNotEmpty
+                              ? cleanPlayer.title
+                              : '什锦铺',
+                          key: const Key('desktop-player-clean-title'),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
-                            fontWeight: FontWeight.w600,
-                            fontSize: 13.5,
-                            color: inkColor,
+                            fontWeight: FontWeight.w500,
+                            fontSize: 13,
+                            color: mutedColor,
                           ),
                         ),
                       ),
@@ -130,33 +140,39 @@ class _DesktopWindowBarState extends State<DesktopWindowBar> {
                   ),
                 ),
               ),
-              if (reader.canToggleFullscreen) ...[
-                const SizedBox(width: 4),
-                _TitleBarIconButton(
-                  key: const Key('desktop-reader-fullscreen-toggle'),
-                  tooltip: '全屏阅读 (F11)',
-                  icon: LucideIcons.maximize_2,
-                  color: mutedColor,
-                  hoverColor: hoverColor,
-                  eink: eink,
-                  onTap: () =>
-                      unawaited(DesktopPlatform.instance.setFullscreen(true)),
-                ),
-              ],
               const SizedBox(width: 8),
             ] else ...[
-              if (widget.canToggleSidebar) ...[
-                const SizedBox(width: 2),
-                _TitleBarIconButton(
-                  key: const Key('desktop-sidebar-toggle'),
-                  tooltip: widget.sidebarExpanded ? '收起导航栏' : '展开导航栏',
-                  icon: LucideIcons.panel_left,
-                  color: palette.ink,
-                  hoverColor: hoverColor,
-                  eink: eink,
-                  onTap: DesktopShellState.toggleSidebar,
-                ),
-              ],
+              ListenableBuilder(
+                listenable: Listenable.merge([
+                  desktopTab,
+                  DesktopShellState.onSearchPage,
+                  DesktopShellState.onSettingsPage,
+                  DesktopShellState.windowsAuxiliaryRoute,
+                ]),
+                builder: (context, _) {
+                  final floatingHongguo =
+                      isWindowsDesktop &&
+                      desktopTab.value == 1 &&
+                      !DesktopShellState.onSearchPage.value &&
+                      !DesktopShellState.onSettingsPage.value &&
+                      !DesktopShellState.windowsAuxiliaryRoute.value;
+                  if (!widget.canToggleSidebar || floatingHongguo) {
+                    return const SizedBox.shrink();
+                  }
+                  return Padding(
+                    padding: const EdgeInsets.only(left: 2),
+                    child: _TitleBarIconButton(
+                      key: const Key('desktop-sidebar-toggle'),
+                      tooltip: widget.sidebarExpanded ? '收起导航栏' : '展开导航栏',
+                      icon: LucideIcons.panel_left,
+                      color: palette.ink,
+                      hoverColor: hoverColor,
+                      eink: eink,
+                      onTap: DesktopShellState.toggleSidebar,
+                    ),
+                  );
+                },
+              ),
               const SizedBox(width: 8),
               ClipRRect(
                 borderRadius: BorderRadius.circular(5),
@@ -448,7 +464,7 @@ class _CaptionButtonState extends State<_CaptionButton> {
             onTap: widget.onTap,
             child: Container(
               width: 46,
-              height: DesktopWindowBar.height,
+              height: double.infinity,
               color: _hovered ? hoverBg : Colors.transparent,
               alignment: Alignment.center,
               child: CustomPaint(

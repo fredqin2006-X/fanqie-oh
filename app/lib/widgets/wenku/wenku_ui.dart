@@ -28,7 +28,7 @@ export 'wenku_archive.dart';
 export 'wenku_feature.dart';
 export 'wenku_glass.dart';
 export 'wenku_icons.dart';
-export 'wenku_loading.dart' hide DetailSkeleton;
+export 'wenku_loading.dart';
 export 'wenku_overlay.dart';
 export 'wenku_reveal.dart';
 export 'wenku_segments.dart';

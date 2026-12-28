@@ -17,7 +17,7 @@ void main() {
     () {
       final fixture =
           jsonDecode(
-                File('rust/testdata/series_related.json').readAsStringSync(),
+                File('test/fixtures/series_related.json').readAsStringSync(),
               )
               as Map<String, dynamic>;
       final entries = RelatedSeries.fromPayload(

@@ -9,10 +9,10 @@
 // Arrow tips are omitted, as in the upstream selection toolbar.
 import 'dart:math' as math;
 
-import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 
+import '../../services/reader_menu_settings.dart';
 import '../app_ui/app_ui_scope.dart';
 import '../wenku/wenku_ui.dart';
 
@@ -24,6 +24,21 @@ enum ReaderParagraphAction {
   removeUnderline,
   bookmark,
   missedChange,
+  replace,
+  search,
+  aiPurify,
+  sceneIllustration,
+  characterCard,
+  browser,
+  share,
+  edit,
+
+  /// 段评 — shown only for a whole paragraph that actually carries ideas. The
+  /// official reader reaches the same panel from the in-text bubble, from a long
+  /// press (`长按任意段落即可添加`) and from a swipe; the bubble is the primary
+  /// entry here, this one covers paragraphs whose bubble the reader is not
+  /// drawing.
+  ideas,
 }
 
 /// Floating action bar for a long-pressed paragraph or a dragged selection.
@@ -75,7 +90,15 @@ class ReaderParagraphMenu extends StatelessWidget {
   final bool showListening;
   final bool showBookmark;
   final bool showAi;
+
+  /// Whole-paragraph 段评 entry; the page sets it only when the pressed
+  /// paragraph has ideas to show.
+  final bool showIdeas;
   final double? maxWidth;
+  final ReaderMenuSettings? menuSettings;
+  final Set<ReaderParagraphAction> availableActions;
+  final Color? floatingBackground;
+  final Color? floatingForeground;
 
   /// True when the bar sits below the touched line. Kept because the reader
   /// page's anchor maths decides the flip side; the Wenku8 glass bar has no
@@ -96,8 +119,13 @@ class ReaderParagraphMenu extends StatelessWidget {
     this.showListening = true,
     this.showBookmark = false,
     this.showAi = false,
+    this.showIdeas = false,
     this.maxWidth,
     this.belowAnchor = true,
+    this.menuSettings,
+    this.availableActions = const {},
+    this.floatingBackground,
+    this.floatingForeground,
   });
 
   /// Number of items the bar will render; the caller sizes the anchor with it.
@@ -107,10 +135,73 @@ class ReaderParagraphMenu extends StatelessWidget {
     bool showListening = true,
     bool showBookmark = false,
     bool showAi = false,
+    bool showIdeas = false,
+    ReaderMenuSettings? menuSettings,
+    Set<ReaderParagraphAction> availableActions = const {},
   }) {
-    final base = paragraphScoped ? (showListening ? 3 : 2) : 2;
-    return base + (showBookmark ? 1 : 0) + (showAi ? 1 : 0);
+    return _configuredActions(
+      underlined: underlined,
+      paragraphScoped: paragraphScoped,
+      showListening: showListening,
+      showBookmark: showBookmark,
+      showAi: showAi,
+      showIdeas: showIdeas,
+      settings: menuSettings,
+      availableActions: availableActions,
+    ).length;
   }
+
+  static List<ReaderParagraphAction> _configuredActions({
+    required bool underlined,
+    required bool paragraphScoped,
+    required bool showListening,
+    required bool showBookmark,
+    required bool showAi,
+    required bool showIdeas,
+    required ReaderMenuSettings? settings,
+    required Set<ReaderParagraphAction> availableActions,
+  }) {
+    final actions = <ReaderParagraphAction>{
+      if (paragraphScoped && showListening) ReaderParagraphAction.listen,
+      if (showIdeas) ReaderParagraphAction.ideas,
+      ReaderParagraphAction.copy,
+      underlined
+          ? ReaderParagraphAction.removeUnderline
+          : ReaderParagraphAction.underline,
+      if (showBookmark) ReaderParagraphAction.bookmark,
+      if (showAi) ReaderParagraphAction.missedChange,
+      ...availableActions,
+    }.toList();
+    if (settings == null) return actions;
+    final disabled = settings.strings('textSelectionDisabledActions');
+    final order = settings.strings('textSelectionActionOrder');
+    actions.removeWhere((action) => disabled.contains(_actionKey(action)));
+    int rank(ReaderParagraphAction action) {
+      final index = order.indexOf(_actionKey(action));
+      return index < 0 ? order.length + action.index : index;
+    }
+
+    actions.sort((a, b) => rank(a).compareTo(rank(b)));
+    return actions;
+  }
+
+  static String _actionKey(ReaderParagraphAction action) => switch (action) {
+    ReaderParagraphAction.copy => 'copy',
+    ReaderParagraphAction.listen => 'read_aloud',
+    ReaderParagraphAction.underline ||
+    ReaderParagraphAction.removeUnderline => 'highlight',
+    ReaderParagraphAction.bookmark => 'bookmark',
+    ReaderParagraphAction.missedChange => 'missed_change',
+    ReaderParagraphAction.ideas => 'ideas',
+    ReaderParagraphAction.replace => 'replace',
+    ReaderParagraphAction.search => 'search',
+    ReaderParagraphAction.aiPurify => 'ai_purify',
+    ReaderParagraphAction.sceneIllustration => 'scene_illustration',
+    ReaderParagraphAction.characterCard => 'character_card',
+    ReaderParagraphAction.browser => 'browser',
+    ReaderParagraphAction.share => 'share',
+    ReaderParagraphAction.edit => 'edit',
+  };
 
   /// Clamped top-left for the bar anchored at [anchor] (window coordinates),
   /// plus which side of the anchor it ended up on.
@@ -133,8 +224,11 @@ class ReaderParagraphMenu extends StatelessWidget {
     bool showListening = true,
     bool showBookmark = false,
     bool showAi = false,
+    bool showIdeas = false,
     double avoidBottom = 0,
     bool classic = false,
+    ReaderMenuSettings? menuSettings,
+    Set<ReaderParagraphAction> availableActions = const {},
   }) {
     const flipClearance = 10.0;
     final count = itemCount(
@@ -143,6 +237,9 @@ class ReaderParagraphMenu extends StatelessWidget {
       showListening: showListening,
       showBookmark: showBookmark,
       showAi: showAi,
+      showIdeas: showIdeas,
+      menuSettings: menuSettings,
+      availableActions: availableActions,
     );
     // The classic bar's arrow takes layout space and its items are narrower
     // and shorter; both numbers must match what the widget renders or the bar
@@ -181,179 +278,170 @@ class ReaderParagraphMenu extends StatelessWidget {
     return (Offset(left, top), below);
   }
 
+  List<ReaderParagraphAction> get _actions => _configuredActions(
+    underlined: underlined,
+    paragraphScoped: paragraphScoped,
+    showListening: showListening,
+    showBookmark: showBookmark,
+    showAi: showAi,
+    showIdeas: showIdeas,
+    settings: menuSettings,
+    availableActions: availableActions,
+  );
+
+  (String, IconData, String) _presentation(
+    ReaderParagraphAction action,
+  ) => switch (action) {
+    ReaderParagraphAction.copy => ('复制', LucideIcons.copy, 'copy'),
+    ReaderParagraphAction.listen => ('从本段听', LucideIcons.headphones, 'listen'),
+    ReaderParagraphAction.underline => (
+      '划线',
+      LucideIcons.highlighter,
+      'underline',
+    ),
+    ReaderParagraphAction.removeUnderline => (
+      paragraphScoped ? '取消划线' : '删除划线',
+      LucideIcons.eraser,
+      'underline',
+    ),
+    ReaderParagraphAction.bookmark => (
+      '书签',
+      LucideIcons.bookmark_plus,
+      'bookmark',
+    ),
+    ReaderParagraphAction.missedChange => (
+      '漏改了',
+      LucideIcons.sparkles,
+      'missed',
+    ),
+    ReaderParagraphAction.ideas => ('段评', LucideIcons.message_square, 'ideas'),
+    ReaderParagraphAction.replace => ('替换', LucideIcons.replace, 'replace'),
+    ReaderParagraphAction.search => ('搜索', LucideIcons.search, 'search'),
+    ReaderParagraphAction.aiPurify => (
+      'AI 校对',
+      LucideIcons.sparkles,
+      'ai-purify',
+    ),
+    ReaderParagraphAction.sceneIllustration => (
+      '场景插图',
+      LucideIcons.image,
+      'scene-illustration',
+    ),
+    ReaderParagraphAction.characterCard => (
+      '人物卡',
+      LucideIcons.user,
+      'character-card',
+    ),
+    ReaderParagraphAction.browser => ('浏览器', LucideIcons.globe, 'browser'),
+    ReaderParagraphAction.share => ('分享', LucideIcons.share, 'share'),
+    ReaderParagraphAction.edit => ('编辑', LucideIcons.pencil, 'edit'),
+  };
+
+  Color _background(BuildContext context) {
+    if (menuSettings?.flag('textSelectionFollowFloatingPalette') == true) {
+      return floatingBackground ??
+          Theme.of(context).colorScheme.surfaceContainerHigh;
+    }
+    return isDark ? _classicBarColorDark : _classicBarColor;
+  }
+
+  Color _foreground(BuildContext context) =>
+      menuSettings?.flag('textSelectionFollowFloatingPalette') == true
+      ? floatingForeground ?? Theme.of(context).colorScheme.onSurface
+      : _classicForeground;
+
   @override
   Widget build(BuildContext context) {
-    if (AppUiScope.isClassic(context)) return _buildClassic(context);
-    return ConstrainedBox(
-      constraints: BoxConstraints(
-        maxWidth: maxWidth ?? MediaQuery.sizeOf(context).width - _margin * 2,
-      ),
-      child: GlassOverlaySurface(
-        key: const ValueKey('reader-selection-glass-bar'),
-        preserveOptics: true,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: _multiPadding),
-          child: SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (paragraphScoped && showListening)
-                  _Item(
-                    key: const ValueKey('reader-action-listen'),
-                    icon: CupertinoIcons.headphones,
-                    label: '从本段听',
-                    onTap: () => onAction(ReaderParagraphAction.listen),
+    final actions = _actions;
+    if (actions.isEmpty) return const SizedBox.shrink();
+    final classic = AppUiScope.isClassic(context);
+    final showText = menuSettings?.flag('textSelectionShowText', true) ?? true;
+    final background = _background(context);
+    final foreground = _foreground(context);
+    final maximumWidth =
+        maxWidth ?? MediaQuery.sizeOf(context).width - _margin * 2;
+    final row = SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (final action in actions)
+            classic
+                ? _ClassicItem(
+                    key: ValueKey('reader-action-${_presentation(action).$3}'),
+                    icon: _presentation(action).$2,
+                    label: _presentation(action).$1,
+                    showText: showText,
+                    foreground: foreground,
+                    onTap: () => onAction(action),
+                  )
+                : _Item(
+                    key: ValueKey('reader-action-${_presentation(action).$3}'),
+                    icon: _presentation(action).$2,
+                    label: _presentation(action).$1,
+                    showText: showText,
+                    foreground: menuSettings == null ? null : foreground,
+                    onTap: () => onAction(action),
                   ),
-                _Item(
-                  key: const ValueKey('reader-action-copy'),
-                  icon: CupertinoIcons.doc_on_doc,
-                  label: '复制',
-                  onTap: () => onAction(ReaderParagraphAction.copy),
-                ),
-                if (showBookmark)
-                  _Item(
-                    key: const ValueKey('reader-action-bookmark'),
-                    icon: CupertinoIcons.bookmark,
-                    label: '书签',
-                    onTap: () => onAction(ReaderParagraphAction.bookmark),
-                  ),
-                if (showAi)
-                  _Item(
-                    key: const ValueKey('reader-action-missed'),
-                    icon: CupertinoIcons.sparkles,
-                    label: '漏改了',
-                    onTap: () => onAction(ReaderParagraphAction.missedChange),
-                  ),
-                _Item(
-                  key: const ValueKey('reader-action-underline'),
-                  icon: underlined
-                      ? CupertinoIcons.delete
-                      : CupertinoIcons.pencil,
-                  label: underlined
-                      ? (paragraphScoped ? '取消划线' : '删除划线')
-                      : '划线',
-                  onTap: () => onAction(
-                    underlined
-                        ? ReaderParagraphAction.removeUnderline
-                        : ReaderParagraphAction.underline,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
+        ],
       ),
     );
-  }
-
-  Color get _classicBackground =>
-      isDark ? _classicBarColorDark : _classicBarColor;
-
-  /// Total width of the classic action row before clamping to the viewport.
-  double _classicItemsWidth(BuildContext context) {
-    final count = itemCount(
-      underlined: underlined,
-      paragraphScoped: paragraphScoped,
-      showListening: showListening,
-      showBookmark: showBookmark,
-      showAi: showAi,
-    );
-    final barWidth = count * _classicItemWidth + _classicMultiPadding * 2;
-    // The caller anchors the bar against the overlay's local width; the
-    // renderer must use that same available width instead of the window, or a
-    // narrow overlay overflows what `resolvePosition` already clamped.
-    final available =
-        maxWidth ?? MediaQuery.sizeOf(context).width - 2 * _margin;
-    return math.max(
-      0.0,
-      math.min(barWidth, available) - _classicMultiPadding * 2,
-    );
-  }
-
-  /// The pre-#291 bar: flat dark Material block, one arrow tip facing the
-  /// paragraph, icon-over-label items. Narrow screens scroll the row instead
-  /// of clipping the last action.
-  Widget _buildClassic(BuildContext context) => Material(
-    key: const ValueKey('reader-selection-classic-bar'),
-    color: Colors.transparent,
-    child: Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        if (belowAnchor)
-          _ClassicArrow(pointingUp: true, color: _classicBackground)
-        else
-          const SizedBox.shrink(),
-        Container(
-          height: _classicItemHeight + _classicVerticalPadding * 2,
-          padding: const EdgeInsets.symmetric(
-            horizontal: _classicMultiPadding,
-            vertical: _classicVerticalPadding,
-          ),
-          decoration: BoxDecoration(
-            color: _classicBackground,
-            borderRadius: BorderRadius.circular(_classicRadius),
-          ),
-          child: ConstrainedBox(
-            constraints: BoxConstraints(maxWidth: _classicItemsWidth(context)),
-            child: SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (paragraphScoped && showListening)
-                    _ClassicItem(
-                      key: const ValueKey('reader-action-listen'),
-                      icon: LucideIcons.headphones,
-                      label: '从本段听',
-                      onTap: () => onAction(ReaderParagraphAction.listen),
-                    ),
-                  _ClassicItem(
-                    key: const ValueKey('reader-action-copy'),
-                    icon: LucideIcons.copy,
-                    label: '复制',
-                    onTap: () => onAction(ReaderParagraphAction.copy),
-                  ),
-                  _ClassicItem(
-                    key: const ValueKey('reader-action-underline'),
-                    icon: underlined
-                        ? LucideIcons.eraser
-                        : LucideIcons.highlighter,
-                    label: underlined
-                        ? (paragraphScoped ? '取消划线' : '删除划线')
-                        : '划线',
-                    onTap: () => onAction(
-                      underlined
-                          ? ReaderParagraphAction.removeUnderline
-                          : ReaderParagraphAction.underline,
-                    ),
-                  ),
-                  if (showBookmark)
-                    _ClassicItem(
-                      key: const ValueKey('reader-action-bookmark'),
-                      icon: LucideIcons.bookmark_plus,
-                      label: '书签',
-                      onTap: () => onAction(ReaderParagraphAction.bookmark),
-                    ),
-                  if (showAi)
-                    _ClassicItem(
-                      key: const ValueKey('reader-action-missed'),
-                      icon: LucideIcons.sparkles,
-                      label: '漏改了',
-                      onTap: () => onAction(ReaderParagraphAction.missedChange),
-                    ),
-                ],
+    if (!classic) {
+      final content = Padding(
+        padding: const EdgeInsets.symmetric(horizontal: _multiPadding),
+        child: row,
+      );
+      return ConstrainedBox(
+        constraints: BoxConstraints(maxWidth: maximumWidth),
+        child: menuSettings == null
+            ? GlassOverlaySurface(
+                key: const ValueKey('reader-selection-glass-bar'),
+                preserveOptics: true,
+                child: content,
+              )
+            : Material(
+                key: const ValueKey('reader-selection-glass-bar'),
+                color: background,
+                borderRadius: BorderRadius.circular(12),
+                child: content,
               ),
+      );
+    }
+    final rowWidth = math.max(
+      0.0,
+      math.min(
+            actions.length * _classicItemWidth + _classicMultiPadding * 2,
+            maximumWidth,
+          ) -
+          _classicMultiPadding * 2,
+    );
+    return Material(
+      key: const ValueKey('reader-selection-classic-bar'),
+      color: Colors.transparent,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (belowAnchor) _ClassicArrow(pointingUp: true, color: background),
+          Container(
+            height: _classicItemHeight + _classicVerticalPadding * 2,
+            padding: const EdgeInsets.symmetric(
+              horizontal: _classicMultiPadding,
+              vertical: _classicVerticalPadding,
+            ),
+            decoration: BoxDecoration(
+              color: background,
+              borderRadius: BorderRadius.circular(_classicRadius),
+            ),
+            child: ConstrainedBox(
+              constraints: BoxConstraints(maxWidth: rowWidth),
+              child: row,
             ),
           ),
-        ),
-        if (!belowAnchor)
-          _ClassicArrow(pointingUp: false, color: _classicBackground)
-        else
-          const SizedBox.shrink(),
-      ],
-    ),
-  );
+          if (!belowAnchor) _ClassicArrow(pointingUp: false, color: background),
+        ],
+      ),
+    );
+  }
 }
 
 /// The 15x8 tip that ties the classic bar to the touched line (`wr.xml`).
@@ -409,11 +497,15 @@ class _ClassicItem extends StatelessWidget {
     required this.icon,
     required this.label,
     required this.onTap,
+    this.showText = true,
+    this.foreground,
   });
 
   final IconData icon;
   final String label;
   final VoidCallback onTap;
+  final bool showText;
+  final Color? foreground;
 
   @override
   Widget build(BuildContext context) => InkWell(
@@ -428,19 +520,25 @@ class _ClassicItem extends StatelessWidget {
           Icon(
             icon,
             size: ReaderParagraphMenu._classicIconSize,
-            color: ReaderParagraphMenu._classicForeground,
+            color: foreground ?? ReaderParagraphMenu._classicForeground,
           ),
-          const SizedBox(height: ReaderParagraphMenu._classicLabelTopGap),
-          Text(
-            label,
-            maxLines: 1,
-            overflow: TextOverflow.visible,
-            style: const TextStyle(
-              color: ReaderParagraphMenu._classicForeground,
-              fontSize: ReaderParagraphMenu._classicLabelSize,
-              height: 1.0,
+          if (showText)
+            const SizedBox(height: ReaderParagraphMenu._classicLabelTopGap),
+          if (showText)
+            Flexible(
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  style: TextStyle(
+                    color: foreground ?? ReaderParagraphMenu._classicForeground,
+                    fontSize: ReaderParagraphMenu._classicLabelSize,
+                    height: 1.0,
+                  ),
+                ),
+              ),
             ),
-          ),
         ],
       ),
     ),
@@ -453,12 +551,16 @@ class _Item extends StatelessWidget {
   final IconData icon;
   final String label;
   final VoidCallback onTap;
+  final bool showText;
+  final Color? foreground;
 
   const _Item({
     super.key,
     required this.icon,
     required this.label,
     required this.onTap,
+    this.showText = true,
+    this.foreground,
   });
 
   @override
@@ -475,21 +577,27 @@ class _Item extends StatelessWidget {
           child: Row(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              ArchiveIcon(icon, size: ReaderParagraphMenu._iconSize),
-              const SizedBox(width: 8),
-              Flexible(
-                child: FittedBox(
-                  fit: BoxFit.scaleDown,
-                  child: Text(
-                    label,
-                    maxLines: 1,
-                    style: const TextStyle(
-                      fontSize: ReaderParagraphMenu._labelSize,
-                      fontWeight: FontWeight.w600,
+              Icon(
+                icon,
+                size: ReaderParagraphMenu._iconSize,
+                color: foreground,
+              ),
+              if (showText) const SizedBox(width: 8),
+              if (showText)
+                Flexible(
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(
+                      label,
+                      maxLines: 1,
+                      style: TextStyle(
+                        color: foreground,
+                        fontSize: ReaderParagraphMenu._labelSize,
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
                   ),
                 ),
-              ),
             ],
           ),
         ),

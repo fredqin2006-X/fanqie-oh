@@ -92,9 +92,8 @@ class ReaderPlayerPill extends StatelessWidget {
   }
 }
 
-/// Separate floating and page-footer hosts, as in BottomIndicatorContainer
-/// and ReaderBottomView.extraLayout. Reserve the footer even without a session
-/// so starting, stopping and weakening never repaginate the current text.
+/// Playback controls live outside the text viewport. Only an active session
+/// reserves a player slot; its full/weak/hidden states share fixed geometry.
 class ReaderPlayerPillHost extends StatefulWidget {
   const ReaderPlayerPillHost({
     super.key,
@@ -106,6 +105,7 @@ class ReaderPlayerPillHost extends StatefulWidget {
     this.onReturnOriginalProgress,
     this.onListenFromPage,
     this.footerBuilder,
+    this.deferPlayerResize,
     this.controlsVisible = false,
     this.preset = ReaderThemePreset.light,
     this.animate = true,
@@ -127,16 +127,27 @@ class ReaderPlayerPillHost extends StatefulWidget {
   final VoidCallback? onListenFromPage;
 
   final Widget? Function(Widget? player)? footerBuilder;
+
+  /// Page turns must finish before a session start/end changes pagination.
+  final bool Function()? deferPlayerResize;
   final bool controlsVisible;
   final ReaderThemePreset preset;
   final bool animate;
 
+  static double slotHeightFor(BuildContext context) {
+    final height = MediaQuery.textScalerOf(context).scale(20) + 12;
+    return height < 32 ? 32 : height;
+  }
+
   @override
-  State<ReaderPlayerPillHost> createState() => _ReaderPlayerPillHostState();
+  State<ReaderPlayerPillHost> createState() => ReaderPlayerPillHostState();
 }
 
-class _ReaderPlayerPillHostState extends State<ReaderPlayerPillHost> {
+class ReaderPlayerPillHostState extends State<ReaderPlayerPillHost> {
   Timer? _weakening;
+  Timer? _resizeRetry;
+  late bool _reservePlayerSlot;
+  bool get reservePlayerSlot => _reservePlayerSlot;
   bool _weak = false;
   bool _refreshPending = false;
 
@@ -160,6 +171,7 @@ class _ReaderPlayerPillHostState extends State<ReaderPlayerPillHost> {
   @override
   void initState() {
     super.initState();
+    _reservePlayerSlot = _active;
     ListeningSession.instance.addListener(_scheduleRefresh);
     widget.viewportChanges.addListener(_scheduleRefresh);
     _scheduleRefresh();
@@ -215,6 +227,7 @@ class _ReaderPlayerPillHostState extends State<ReaderPlayerPillHost> {
   }
 
   void _refresh() {
+    _syncPlayerSlot();
     _sampleHighlight();
     final session = ListeningSession.instance;
     final eligible = _eligible;
@@ -252,6 +265,24 @@ class _ReaderPlayerPillHostState extends State<ReaderPlayerPillHost> {
     }
   }
 
+  void _syncPlayerSlot() {
+    if (_reservePlayerSlot == _active) {
+      _resizeRetry?.cancel();
+      _resizeRetry = null;
+      return;
+    }
+    if (widget.deferPlayerResize?.call() ?? false) {
+      _resizeRetry ??= Timer(const Duration(milliseconds: 50), () {
+        _resizeRetry = null;
+        if (mounted) _scheduleRefresh();
+      });
+      return;
+    }
+    _resizeRetry?.cancel();
+    _resizeRetry = null;
+    setState(() => _reservePlayerSlot = _active);
+  }
+
   void _togglePlayback() {
     if (!AudioPlaybackScope.togglePlayback(context, widget.bookId)) {
       ScaffoldMessenger.maybeOf(
@@ -262,6 +293,7 @@ class _ReaderPlayerPillHostState extends State<ReaderPlayerPillHost> {
 
   @override
   void dispose() {
+    _resizeRetry?.cancel();
     _cancelWeakening();
     _offTimer?.cancel();
     ListeningSession.instance.removeListener(_scheduleRefresh);
@@ -307,11 +339,14 @@ class _ReaderPlayerPillHostState extends State<ReaderPlayerPillHost> {
           child: !show
               ? const SizedBox.shrink()
               : sync
-              ? ReaderSyncPill(
-                  preset: widget.preset,
-                  onReturnOriginalProgress:
-                      widget.onReturnOriginalProgress ?? () {},
-                  onListenFromPage: widget.onListenFromPage ?? () {},
+              ? FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: ReaderSyncPill(
+                    preset: widget.preset,
+                    onReturnOriginalProgress:
+                        widget.onReturnOriginalProgress ?? () {},
+                    onListenFromPage: widget.onListenFromPage ?? () {},
+                  ),
                 )
               : ReaderPlayerPill(
                   playing: ListeningSession.instance.playing,
@@ -327,32 +362,34 @@ class _ReaderPlayerPillHostState extends State<ReaderPlayerPillHost> {
 
   @override
   Widget build(BuildContext context) {
-    final footerHeight = MediaQuery.textScalerOf(context).scale(20) + 12;
-    final footer = widget.footerBuilder?.call(
-      _active ? _slot(floating: false) : null,
-    );
-    return Stack(
-      fit: StackFit.expand,
+    final slotHeight = ReaderPlayerPillHost.slotHeightFor(context);
+    // Reserve the same slot while playing, paused, weak or covered by menus.
+    // In particular, an AnimatedSwitcher's empty child must not collapse a
+    // custom footer. Both controls stay inside this slot, never over prose.
+    final player = _reservePlayerSlot
+        ? SizedBox(
+            key: const ValueKey('reader-player-slot'),
+            height: slotHeight,
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                Center(child: _slot(floating: false)),
+                Center(child: _slot(floating: true)),
+              ],
+            ),
+          )
+        : null;
+    final footer = widget.footerBuilder?.call(player);
+    return Column(
       children: [
-        Column(
-          children: [
-            Expanded(child: widget.child),
-            if (footer != null)
-              footer
-            else
-              SizedBox(
-                key: _active ? const ValueKey('reader-player-footer') : null,
-                height: footerHeight < 32 ? 32 : footerHeight,
-                child: _active ? Center(child: _slot(floating: false)) : null,
-              ),
-          ],
-        ),
-        Positioned(
-          left: 0,
-          right: 0,
-          bottom: 18,
-          child: Center(child: _slot(floating: true)),
-        ),
+        Expanded(child: widget.child),
+        if (footer != null)
+          footer
+        else if (player != null)
+          KeyedSubtree(
+            key: const ValueKey('reader-player-footer'),
+            child: player,
+          ),
       ],
     );
   }

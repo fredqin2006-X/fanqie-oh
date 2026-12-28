@@ -481,15 +481,11 @@ class ReadingActivityRing extends StatelessWidget {
     super.key,
     required this.ratio,
     this.size = 190,
-    this.reduceMotion = false,
-    this.segmented = false,
     this.caption,
   });
 
   final double? ratio;
   final double size;
-  final bool reduceMotion;
-  final bool segmented;
   final String? caption;
 
   @override
@@ -497,7 +493,7 @@ class ReadingActivityRing extends StatelessWidget {
     dimension: size,
     child: TweenAnimationBuilder<double>(
       tween: Tween(begin: 0, end: ratio ?? 0),
-      duration: reduceMotion || MediaQuery.disableAnimationsOf(context)
+      duration: MediaQuery.disableAnimationsOf(context)
           ? Duration.zero
           : const Duration(milliseconds: 400),
       curve: WenkuMotion.settle,
@@ -506,7 +502,6 @@ class ReadingActivityRing extends StatelessWidget {
           value,
           Theme.of(context).colorScheme.primary,
           Theme.of(context).colorScheme.onSurface,
-          segmented,
         ),
         child: Center(
           child: Column(
@@ -539,44 +534,13 @@ class ReadingActivityRing extends StatelessWidget {
 }
 
 class _ActivityRingPainter extends CustomPainter {
-  const _ActivityRingPainter(this.value, this.ink, this.track, this.segmented);
+  const _ActivityRingPainter(this.value, this.ink, this.track);
 
   final double value;
   final Color ink, track;
-  final bool segmented;
 
   @override
   void paint(Canvas canvas, Size size) {
-    if (segmented) {
-      const count = 36;
-      final center = size.center(Offset.zero);
-      final radius = size.width * .37;
-      final step = math.pi * 2 / count;
-      for (var i = 0; i < count; i++) {
-        final active = (value * count - i).clamp(0.0, 1.0);
-        final thickness = size.width * (.045 + .045 * active);
-        final rect = Rect.fromCircle(
-          center: center,
-          radius: radius + thickness / 2,
-        );
-        canvas.drawArc(
-          rect,
-          -math.pi / 2 + i * step + .025,
-          step - .05,
-          false,
-          Paint()
-            ..color = Color.lerp(track.withValues(alpha: .12), ink, active)!
-            ..style = PaintingStyle.stroke
-            ..strokeWidth = thickness,
-        );
-      }
-      canvas.drawCircle(
-        center,
-        size.width * .285,
-        Paint()..color = track.withValues(alpha: .035),
-      );
-      return;
-    }
     final rect = (Offset.zero & size).deflate(size.width * .10);
     final pen = Paint()
       ..style = PaintingStyle.stroke
@@ -599,10 +563,7 @@ class _ActivityRingPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_ActivityRingPainter old) =>
-      value != old.value ||
-      ink != old.ink ||
-      track != old.track ||
-      segmented != old.segmented;
+      value != old.value || ink != old.ink || track != old.track;
 }
 
 void _paintText(

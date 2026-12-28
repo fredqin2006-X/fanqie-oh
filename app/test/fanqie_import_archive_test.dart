@@ -1,7 +1,6 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_test/flutter_test.dart';
 
 import 'package:fqapp/pages/fanqie_history_import_page.dart';
 import 'package:fqapp/pages/library_backup_page.dart';
@@ -12,6 +11,7 @@ import 'package:fqapp/widgets/settings/settings_archive_page.dart';
 import 'package:fqapp/widgets/settings/settings_widgets.dart';
 
 import 'support/app_ui_host.dart';
+import 'support/flutter_test_compat.dart';
 
 /// The 番茄 import page moved onto the Wenku8 archive shell while keeping its
 /// source actions.

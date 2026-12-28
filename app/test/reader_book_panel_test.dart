@@ -101,7 +101,7 @@ class _PanelFixture {
   final underlines = _Underlines();
   final insets = ValueNotifier<double>(0);
   final events = <Object>[];
-  int? selectedChapter;
+  String? selectedChapter;
   int detailLoads = 0;
   Future<BookDetail> Function()? detailLoader;
   late AppThemeStyleStore style;
@@ -126,7 +126,8 @@ class _PanelFixture {
     addTearDown(underlines.changes.dispose);
     addTearDown(insets.dispose);
     _size(tester, size);
-    await tester.pumpWidget(
+    await pumpReaderWidget(
+      tester,
       MaterialApp(
         theme: AppTheme.createTheme(
           appBrightness,
@@ -152,7 +153,7 @@ class _PanelFixture {
               child: TextButton(
                 child: const Text('打开书籍面板'),
                 onPressed: () async {
-                  selectedChapter = await showModalBottomSheet<int>(
+                  selectedChapter = await showModalBottomSheet<String>(
                     context: context,
                     isScrollControlled: true,
                     useSafeArea: true,
@@ -189,6 +190,8 @@ class _PanelFixture {
                             aiController: AiReadingController.instance,
                             embedded: true,
                             preset: preset,
+                            onChapterSelected: (id) =>
+                                Navigator.pop(context, id),
                           ),
                           notes: ReaderBookNotes(
                             bookId: _book.id,
@@ -219,7 +222,7 @@ class _PanelFixture {
       ),
     );
     await tester.tap(find.text('打开书籍面板'));
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
   }
 }
 
@@ -234,16 +237,16 @@ Finder _key(String key) => find.byKey(ValueKey(key));
 Future<void> _tap(WidgetTester tester, Finder finder) async {
   await tester.ensureVisible(finder);
   await tester.tap(finder);
-  await tester.pumpAndSettle();
+  await pumpReaderAndSettle(tester);
 }
 
 Future<void> _query(WidgetTester tester, String text) async {
   if (_key('reader-chapter-search').evaluate().isEmpty) {
-    await _tap(tester, _key('reader-catalogue-search-toggle'));
+    await _tap(tester, find.byTooltip('搜索'));
   }
   await tester.enterText(_key('reader-chapter-search'), text);
   await tester.pump(const Duration(milliseconds: 220));
-  await tester.pumpAndSettle();
+  await pumpReaderAndSettle(tester);
 }
 
 double _directoryOffset(WidgetTester tester) => tester
@@ -314,30 +317,39 @@ void main() {
     (tester) async {
       final fixture = _PanelFixture();
       await fixture.open(tester);
-      expect(_key('reader-directory-row-2').hitTestable(), findsOneWidget);
+      final row = _key('reader-directory-chapter-chapter-2');
+      expect(row.hitTestable(), findsOneWidget);
       final semantics = tester.ensureSemantics();
       try {
         await tester.pump();
         expect(
-          tester
-              .getSemantics(_key('reader-directory-row-2'))
-              .flagsCollection
-              .isSelected,
+          tester.getSemantics(row).flagsCollection.isSelected,
           Tristate.isTrue,
         );
       } finally {
         semantics.dispose();
       }
-      expect(find.text('读到43%'), findsOneWidget);
-      expect(find.text('已缓存'), findsOneWidget);
-      expect(find.text('AI 已校对'), findsOneWidget);
-      final progress = tester.getRect(_key('reader-directory-title-progress'));
-      final ai = tester.getRect(find.text('AI 已校对'));
-      expect(progress.right, lessThan(ai.left), reason: '右侧只保留 AI 与缓存两行');
-      expect(find.byIcon(Icons.check_circle_outline), findsOneWidget);
-      expect(find.byIcon(Icons.download_outlined), findsOneWidget);
-      expect(find.text('共 40 章'), findsOneWidget);
-      expect(tester.getTopLeft(find.text('共 40 章')).dx, 20);
+      expect(find.text('已读 3 / 40 章 · 7.5%'), findsOneWidget);
+      final ai = find.descendant(of: row, matching: find.text('AI 已校验'));
+      expect(ai, findsOneWidget);
+      final chapterTitle = tester.getRect(find.text(_chapters[2].title));
+      final status = tester.getRect(ai);
+      expect(status.top, greaterThanOrEqualTo(chapterTitle.bottom));
+      expect(status.left, chapterTitle.left);
+      expect(
+        find.descendant(of: row, matching: find.byTooltip('未缓存')),
+        findsNothing,
+      );
+      expect(
+        find.descendant(
+          of: _key('reader-directory-chapter-chapter-3'),
+          matching: find.byIcon(Icons.cloud_outlined),
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('章节'), findsOneWidget);
+      expect(find.text('书签'), findsOneWidget);
+      expect(find.text('升序'), findsOneWidget);
       expect(_key('reader-book-ai'), findsNothing);
       expect(find.text('目录 · 40 章'), findsNothing);
       expect(_key('reader-book-title').hitTestable(), findsOneWidget);
@@ -370,7 +382,7 @@ void main() {
       );
       expect(fixture.detailLoads, 1);
       expect(AppUiScope.debugFallbackReads, 0);
-      await tester.pumpWidget(const SizedBox());
+      await pumpReaderWidget(tester, const SizedBox());
     },
   );
 
@@ -399,10 +411,10 @@ void main() {
             expect(target.right, lessThanOrEqualTo(panel.right));
             // The extra touch area below the short visual chip is interactive.
             await tester.tapAt(target.bottomCenter - const Offset(0, 1));
-            await tester.pumpAndSettle();
+            await pumpReaderAndSettle(tester);
             expect(fixture.events, ['search']);
             expect(tester.takeException(), isNull);
-            await tester.pumpWidget(const SizedBox());
+            await pumpReaderWidget(tester, const SizedBox());
           } finally {
             semantics.dispose();
           }
@@ -434,58 +446,63 @@ void main() {
             currentProgress: 1,
             aiState: state,
           );
-          final row = _key('reader-directory-row-2');
+          final row = _key('reader-directory-chapter-chapter-2');
           final title = tester.getRect(find.text(chapters[2].title));
-          final progress = tester.getRect(
-            _key('reader-directory-title-progress'),
-          );
           final status = tester.getRect(
             find.text(
               state == AiChapterCheckState.running ? 'AI 校对中' : 'AI 校对失败',
             ),
           );
-          final cached = tester.getRect(find.text('已缓存'));
           final bounds = tester.getRect(row);
+          final scaler = MediaQuery.textScalerOf(tester.element(row));
           expect(row.hitTestable(), findsOneWidget);
-          expect(find.text('读到100%'), findsOneWidget);
+          expect(find.text('已读 3 / 8 章 · 37.5%'), findsOneWidget);
           expect(
             title.width,
             greaterThanOrEqualTo(30 * 3),
-            reason: 'At least three scaled CJK characters remain per line.',
+            reason: 'At least three scaled CJK characters remain visible.',
           );
           expect(
             title.height,
-            greaterThan(30),
-            reason: 'The actual long title occupies two lines.',
+            closeTo(39, .5),
+            reason: 'The scaled chapter title keeps one readable line.',
           );
-          expect(progress.top, greaterThanOrEqualTo(title.bottom - .5));
-          expect(progress.left, closeTo(title.left, .5));
-          expect(progress.right, lessThanOrEqualTo(title.right + .5));
-          expect(title.right, lessThan(status.left));
-          expect(progress.right, lessThan(status.left));
-          expect(status.bottom, lessThanOrEqualTo(cached.top));
-          for (final rect in [title, progress, status, cached]) {
+          expect(status.top, greaterThanOrEqualTo(title.bottom));
+          expect(status.left, closeTo(title.left, .5));
+          expect(status.right, lessThanOrEqualTo(title.right + .5));
+          expect(
+            find.descendant(of: row, matching: find.byTooltip('未缓存')),
+            findsNothing,
+          );
+          for (final rect in [title, status]) {
             expect(rect.top, greaterThanOrEqualTo(bounds.top));
             expect(rect.bottom, lessThanOrEqualTo(bounds.bottom));
           }
           expect(
             bounds.height,
-            greaterThanOrEqualTo(title.height + progress.height),
+            greaterThanOrEqualTo(title.height + status.height),
           );
           expect(
             bounds.height,
-            lessThanOrEqualTo(title.height + progress.height + 16.5),
-            reason: 'Fixed fast-scroll extent follows actual text metrics.',
+            (scaler.scale(15) * 1.3).ceilToDouble() +
+                (scaler.scale(12) * 1.3).ceilToDouble() +
+                20,
+            reason: 'Fixed stride reserves rounded title and status lines.',
           );
-          // Non-current rows use the same fixed stride without a progress child.
-          final other = _key('reader-directory-row-3');
+          // Rows without AI status keep the same stride for fast scrolling.
+          final other = _key('reader-directory-chapter-chapter-3');
           expect(tester.getSize(other).height, closeTo(bounds.height, .5));
           expect(
-            find.descendant(of: other, matching: find.text('读到100%')),
+            find.descendant(
+              of: other,
+              matching: find.text(
+                state == AiChapterCheckState.running ? 'AI 校对中' : 'AI 校对失败',
+              ),
+            ),
             findsNothing,
           );
           expect(tester.takeException(), isNull);
-          await tester.pumpWidget(const SizedBox());
+          await pumpReaderWidget(tester, const SizedBox());
         },
       );
     }
@@ -502,7 +519,7 @@ void main() {
         await _tap(tester, _key('reader-book-ai'));
       }
       expect(fixture.events, ['ai', 'ai', 'ai']);
-      await tester.pumpWidget(const SizedBox());
+      await pumpReaderWidget(tester, const SizedBox());
     });
   }
 
@@ -513,15 +530,18 @@ void main() {
       final detail = Completer<BookDetail>();
       fixture.detailLoader = () => detail.future;
       await fixture.open(tester);
-      expect(_key('reader-directory-row-2').hitTestable(), findsOneWidget);
+      expect(
+        _key('reader-directory-chapter-chapter-2').hitTestable(),
+        findsOneWidget,
+      );
       await _tap(tester, _key('reader-book-tab-2'));
       expect(find.text('本书还没有书签或划线').hitTestable(), findsOneWidget);
       detail.complete(_detail);
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       await _tap(tester, _key('reader-book-tab-0'));
       expect(find.text('重新加载后的完整简介').hitTestable(), findsOneWidget);
       expect(fixture.detailLoads, 1);
-      await tester.pumpWidget(const SizedBox());
+      await pumpReaderWidget(tester, const SizedBox());
     },
   );
 
@@ -542,7 +562,7 @@ void main() {
       expect(chip.top - header.bottom, lessThanOrEqualTo(12));
       expect(body.top - chip.bottom, lessThanOrEqualTo(14));
       expect(tester.takeException(), isNull);
-      await tester.pumpWidget(const SizedBox());
+      await pumpReaderWidget(tester, const SizedBox());
     },
   );
 
@@ -583,7 +603,7 @@ void main() {
     final body = tester.getRect(find.text('重新加载后的完整简介'));
     expect(body.top - lastChipBottom, closeTo(12, 1));
     expect(tester.takeException(), isNull);
-    await tester.pumpWidget(const SizedBox());
+    await pumpReaderWidget(tester, const SizedBox());
   });
 
   testWidgets('details without tags keeps one compact gap above the abstract', (
@@ -615,7 +635,7 @@ void main() {
     final body = tester.getRect(find.text('重新加载后的完整简介'));
     expect(body.top - header.bottom, closeTo(12, 1));
     expect(tester.takeException(), isNull);
-    await tester.pumpWidget(const SizedBox());
+    await pumpReaderWidget(tester, const SizedBox());
   });
 
   for (final preset in const [ReaderThemePreset.dark, ReaderThemePreset.eink]) {
@@ -634,7 +654,7 @@ void main() {
       expect(chipRect.height, lessThanOrEqualTo(36));
       expect(chipRect.top - header.bottom, lessThanOrEqualTo(12));
       expect(tester.takeException(), isNull);
-      await tester.pumpWidget(const SizedBox());
+      await pumpReaderWidget(tester, const SizedBox());
     });
   }
 
@@ -692,7 +712,7 @@ void main() {
           );
         }
         expect(tester.takeException(), isNull);
-        await tester.pumpWidget(const SizedBox());
+        await pumpReaderWidget(tester, const SizedBox());
       },
     );
   }
@@ -714,7 +734,7 @@ void main() {
       final position = tester.widget<ScrollView>(scroll).controller!.position;
       final viewport = tester.getRect(scroll);
       await tester.fling(scroll, const Offset(0, -450), 2600);
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(position.pixels, greaterThan(450));
 
       final handle = _key('reader-directory-fast-scroll');
@@ -724,17 +744,22 @@ void main() {
       );
       await tester.pump();
       await gesture.up();
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(position.pixels, closeTo(position.maxScrollExtent, 1));
-      expect(_key('reader-volume-卷 8999').hitTestable(), findsOneWidget);
-      expect(_key('reader-directory-row-2'), findsNothing);
-      await _tap(tester, _key('reader-volume-卷 8999'));
+      final lastVolume = _key('volume:chapter-8999');
+      expect(lastVolume.hitTestable(), findsOneWidget);
+      expect(_key('reader-directory-chapter-chapter-2'), findsNothing);
+      await _tap(tester, lastVolume);
+      expect(_key('reader-directory-chapter-chapter-8999'), findsNothing);
+      await _tap(tester, lastVolume);
       await tester.drag(scroll, const Offset(0, -180));
-      await tester.pumpAndSettle();
-      final lastChapter = _key('reader-directory-row-8999').hitTestable();
+      await pumpReaderAndSettle(tester);
+      final lastChapter = _key(
+        'reader-directory-chapter-chapter-8999',
+      ).hitTestable();
       expect(lastChapter, findsOneWidget);
       await _tap(tester, lastChapter);
-      expect(fixture.selectedChapter, 8999);
+      expect(fixture.selectedChapter, 'chapter-8999');
       expect(tester.takeException(), isNull);
     },
   );
@@ -746,18 +771,23 @@ void main() {
       await fixture.open(tester);
       await _query(tester, '相逢');
       expect(find.text('找到 2 章'), findsOneWidget);
-      expect(_key('reader-directory-row-0'), findsNothing);
+      expect(_key('reader-directory-chapter-chapter-0'), findsNothing);
       expect(
-        tester.getTopLeft(_key('reader-directory-row-2')).dy,
-        lessThan(tester.getTopLeft(_key('reader-directory-row-5')).dy),
+        tester.getTopLeft(_key('reader-directory-chapter-chapter-2')).dy,
+        lessThan(
+          tester.getTopLeft(_key('reader-directory-chapter-chapter-5')).dy,
+        ),
       );
-      await _tap(tester, _key('reader-catalogue-order'));
+      await _tap(tester, find.text('升序'));
+      expect(find.text('降序'), findsOneWidget);
       expect(
-        tester.getTopLeft(_key('reader-directory-row-5')).dy,
-        lessThan(tester.getTopLeft(_key('reader-directory-row-2')).dy),
+        tester.getTopLeft(_key('reader-directory-chapter-chapter-5')).dy,
+        lessThan(
+          tester.getTopLeft(_key('reader-directory-chapter-chapter-2')).dy,
+        ),
       );
-      await _tap(tester, _key('reader-directory-row-5'));
-      expect(fixture.selectedChapter, 5);
+      await _tap(tester, _key('reader-directory-chapter-chapter-5'));
+      expect(fixture.selectedChapter, 'chapter-5');
       expect(find.byType(ReaderBookPanel), findsNothing);
     },
   );
@@ -781,7 +811,7 @@ void main() {
       await fixture.open(tester);
       await _query(tester, '章');
       await tester.drag(_key('reader-directory-scroll'), const Offset(0, -430));
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       final directoryOffset = _directoryOffset(tester);
       expect(directoryOffset, greaterThan(100));
       await _tap(tester, _key('reader-book-tab-2'));
@@ -790,7 +820,7 @@ void main() {
         _key('reader-book-notes-scroll'),
         const Offset(0, -400),
       );
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       final notesOffset = _notesOffset(tester);
       expect(notesOffset, greaterThan(100));
       await _tap(tester, _key('reader-book-tab-0'));
@@ -824,7 +854,7 @@ void main() {
       await _tap(tester, _key('reader-book-tab-2'));
       expect(_key('reader-book-notes-confirm-delete'), findsOneWidget);
       expect(fixture.detailLoads, 1);
-      await tester.pumpWidget(const SizedBox());
+      await pumpReaderWidget(tester, const SizedBox());
     },
   );
 
@@ -860,7 +890,7 @@ void main() {
       expect(find.text('书籍信息暂时无法加载'), findsNothing);
       await _tap(tester, _key('reader-book-author'));
       expect(fixture.events.last, same(_author));
-      await tester.pumpWidget(const SizedBox());
+      await pumpReaderWidget(tester, const SizedBox());
     },
   );
 
@@ -892,7 +922,7 @@ void main() {
         panelTop + const Offset(190, 8),
         const Offset(0, 700),
       );
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(find.byType(ReaderBookPanel), findsNothing);
     },
   );
@@ -909,10 +939,10 @@ void main() {
           showAi: true,
           preset: ReaderThemePreset.dark,
         );
-        await _tap(tester, _key('reader-catalogue-search-toggle'));
+        await _tap(tester, find.byTooltip('搜索'));
         // Simulate the same reduced viewport and keyboard inset as the page route.
         fixture.insets.value = size.height < 400 ? 100 : 220;
-        await tester.pumpAndSettle();
+        await pumpReaderAndSettle(tester);
         expect(find.text('设置').hitTestable(), findsNothing);
         expect(tester.takeException(), isNull);
         for (var tab = 0; tab < 3; tab++) {
@@ -920,15 +950,110 @@ void main() {
           expect(tester.takeException(), isNull);
         }
         fixture.insets.value = 0;
-        await tester.pumpAndSettle();
+        await pumpReaderAndSettle(tester);
         expect(_key('reader-book-ai').hitTestable(), findsOneWidget);
         await _tap(tester, find.byTooltip('全文搜索'));
         expect(fixture.events.last, 'search');
         expect(tester.takeException(), isNull);
-        await tester.pumpWidget(const SizedBox());
+        await pumpReaderWidget(tester, const SizedBox());
       },
     );
   }
+
+  testWidgets(
+    'bookmark to an emptied chapter reports unavailable without waiting for layout',
+    (tester) async {
+      final bookmarks = _Bookmarks();
+      addTearDown(bookmarks.changes.dispose);
+      bookmarks.records.add(
+        ReaderBookmark(
+          bookId: _book.id,
+          chapterId: 'target',
+          title: '目标章',
+          text: '待清空的摘录',
+          sourceOffset: 0,
+          createdAt: 1,
+        ),
+      );
+      final style = AppThemeStyleStore();
+      addTearDown(style.dispose);
+      await style.select(AppThemeStyle.classic);
+      final replacements = TextReplacementStore();
+      addTearDown(replacements.dispose);
+      await replacements.save(
+        enabled: true,
+        rules: [
+          const TextReplacementRule(
+            id: 'empty',
+            pattern: '待清空的摘录',
+            replacement: '',
+          ),
+        ],
+      );
+      final engine = TextReplacementEngine();
+      final chapters = [
+        Chapter(itemId: 'origin', title: '起始章', volumeName: ''),
+        Chapter(itemId: 'target', title: '目标章', volumeName: ''),
+      ];
+      final contents = {
+        'origin': ChapterContent.fromPlainText(
+          '起始章的正文。',
+          illustrationsChecked: true,
+        ),
+        'target': ChapterContent.fromPlainText(
+          '待清空的摘录',
+          illustrationsChecked: true,
+        ),
+      };
+      for (final chapter in chapters) {
+        await tester.runAsync(
+          () => engine.transform(
+            source: contents[chapter.itemId]!,
+            chapterTitle: chapter.title,
+            snapshot: replacements.snapshot,
+          ),
+        );
+      }
+      _size(tester, const Size(390, 800));
+      await pumpReaderWidget(
+        tester,
+        AppUiHost(
+          store: style,
+          home: ReaderPage(
+            bookId: _book.id,
+            title: _book.title,
+            chapters: chapters,
+            startIndex: 0,
+            localOnly: true,
+            bookDetail: _detail,
+            readerDevice: _Device(),
+            readerStore: MemoryReaderStore(),
+            chapterCache: MemoryChapterCache(),
+            bookmarkStore: bookmarks,
+            replacementStore: replacements,
+            replacementEngine: engine,
+            chapterLoader: (chapter) async =>
+                contents[chapter.itemId]!.toCacheText(),
+          ),
+        ),
+      );
+      await pumpReaderAndSettle(tester);
+      await _openReaderPanel(tester);
+      await _tap(tester, find.text('书签'));
+      await tester.tap(find.text('待清空的摘录'));
+      for (
+        var i = 0;
+        i < 30 && find.text('正文尚未就绪，请稍后打开书签').evaluate().isEmpty;
+        i++
+      ) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      expect(find.text('本章正文已被替换规则清空'), findsOneWidget);
+      expect(find.text('正文尚未就绪，请稍后打开书签'), findsOneWidget);
+      await pumpReaderWidget(tester, const SizedBox());
+      await pumpReaderAndSettle(tester);
+    },
+  );
 
   for (final kind in [
     'paragraph-id',
@@ -997,7 +1122,8 @@ void main() {
           Chapter(itemId: 'target', title: '目标章', volumeName: ''),
         ];
         _size(tester, const Size(390, 800));
-        await tester.pumpWidget(
+        await pumpReaderWidget(
+          tester,
           AppUiHost(
             store: style,
             home: ReaderPage(
@@ -1020,7 +1146,7 @@ void main() {
             ),
           ),
         );
-        await tester.pumpAndSettle();
+        await pumpReaderAndSettle(tester);
         final reference = tester
             .widget<ReaderPagedView>(find.byType(ReaderPagedView))
             .layout;
@@ -1062,9 +1188,9 @@ void main() {
           underlines.paragraphs.add(mark);
           recordKey = mark.key;
         }
-        // Leave the reference chapter through the actual embedded directory.
+        // Leave the reference chapter through the actual catalogue route.
         await _openReaderPanel(tester);
-        await _tap(tester, _key('reader-directory-row-0'));
+        await _tap(tester, _key('reader-directory-chapter-origin'));
         final origin = tester.widget<ReaderPagedView>(
           find.byType(ReaderPagedView),
         );
@@ -1073,9 +1199,12 @@ void main() {
           isTrue,
         );
         await _openReaderPanel(tester);
-        await _tap(tester, _key('reader-book-tab-2'));
+        await _tap(tester, find.text('书签'));
+        await _tap(tester, find.text('全书划线'));
+        expect(find.widgetWithText(AppBar, '全书划线'), findsOneWidget);
         await _tap(tester, _key('reader-book-notes-open-underline:$recordKey'));
-        expect(find.byType(ReaderBookPanel), findsNothing);
+        expect(find.byType(ReaderDirectorySheet), findsNothing);
+        expect(find.byType(ReaderBookNotes), findsNothing);
         final landed = tester.widget<ReaderPagedView>(
           find.byType(ReaderPagedView),
         );
@@ -1083,8 +1212,8 @@ void main() {
         expect(landed.selection?.start, start);
         expect(landed.selection?.end, end);
         expect(tester.takeException(), isNull);
-        await tester.pumpWidget(const SizedBox());
-        await tester.pumpAndSettle();
+        await pumpReaderWidget(tester, const SizedBox());
+        await pumpReaderAndSettle(tester);
       },
     );
   }
@@ -1095,10 +1224,16 @@ final testerBinding = TestWidgetsFlutterBinding.ensureInitialized();
 Future<void> _openReaderPanel(WidgetTester tester) async {
   if (_key('reader-classic-toolbar').evaluate().isEmpty) {
     await tester.tapAt(tester.getRect(_key('reader-page-surface')).center);
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
   }
   await _tap(tester, _key('reader-catalogue-entry'));
-  expect(find.byType(ReaderBookPanel), findsOneWidget);
+  expect(find.byType(ReaderDirectorySheet), findsOneWidget);
+  expect(
+    tester
+        .widget<ReaderDirectorySheet>(find.byType(ReaderDirectorySheet))
+        .embedded,
+    isFalse,
+  );
 }
 
 class _Device extends ReaderDevice {
@@ -1120,8 +1255,7 @@ class _Device extends ReaderDevice {
   }) async => true;
   @override
   Future<void> suspend() async {}
-  @override
-  Future<void> close() async {}
+
   @override
   Future<ReaderFont?> pickFont() async => null;
 }

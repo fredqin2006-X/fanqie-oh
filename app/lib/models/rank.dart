@@ -31,7 +31,10 @@ class RankTab {
   /// catalogue carries no kind field, so this follows the upstream rank
   /// naming. Their entries are series, not books, and the novel
   /// sub-categories do not apply to them.
-  bool get isDrama => name.contains('短剧') || name.contains('漫剧');
+  bool get isDrama => isDramaName(name);
+
+  static bool isDramaName(String name) =>
+      name.contains('短剧') || name.contains('漫剧');
 }
 
 /// A rank sub-category, e.g. 全部 / 穿越 / 系统.
@@ -422,17 +425,19 @@ class RankCatalog {
     );
   }
 
-  /// A drama-board cell: it carries `video_data`, or the series identifiers
-  /// inline. Book cells carry none of these keys, so a video candidate here
-  /// is never a misread book cell. The cell itself (not the unwrapped
-  /// `video_data` entry) is returned, because the feed parser reads the
-  /// series identity off the cell.
   static Map<String, dynamic>? _firstVideo(Map<dynamic, dynamic> cell) {
     final raw = cell['video_data'];
-    if (raw is List || raw is Map) {
-      return Map<String, dynamic>.from(cell);
+    final video = raw is List ? raw.whereType<Map>().firstOrNull : raw;
+    if (video is Map) {
+      return Map<String, dynamic>.from(cell)
+        ..addAll(Map<String, dynamic>.from(video));
     }
-    for (final key in const ['series_id_str', 'pseries_id', 'video_id']) {
+    for (final key in const [
+      'series_id_str',
+      'series_id',
+      'pseries_id',
+      'video_id',
+    ]) {
       final value = cell[key];
       if (value != null && '$value'.trim().isNotEmpty) {
         return Map<String, dynamic>.from(cell);
@@ -457,7 +462,7 @@ class RankCatalog {
       cover: item.cover,
       author: item.author,
       category: item.categories.isNotEmpty ? item.categories.first : '',
-      kind: item.kind,
+      kind: cell['content_type'] == 1004 ? 'manju' : item.kind,
       seriesId: seriesId,
     );
   }

@@ -38,7 +38,7 @@ class _ClassicTabButton extends StatelessWidget {
 
   /// The reserved width of the tab.
   ///
-  /// A tab label is 18sp when selected and 15sp otherwise. Without a
+  /// A tab label is 16sp when selected and 14sp otherwise. Without a
   /// reserved width the tab would change width the moment the selection
   /// moves, the whole row would shift under the finger, and the tabs would
   /// visibly jump on every swipe. The label is centred inside the reserved
@@ -57,7 +57,7 @@ class _ClassicTabButton extends StatelessWidget {
         child: Padding(
           // 上下 2 → 1、标签与下划线间距 5 → 4（issue #478）：只削掉浮量，
           // 下划线仍占固定 3dp，滑动时的高度基准不变。
-          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+          padding: const EdgeInsets.symmetric(horizontal: 1, vertical: 1),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -67,7 +67,7 @@ class _ClassicTabButton extends StatelessWidget {
                 child: Text(
                   label,
                   style: TextStyle(
-                    fontSize: selected ? 18 : 15,
+                    fontSize: selected ? 16 : 14,
                     fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
                     letterSpacing: -.3,
                     color: selected ? palette.ink : palette.muted,
@@ -134,7 +134,9 @@ class _ClassicLayoutSegments extends StatelessWidget {
                       alignment: Alignment.center,
                       decoration: BoxDecoration(
                         color: layout == current
-                            ? HomePalette.accent.withValues(alpha: .15)
+                            ? HomePalette.accentOf(
+                                context,
+                              ).withValues(alpha: .15)
                             : Colors.transparent,
                         borderRadius: BorderRadius.circular(9),
                       ),
@@ -142,7 +144,7 @@ class _ClassicLayoutSegments extends StatelessWidget {
                         layout.menuIcon,
                         size: 17,
                         color: layout == current
-                            ? HomePalette.accent
+                            ? HomePalette.accentOf(context)
                             : palette.muted,
                       ),
                     ),
@@ -175,35 +177,97 @@ class _ClassicLayoutPicker extends StatelessWidget {
   };
 
   Future<void> _showLayouts(BuildContext context) async {
-    final anchor = context.findRenderObject()! as RenderBox;
-    final overlay =
-        Navigator.of(context).overlay!.context.findRenderObject()! as RenderBox;
-    final rect =
-        anchor.localToGlobal(Offset.zero, ancestor: overlay) & anchor.size;
-    final selected = await showMenu<BookshelfLayout>(
+    final measureStyle = TextStyle(
+      fontSize: 14,
+      fontWeight: FontWeight.w600,
+      color: palette.ink,
+    );
+    final labelPainter = TextPainter(
+      text: TextSpan(
+        text: labelOf(BookshelfLayout.doubleColumn),
+        style: measureStyle,
+      ),
+      textDirection: Directionality.of(context),
+      textScaler: MediaQuery.textScalerOf(context),
+    )..layout();
+    // Item padding (6*2) + pill padding (10*2) + icon (16) + gap (10)
+    // + label + gap (12) + trailing check (16) + kerning buffer (4).
+    final menuWidth = 12 + 20 + 16 + 10 + labelPainter.width + 12 + 16 + 4;
+    labelPainter.dispose();
+    final selectedBg = palette.eink
+        ? Colors.transparent
+        : palette.accentFill.withValues(alpha: palette.dark ? .16 : .10);
+    final selectedInk = menuForeground(
+      palette.accentText,
+      Color.alphaBlend(selectedBg, palette.surface),
+      palette.ink,
+    );
+    final selected = await showAppMenu<BookshelfLayout>(
       context: context,
-      position: RelativeRect.fromSize(rect, overlay.size),
+      eink: palette.eink,
       color: palette.surface,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(16),
         side: BorderSide(color: palette.line, width: .6),
       ),
-      elevation: 4,
+      width: menuWidth,
       items: [
         for (final layout in BookshelfLayout.values)
-          CheckedPopupMenuItem(
+          PopupMenuItem(
             key: Key('shelf-layout-${layout.segmentKey}'),
             value: layout,
-            checked: layout == current,
-            child: Row(
-              children: [
-                Icon(layout.menuIcon, size: 16, color: palette.ink),
-                const SizedBox(width: 10),
-                Text(
-                  labelOf(layout),
-                  style: TextStyle(fontSize: 14, color: palette.ink),
+            height: 44,
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+            child: Semantics(
+              selected: layout == current,
+              child: Container(
+                constraints: const BoxConstraints(minHeight: 40),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 6,
                 ),
-              ],
+                decoration: BoxDecoration(
+                  color: layout == current ? selectedBg : Colors.transparent,
+                  borderRadius: BorderRadius.circular(10),
+                  border: layout == current && palette.eink
+                      ? Border.all(color: palette.ink, width: 1)
+                      : null,
+                ),
+                child: Row(
+                  children: [
+                    SizedBox(
+                      width: 16,
+                      child: Icon(
+                        layout.menuIcon,
+                        size: 16,
+                        color: layout == current ? selectedInk : palette.ink,
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        labelOf(layout),
+                        maxLines: 1,
+                        softWrap: false,
+                        style: TextStyle(
+                          fontSize: 14,
+                          fontWeight: layout == current
+                              ? FontWeight.w600
+                              : FontWeight.w400,
+                          color: layout == current ? selectedInk : palette.ink,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    SizedBox(
+                      width: 16,
+                      child: layout == current
+                          ? Icon(Icons.check, size: 16, color: selectedInk)
+                          : null,
+                    ),
+                  ],
+                ),
+              ),
             ),
           ),
       ],
@@ -218,27 +282,7 @@ class _ClassicLayoutPicker extends StatelessWidget {
       key: const Key('shelf-layout-picker'),
       palette: palette,
       onTap: () => unawaited(_showLayouts(context)),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(
-            current.menuIcon,
-            size: ShelfTokens.iconInline,
-            color: palette.muted,
-          ),
-          const SizedBox(width: 5),
-          Text(
-            labelOf(current),
-            style: TextStyle(
-              fontSize: ShelfTokens.subtitle,
-              fontWeight: FontWeight.w500,
-              color: palette.ink,
-            ),
-          ),
-          const SizedBox(width: 2),
-          Icon(LucideIcons.chevron_down, size: 13, color: palette.muted),
-        ],
-      ),
+      child: Icon(current.menuIcon, size: 17, color: palette.muted),
     ),
   );
 }
@@ -253,6 +297,7 @@ class _ClassicGroupChip extends StatelessWidget {
     required this.active,
     required this.palette,
     required this.onTap,
+    this.count,
     this.showChevron = false,
   });
 
@@ -260,6 +305,7 @@ class _ClassicGroupChip extends StatelessWidget {
   final bool active;
   final HomePalette palette;
   final VoidCallback onTap;
+  final int? count;
 
   final bool showChevron;
 
@@ -285,7 +331,7 @@ class _ClassicGroupChip extends StatelessWidget {
               Icon(
                 LucideIcons.folder,
                 size: ShelfTokens.iconInline,
-                color: accent ? HomePalette.accent : palette.muted,
+                color: accent ? HomePalette.accentOf(context) : palette.muted,
               ),
               const SizedBox(width: 5),
               Flexible(
@@ -296,16 +342,29 @@ class _ClassicGroupChip extends StatelessWidget {
                   style: TextStyle(
                     fontSize: ShelfTokens.subtitle,
                     fontWeight: FontWeight.w500,
-                    color: accent ? HomePalette.accent : palette.ink,
+                    color: accent ? HomePalette.accentOf(context) : palette.ink,
                   ),
                 ),
               ),
+              if (count != null) ...[
+                const SizedBox(width: 4),
+                Text(
+                  '$count',
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w500,
+                    color: accent
+                        ? HomePalette.accentOf(context)
+                        : palette.muted,
+                  ),
+                ),
+              ],
               if (showChevron) ...[
                 const SizedBox(width: 2),
                 Icon(
                   LucideIcons.chevron_down,
                   size: 13,
-                  color: accent ? HomePalette.accent : palette.muted,
+                  color: accent ? HomePalette.accentOf(context) : palette.muted,
                 ),
               ],
             ],
@@ -339,14 +398,16 @@ class _ClassicToolbarPill extends StatelessWidget {
       clipBehavior: Clip.antiAlias,
       style: TextButton.styleFrom(
         backgroundColor: palette.soft,
-        foregroundColor: accent ? HomePalette.accent : palette.ink,
+        foregroundColor: accent ? HomePalette.accentOf(context) : palette.ink,
         minimumSize: const Size(_classicTouchTarget, 0),
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
         visualDensity: VisualDensity.standard,
         tapTargetSize: MaterialTapTargetSize.padded,
         shape: const StadiumBorder(),
         side: palette.eink || active
-            ? BorderSide(color: accent ? HomePalette.accent : palette.line)
+            ? BorderSide(
+                color: accent ? HomePalette.accentOf(context) : palette.line,
+              )
             : BorderSide.none,
       ),
       child: child,
@@ -455,7 +516,7 @@ class _ClassicEmptyNotice extends StatelessWidget {
                 style: FilledButton.styleFrom(
                   backgroundColor: palette.eink
                       ? palette.ink
-                      : HomePalette.accent,
+                      : HomePalette.accentOf(context),
                   foregroundColor: palette.eink ? palette.canvas : Colors.white,
                   padding: EdgeInsets.symmetric(
                     horizontal: largeText ? 20 : 24,
@@ -475,52 +536,9 @@ class _ClassicEmptyNotice extends StatelessWidget {
                 onPressed: onCachedBooks,
                 style: TextButton.styleFrom(foregroundColor: palette.muted),
                 icon: const Icon(LucideIcons.download, size: 16),
-                label: const Text('查看离线缓存'),
+                label: const Text('查看已缓存'),
               ),
             ],
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _ClassicBottomAction extends StatelessWidget {
-  const _ClassicBottomAction({
-    super.key,
-    required this.icon,
-    required this.label,
-    required this.color,
-    this.onTap,
-  });
-
-  final IconData icon;
-  final String label;
-  final Color color;
-  final VoidCallback? onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final foreground = onTap == null ? color.withValues(alpha: .35) : color;
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(ShelfTokens.radiusButton),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(icon, size: 24, color: foreground),
-            const SizedBox(height: 3),
-            Text(
-              label,
-              style: TextStyle(
-                fontSize: 11,
-                fontWeight: FontWeight.w500,
-                height: 1.2,
-                color: foreground,
-              ),
-            ),
           ],
         ),
       ),

@@ -91,7 +91,12 @@ class DanmakuPreference {
 /// 之前只留一个飞行窗口（[_flightBaseMs]），更早的条目回拖时由 seek 重取。
 // Note: 历史进度补数、取消过期重试、时间轴上限 — 见
 // .agents/notes/implemented/bug-fix/2026-09-27-danmaku-resume-retry-cap.md
-class DanmakuTimeline {
+int _compareEntries(PlayletComment a, PlayletComment b) {
+  final offset = a.offsetMs.compareTo(b.offsetMs);
+  return offset == 0 ? a.id.compareTo(b.id) : offset;
+}
+
+class DanmakuTimeline extends ChangeNotifier {
   static const maxEntries = 360;
 
   /// 播放头之后的保留窗要盖住最长的飞行（横屏 12000ms），否则横屏下
@@ -107,6 +112,7 @@ class DanmakuTimeline {
   void reset() {
     entries.clear();
     _loaded = false;
+    notifyListeners();
   }
 
   /// 装填一页；同一集重复装填按 id 去重（官方按 vid 整池替换）。
@@ -120,18 +126,34 @@ class DanmakuTimeline {
   }) {
     if (replace) entries.clear();
     final seen = entries.map((e) => e.id).toSet();
-    for (final entry in page) {
-      if (seen.add(entry.id)) entries.add(entry);
+    final incoming = page.where((entry) => seen.add(entry.id)).toList()
+      ..sort(_compareEntries);
+    if (incoming.isNotEmpty) {
+      // Both runs are ordered. Most pages just append at the far end.
+      if (entries.isEmpty ||
+          _compareEntries(entries.last, incoming.first) <= 0) {
+        entries.addAll(incoming);
+      } else {
+        final merged = <PlayletComment>[];
+        var i = 0;
+        for (final item in incoming) {
+          while (i < entries.length && _compareEntries(entries[i], item) < 0) {
+            merged.add(entries[i++]);
+          }
+          merged.add(item);
+        }
+        merged.addAll(entries.skip(i));
+        entries
+          ..clear()
+          ..addAll(merged);
+      }
     }
-    entries.sort((a, b) {
-      final offset = a.offsetMs.compareTo(b.offsetMs);
-      return offset == 0 ? a.id.compareTo(b.id) : offset;
-    });
     _loaded = true;
-    if (focusMs == null) {
-      return DanmakuLoadResult.kept(entries);
-    }
-    return _trim(focusMs);
+    final result = focusMs == null
+        ? DanmakuLoadResult.kept(entries)
+        : _trim(focusMs);
+    if (replace || incoming.isNotEmpty || result.dropped) notifyListeners();
+    return result;
   }
 
   DanmakuLoadResult _trim(int focusMs) {
@@ -258,12 +280,6 @@ class DanmakuLoadResult {
 
   bool get dropped => emptied || droppedBehind || droppedAhead;
 }
-
-/// 从上游响应取出弹幕时间轴。
-///
-/// 模型已读取官方回包的 `expand.offset_time`（毫秒），这里保留原时间轴。
-List<PlayletComment> danmakuFromPage(PlayletCommentPage page) =>
-    List<PlayletComment>.unmodifiable(page.comments);
 
 /// 弹幕渲染层：按当前进度把时间轴上的弹幕画到屏幕上。
 // Note: 200ms 进度事件与逐帧绘制分离，见
@@ -424,11 +440,15 @@ class _PlayletDanmakuLayerState extends State<PlayletDanmakuLayer>
 
   void _scheduleEntries() {
     _entries = List.of(widget.entries);
-    final sorted = List.of(_entries)
-      ..sort((a, b) {
-        final offset = a.offsetMs.compareTo(b.offsetMs);
-        return offset == 0 ? a.id.compareTo(b.id) : offset;
-      });
+    // Timeline pages already arrive in order. Standalone callers may supply
+    // unsorted comments, so retain a non-mutating fallback for them.
+    var sorted = _entries;
+    for (var i = 1; i < _entries.length; i++) {
+      if (_compareEntries(_entries[i - 1], _entries[i]) > 0) {
+        sorted = List.of(_entries)..sort(_compareEntries);
+        break;
+      }
+    }
     final busyUntil = List<double>.filled(_tracks, double.negativeInfinity);
     // 官方公式 (横屏?12000:10000)/(DanmakuSpeed×播放器倍速)；倍速已经
     // 在媒体时钟里，这里再除以弹幕速度档。

@@ -127,6 +127,9 @@ enum AiRunKind {
   trial,
   promptOptimize,
   probe,
+  readerCharacters,
+  readerScene,
+  readerReadAloud,
   recovered;
 
   static AiRunKind parse(Object? value) => switch (value) {
@@ -135,6 +138,9 @@ enum AiRunKind {
     'trial' => AiRunKind.trial,
     'promptOptimize' => AiRunKind.promptOptimize,
     'probe' => AiRunKind.probe,
+    'readerCharacters' => AiRunKind.readerCharacters,
+    'readerScene' => AiRunKind.readerScene,
+    'readerReadAloud' => AiRunKind.readerReadAloud,
     'recovered' => AiRunKind.recovered,
     _ => AiRunKind.formalFirst,
   };
@@ -177,6 +183,19 @@ enum AiFeedbackKind {
     AiFeedbackKind.shouldNotChange => '不该改',
     AiFeedbackKind.wrongChange => '改错了',
     AiFeedbackKind.missedChange => '漏改了',
+  };
+}
+
+/// 一条反馈的来源。旧数据没有这个字段，按最早的手动改错/不改/认定来解析。
+enum AiFeedbackSource {
+  edit,
+  missedSelection,
+  readerComment;
+
+  static AiFeedbackSource parse(Object? value) => switch (value) {
+    'missedSelection' => AiFeedbackSource.missedSelection,
+    'readerComment' => AiFeedbackSource.readerComment,
+    _ => AiFeedbackSource.edit,
   };
 }
 
@@ -272,18 +291,6 @@ class AiRawEdit {
     'category': category,
     'reason': reason,
   };
-
-  AiRawEdit copyWith({
-    String? original,
-    String? replacement,
-    String? category,
-    String? reason,
-  }) => AiRawEdit(
-    original: original ?? this.original,
-    replacement: replacement ?? this.replacement,
-    category: category ?? this.category,
-    reason: reason ?? this.reason,
-  );
 }
 
 /// A validated, located edit. Source coordinates are half-open UTF-16 offsets
@@ -323,8 +330,6 @@ class AiEditSpan {
   /// rather than returned by the current model run.
   final bool approved;
 
-  int get sourceLength => sourceEnd - sourceStart;
-  int get displayLength => displayEnd - displayStart;
   bool get isDeletion => replacement.isEmpty;
 
   Map<String, dynamic> toJson() => {
@@ -341,33 +346,6 @@ class AiEditSpan {
     'reason': reason,
     if (approved) 'approved': true,
   };
-
-  static AiEditSpan? fromJson(Object? raw) {
-    final map = _mapOrNull(raw);
-    if (map == null) return null;
-    final sourceStart = _intOrNull(map['sourceStart']);
-    final sourceEnd = _intOrNull(map['sourceEnd']);
-    final original = map['original'];
-    final replacement = map['replacement'];
-    if (sourceStart == null || sourceEnd == null || sourceEnd < sourceStart) {
-      return null;
-    }
-    if (original is! String || replacement is! String) return null;
-    return AiEditSpan(
-      editIndex: _intOrNull(map['editIndex']) ?? 0,
-      blockIndex: _intOrNull(map['blockIndex']) ?? 0,
-      paragraphIndex: _intOrNull(map['paragraphIndex']) ?? 0,
-      sourceStart: sourceStart,
-      sourceEnd: sourceEnd,
-      displayStart: _intOrNull(map['displayStart']) ?? sourceStart,
-      displayEnd: _intOrNull(map['displayEnd']) ?? sourceEnd,
-      original: original,
-      replacement: replacement,
-      category: map['category'] is String ? map['category'] as String : '其他',
-      reason: map['reason'] is String ? map['reason'] as String : '',
-      approved: map['approved'] == true,
-    );
-  }
 
   AiEditSpan copyWith({int? displayStart, int? displayEnd, bool? approved}) =>
       AiEditSpan(
@@ -417,30 +395,32 @@ class AiChapterSnapshot {
   /// hash unexpectedly collides.
   final String paragraphBoundaryFingerprint;
 
-  int get paragraphCount => paragraphs.length;
-
   int? paragraphIndexAt(int offset, {bool endBias = false}) {
     if (paragraphs.isEmpty) return null;
     final target = offset.clamp(0, requestText.length);
-    for (var i = 0; i < paragraphs.length; i++) {
-      final start = paragraphStarts[i];
-      final end = start + paragraphs[i].length;
-      if (target >= start && (target < end || (endBias && target == end))) {
-        return i;
+    // paragraphStarts 严格递增：二分找到最后一个起点不超过 target 的段落。
+    var low = 0;
+    var high = paragraphStarts.length - 1;
+    while (low < high) {
+      final mid = (low + high + 1) >> 1;
+      if (paragraphStarts[mid] <= target) {
+        low = mid;
+      } else {
+        high = mid - 1;
       }
     }
-    if (target == requestText.length && paragraphs.isNotEmpty) {
-      return paragraphs.length - 1;
+    final start = paragraphStarts[low];
+    final end = start + paragraphs[low].length;
+    if (target >= start && (target < end || (endBias && target == end))) {
+      return low;
     }
+    if (target == requestText.length) return paragraphs.length - 1;
     return null;
   }
 
   int paragraphStart(int index) => paragraphStarts[index];
   int paragraphEnd(int index) =>
       paragraphStarts[index] + paragraphs[index].length;
-
-  int localOffset(int paragraphIndex, int absoluteOffset) =>
-      absoluteOffset - paragraphStarts[paragraphIndex];
 }
 
 @immutable
@@ -674,31 +654,66 @@ class AiModelCapability {
   }
 }
 
+/// 当前云端同意覆盖的范围版本。
+///
+/// 1 = 仅章节正文（旧版）；2 = 章节正文 + 读者评论。
+const int kAiCloudConsentScopeVersion = 2;
+
 @immutable
 class AiDeviceSettings {
   const AiDeviceSettings({
     this.cloudConsent = false,
+    this.cloudConsentVersion = kAiCloudConsentScopeVersion,
     this.deviceDisabled = false,
   });
 
   final bool cloudConsent;
+
+  /// 用户同意时的范围版本。旧版存档没有这个字段，按 1 处理。
+  final int cloudConsentVersion;
   final bool deviceDisabled;
+
+  /// 当前同意是否覆盖章节正文与读者评论。
+  bool get hasCloudConsent =>
+      cloudConsent && cloudConsentVersion >= kAiCloudConsentScopeVersion;
+
+  /// 旧版用户同意过正文上传，但还没同意当前更宽的范围，需要重新征询。
+  bool get needsConsentRenewal => cloudConsent && !hasCloudConsent;
+
+  /// 没有当前范围的云端同意时给用户看的原因；已同意时返回 null。
+  String? get cloudConsentBlockedReason => hasCloudConsent
+      ? null
+      : needsConsentRenewal
+      ? '云端内容上传授权已更新，需要重新同意发送章节正文与读者评论'
+      : '需要同意上传章节正文与读者评论';
 
   Map<String, dynamic> toJson() => {
     'cloudConsent': cloudConsent,
+    'cloudConsentVersion': cloudConsentVersion,
     'deviceDisabled': deviceDisabled,
   };
 
-  AiDeviceSettings copyWith({bool? cloudConsent, bool? deviceDisabled}) =>
-      AiDeviceSettings(
-        cloudConsent: cloudConsent ?? this.cloudConsent,
-        deviceDisabled: deviceDisabled ?? this.deviceDisabled,
-      );
+  AiDeviceSettings copyWith({
+    bool? cloudConsent,
+    int? cloudConsentVersion,
+    bool? deviceDisabled,
+  }) => AiDeviceSettings(
+    cloudConsent: cloudConsent ?? this.cloudConsent,
+    cloudConsentVersion:
+        cloudConsentVersion ??
+        (cloudConsent == true
+            ? kAiCloudConsentScopeVersion
+            : this.cloudConsentVersion),
+    deviceDisabled: deviceDisabled ?? this.deviceDisabled,
+  );
 
   static AiDeviceSettings fromJson(Object? raw) {
     final map = _mapOrNull(raw);
+    final version = map?['cloudConsentVersion'];
     return AiDeviceSettings(
       cloudConsent: map?['cloudConsent'] == true,
+      // 旧版记录只同意上传章节正文。
+      cloudConsentVersion: version is num ? version.toInt() : 1,
       deviceDisabled: map?['deviceDisabled'] == true,
     );
   }
@@ -877,13 +892,6 @@ class AiGlobalSettings {
 }
 
 @immutable
-class AiEffectiveValue<T> {
-  const AiEffectiveValue(this.value, this.source);
-  final T value;
-  final String source;
-}
-
-@immutable
 class AiEffectiveSettings {
   const AiEffectiveSettings({
     required this.global,
@@ -947,8 +955,6 @@ class AiSourceAnchor {
   final String sourceText;
   final String contextBefore;
   final String contextAfter;
-
-  int get length => sourceEnd - sourceStart;
 
   Map<String, dynamic> toJson() => {
     'sourceStart': sourceStart,
@@ -1078,6 +1084,7 @@ class AiFeedbackCase {
     required this.kind,
     required this.assertion,
     required this.comment,
+    this.source = AiFeedbackSource.edit,
     required this.caseRevision,
     required this.history,
     required this.status,
@@ -1096,6 +1103,7 @@ class AiFeedbackCase {
   final AiFeedbackKind kind;
   final AiFeedbackAssertion assertion;
   final String comment;
+  final AiFeedbackSource source;
   final int caseRevision;
   final List<AiFeedbackHistoryEntry> history;
   final AiFeedbackStatus status;
@@ -1110,6 +1118,7 @@ class AiFeedbackCase {
     AiFeedbackKind? kind,
     AiFeedbackAssertion? assertion,
     String? comment,
+    AiFeedbackSource? source,
     int? caseRevision,
     List<AiFeedbackHistoryEntry>? history,
     AiFeedbackStatus? status,
@@ -1126,6 +1135,7 @@ class AiFeedbackCase {
     kind: kind ?? this.kind,
     assertion: assertion ?? this.assertion,
     comment: comment ?? this.comment,
+    source: source ?? this.source,
     caseRevision: caseRevision ?? this.caseRevision,
     history: history ?? this.history,
     status: status ?? this.status,
@@ -1145,6 +1155,7 @@ class AiFeedbackCase {
     'kind': kind.name,
     'assertion': assertion.toJson(),
     'comment': comment,
+    'source': source.name,
     'caseRevision': caseRevision,
     'history': history.map((e) => e.toJson()).toList(),
     'status': status.name,
@@ -1179,6 +1190,7 @@ class AiFeedbackCase {
       kind: AiFeedbackKind.parse(map['kind']),
       assertion: AiFeedbackAssertion.fromJson(map['assertion']),
       comment: map['comment'] is String ? map['comment'] as String : '',
+      source: AiFeedbackSource.parse(map['source']),
       caseRevision: _intOrNull(map['caseRevision']) ?? 1,
       history: [
         for (final entry in (map['history'] as List? ?? const []))
@@ -1768,6 +1780,7 @@ class AiRunRecord {
   final String? detail;
 
   AiRunRecord copyWith({
+    String? configSnapshotHash,
     AiRunState? state,
     int? attemptCount,
     DateTime? finishedAt,
@@ -1779,7 +1792,7 @@ class AiRunRecord {
     bookId: bookId,
     chapterId: chapterId,
     canonicalHash: canonicalHash,
-    configSnapshotHash: configSnapshotHash,
+    configSnapshotHash: configSnapshotHash ?? this.configSnapshotHash,
     state: state ?? this.state,
     attemptCount: attemptCount ?? this.attemptCount,
     formalEligible: formalEligible,
@@ -1959,12 +1972,6 @@ class AiRateProfile {
   final DateTime updatedAt;
   final String? providerId;
   final String? modelId;
-
-  bool matches(String provider, String model) {
-    if (providerId != null && providerId != provider) return false;
-    if (modelId != null && modelId != model) return false;
-    return true;
-  }
 
   AiRateSnapshot snapshot() => AiRateSnapshot(
     currency: currency,
@@ -2576,8 +2583,9 @@ class AiPendingBinding {
     required this.title,
     required this.canonicalHash,
     required this.canonicalVersion,
-    required this.aggregate,
     required this.createdAt,
+    this.aggregate,
+    this.behaviorPrompt,
   });
 
   final String id;
@@ -2586,7 +2594,8 @@ class AiPendingBinding {
   final String title;
   final String canonicalHash;
   final int canonicalVersion;
-  final AiFeedbackAggregate aggregate;
+  final AiFeedbackAggregate? aggregate;
+  final String? behaviorPrompt;
   final DateTime createdAt;
 
   Map<String, dynamic> toJson() => {
@@ -2596,7 +2605,8 @@ class AiPendingBinding {
     'title': title,
     'canonicalHash': canonicalHash,
     'canonicalVersion': canonicalVersion,
-    'aggregate': aggregate.toJson(),
+    if (aggregate != null) 'aggregate': aggregate!.toJson(),
+    if (behaviorPrompt != null) 'behaviorPrompt': behaviorPrompt,
     'createdAt': createdAt.millisecondsSinceEpoch,
   };
 
@@ -2605,7 +2615,16 @@ class AiPendingBinding {
     if (map == null) return null;
     final id = map['id'];
     final aggregate = AiFeedbackAggregate.fromJson(map['aggregate']);
-    if (id is! String || aggregate == null) return null;
+    final behaviorPrompt = map['behaviorPrompt'] is String
+        ? map['behaviorPrompt'] as String
+        : null;
+    if (id is! String ||
+        (map['aggregate'] != null && aggregate == null) ||
+        (aggregate != null && map['behaviorPrompt'] != null) ||
+        (aggregate == null &&
+            (behaviorPrompt == null || behaviorPrompt.trim().isEmpty))) {
+      return null;
+    }
     return AiPendingBinding(
       id: id,
       sourceBookId: map['sourceBookId'] is String
@@ -2620,6 +2639,7 @@ class AiPendingBinding {
           : '',
       canonicalVersion: _intOrNull(map['canonicalVersion']) ?? 1,
       aggregate: aggregate,
+      behaviorPrompt: behaviorPrompt,
       createdAt: _date(map['createdAt']) ?? DateTime.now(),
     );
   }
@@ -2675,6 +2695,3 @@ DateTime? _date(Object? value) {
   if (millis == null || millis <= 0) return null;
   return DateTime.fromMillisecondsSinceEpoch(millis);
 }
-
-/// Hive/JSON-safe encoding of bytes without a base64 prefix surprise.
-String encodeBase64Bytes(Uint8List bytes) => base64Encode(bytes);

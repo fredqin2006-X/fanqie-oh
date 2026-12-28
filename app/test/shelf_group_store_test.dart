@@ -6,7 +6,6 @@ import 'package:hive_ce/hive.dart';
 
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/models/shelf_categories.dart';
-import 'package:fqapp/services/encrypted_hive.dart';
 import 'package:fqapp/services/shelf_group_store.dart';
 
 void main() {
@@ -441,20 +440,14 @@ void main() {
 
     test('a corrupt document is quarantined and treated as empty', () async {
       await Hive.close();
-      final box = await EncryptedHive.openBox<dynamic>(
-        Hive,
-        ShelfGroupStore.boxName,
-      );
+      final box = await Hive.openBox<dynamic>(ShelfGroupStore.boxName);
       await box.put(ShelfGroupStore.documentKey, '{not json');
       await box.close();
 
       await store.init();
       expect(store.groups, isEmpty);
 
-      final reopened = EncryptedHive.box<dynamic>(
-        Hive,
-        ShelfGroupStore.boxName,
-      );
+      final reopened = Hive.box<dynamic>(ShelfGroupStore.boxName);
       final quarantined = reopened.keys.where(
         (key) => key.toString().startsWith(
           '${ShelfGroupStore.documentKey}.corrupt-',
@@ -496,7 +489,7 @@ void main() {
         expect(store.groups, {id: '想读'});
         expect(store.groups.values, isNot(contains('在读')));
         expect(notifications, 0, reason: 'a failed write must not notify');
-        final box = EncryptedHive.box<dynamic>(Hive, ShelfGroupStore.boxName);
+        final box = Hive.box<dynamic>(ShelfGroupStore.boxName);
         final stored =
             jsonDecode(box.get(ShelfGroupStore.documentKey) as String)
                 as Map<String, dynamic>;

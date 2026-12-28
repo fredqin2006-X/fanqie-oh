@@ -11,6 +11,7 @@ import 'package:flutter_lucide/flutter_lucide.dart';
 
 import '../../services/reader_preferences.dart';
 import '../../services/reader_tap_zones.dart';
+import '../system_insets_scope.dart';
 import '../wenku/wenku_ui.dart';
 import 'reader_theme.dart';
 
@@ -67,23 +68,28 @@ class _ReaderTapZoneEditorState extends State<_ReaderTapZoneEditor> {
     final preset = widget.preset;
     final selected = await showModalBottomSheet<ReaderTapZoneAction>(
       context: context,
-      backgroundColor: preset.panelColor,
-      builder: (context) => Theme(
-        data: preset.theme(Theme.of(context)),
-        child: SafeArea(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const ListTile(title: Text('选择动作'), enabled: false),
-              for (final action in ReaderTapZoneAction.values)
-                ListTile(
-                  title: Text(action.label),
-                  trailing: action == _zones[index]
-                      ? Icon(LucideIcons.check, color: preset.accentColor)
-                      : null,
-                  onTap: () => Navigator.pop(context, action),
-                ),
-            ],
+      backgroundColor: preset.paletteOf(context).panelColor,
+      builder: (context) => RawSystemInsets(
+        child: Theme(
+          data: preset.theme(Theme.of(context)),
+          child: SafeArea(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const ListTile(title: Text('选择动作'), enabled: false),
+                for (final action in ReaderTapZoneAction.values)
+                  ListTile(
+                    title: Text(action.label),
+                    trailing: action == _zones[index]
+                        ? Icon(
+                            LucideIcons.check,
+                            color: preset.paletteOf(context).accentColor,
+                          )
+                        : null,
+                    onTap: () => Navigator.pop(context, action),
+                  ),
+              ],
+            ),
           ),
         ),
       ),
@@ -102,7 +108,7 @@ class _ReaderTapZoneEditorState extends State<_ReaderTapZoneEditor> {
     final preset = widget.preset;
     final hasMenu = _zones.contains(ReaderTapZoneAction.menu);
     return Dialog(
-      backgroundColor: preset.sheetColor,
+      backgroundColor: preset.paletteOf(context).sheetColor,
       insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 48),
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
       child: Theme(
@@ -118,7 +124,7 @@ class _ReaderTapZoneEditorState extends State<_ReaderTapZoneEditor> {
                     child: Text(
                       '点击区域设置',
                       style: TextStyle(
-                        color: preset.textColor,
+                        color: preset.paletteOf(context).textColor,
                         fontSize: 18,
                         fontWeight: FontWeight.w600,
                       ),
@@ -158,7 +164,10 @@ class _ReaderTapZoneEditorState extends State<_ReaderTapZoneEditor> {
               const SizedBox(height: 8),
               Text(
                 hasMenu ? '点九宫格换动作；至少保留一个菜单区域' : '没有菜单区域，完成时中间自动恢复为菜单',
-                style: TextStyle(color: preset.mutedTextColor, fontSize: 13),
+                style: TextStyle(
+                  color: preset.paletteOf(context).mutedTextColor,
+                  fontSize: 13,
+                ),
               ),
               const SizedBox(height: 12),
               SizedBox(
@@ -227,12 +236,15 @@ class _ZoneCell extends StatelessWidget {
       child: Container(
         alignment: Alignment.center,
         decoration: BoxDecoration(
-          color: preset.fieldColor,
-          border: Border.all(color: preset.borderColor),
+          color: preset.paletteOf(context).fieldColor,
+          border: Border.all(color: preset.paletteOf(context).borderColor),
         ),
         child: Text(
           label,
-          style: TextStyle(color: preset.textColor, fontSize: 18),
+          style: TextStyle(
+            color: preset.paletteOf(context).textColor,
+            fontSize: 18,
+          ),
         ),
       ),
     );

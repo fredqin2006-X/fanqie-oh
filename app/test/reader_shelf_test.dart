@@ -47,7 +47,8 @@ void main() {
   });
 
   testWidgets('小说阅读器里可以直接加入/移出书架', (tester) async {
-    await tester.pumpWidget(
+    await pumpReaderWidget(
+      tester,
       MaterialApp(
         home: ReaderPage(
           bookId: 'reader-shelf',
@@ -60,7 +61,7 @@ void main() {
         ),
       ),
     );
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     // 书架入口在顶栏「更多阅读操作」菜单里。
     await _openReaderMoreMenu(tester);
 
@@ -88,7 +89,8 @@ void main() {
   });
 
   testWidgets('漫画阅读器里可以直接加入书架', (tester) async {
-    await tester.pumpWidget(
+    await pumpReaderWidget(
+      tester,
       MaterialApp(
         home: ComicReaderPage(
           bookId: 'comic-shelf',
@@ -134,10 +136,10 @@ Future<void> _openReaderMoreMenu(WidgetTester tester) async {
     await tester.tapAt(
       tester.getCenter(find.byKey(const ValueKey('reader-page-surface'))),
     );
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
   }
   await tester.tap(more);
-  await tester.pumpAndSettle();
+  await pumpReaderAndSettle(tester);
 }
 
 /// 书架写入走 Hive：真实事件循环的回合里才完成，`pump` 只推进 fake-async。

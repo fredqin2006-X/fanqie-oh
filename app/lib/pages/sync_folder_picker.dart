@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 
+import '../services/sync/multi_device_sync_service.dart';
 import '../services/sync/sync_folder_name.dart';
 import '../services/sync/sync_setup_session.dart';
 import '../services/sync/sync_transport.dart';
@@ -30,17 +31,15 @@ class _SyncFolderPickerState extends State<SyncFolderPicker> {
     return current.path.split('/').where((part) => part.isNotEmpty).toList();
   }
 
-  bool get isCloud => !{
-    'webdav',
-    'ftp',
-    'ftps',
-    'smb',
-  }.contains(widget.session.config['provider']);
+  bool get isCloud =>
+      !isWebDavProvider(widget.session.config['provider']) &&
+      !{'ftp', 'ftps', 'smb'}.contains(widget.session.config['provider']);
   bool get showShortcuts => isCloud && stack.length == 1;
   bool get canSelect {
     if (loading || error != null) return false;
-    return switch (widget.session.config['provider']) {
-      'webdav' => true,
+    final provider = widget.session.config['provider'];
+    if (isWebDavProvider(provider)) return true;
+    return switch (provider) {
       'ftp' || 'ftps' => currentPathSegments.isNotEmpty,
       'smb' => currentPathSegments.length > 1,
       _ => stack.length > 1,
@@ -95,7 +94,7 @@ class _SyncFolderPickerState extends State<SyncFolderPicker> {
     final name = await showDialog<String>(
       context: context,
       builder: (_) => _NewFolderDialog(
-        initialName: widget.session.config['provider'] == 'webdav'
+        initialName: isWebDavProvider(widget.session.config['provider'])
             ? ''
             : defaultSyncFolderName,
       ),
@@ -231,6 +230,15 @@ class _SyncFolderPickerState extends State<SyncFolderPicker> {
               ],
             ),
           ),
+          if (stack.length == 1 &&
+              isWebDavProvider(widget.session.config['provider']))
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+              child: Text(
+                '如果这里是网盘根目录，建议新建或选择独立的可写文件夹，例如「番茄OH」。',
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+            ),
           Expanded(
             child: loading
                 ? const Center(child: CircularProgressIndicator())

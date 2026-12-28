@@ -15,3 +15,17 @@ List<String> parseCommentImageUrls(dynamic images) {
   }
   return List.unmodifiable(urls);
 }
+
+/// Android allows cleartext only for loopback. Preserve signed avatar paths and
+/// queries byte-for-byte while using the CDN's HTTPS endpoint.
+String parseCommentAvatarUrl(dynamic value) {
+  if (value is! String) return '';
+  final raw = value.trim();
+  final uri = Uri.tryParse(raw);
+  if (uri == null ||
+      uri.host.isEmpty ||
+      (uri.scheme != 'http' && uri.scheme != 'https')) {
+    return '';
+  }
+  return uri.scheme == 'http' ? 'https${raw.substring(4)}' : raw;
+}

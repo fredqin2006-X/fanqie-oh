@@ -3,10 +3,12 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 
+import '../../../widgets/app_popup_menu.dart';
 import '../../../services/ai_reading/ai_controller.dart';
 import '../../../services/ai_reading/ai_models.dart';
 import '../../../services/chapter_cache_store.dart';
 import '../../../services/library_store.dart';
+import '../../../services/reader_chapter_order.dart';
 import '../../../widgets/home/home_design.dart';
 import '../../../widgets/home/home_feed_states.dart';
 import '../../../widgets/settings/settings_widgets.dart';
@@ -235,12 +237,19 @@ class _AiCacheManagePageState extends State<AiCacheManagePage> {
             child: Text(_selecting ? '取消' : '批量'),
           ),
         if (canSelect && !_selecting)
-          PopupMenuButton<String>(
+          AppPopupMenuButton<String>(
             tooltip: '更多',
             icon: Icon(LucideIcons.ellipsis_vertical, color: palette.ink),
             onSelected: (_) => unawaited(_clearAll()),
             itemBuilder: (_) => const [
-              PopupMenuItem(value: 'all', child: Text('清空全部 AI 缓存')),
+              PopupMenuItem(
+                value: 'all',
+                child: AppMenuLabel(
+                  LucideIcons.trash,
+                  '清空全部 AI 缓存',
+                  destructive: true,
+                ),
+              ),
             ],
           ),
       ],
@@ -372,11 +381,24 @@ class _AiCacheBookPageState extends State<AiCacheBookPage> {
   bool _selecting = false;
   String? _error;
   final _selected = <String>{};
+  VoidCallback? _unsubscribeOrder;
 
   @override
   void initState() {
     super.initState();
+    _unsubscribeOrder = ReaderChapterOrder.instance.subscribe(
+      widget.bookId,
+      () async {
+        if (mounted) await _load();
+      },
+    );
     unawaited(_load());
+  }
+
+  @override
+  void dispose() {
+    _unsubscribeOrder?.call();
+    super.dispose();
   }
 
   bool get _allSelected =>
@@ -418,12 +440,17 @@ class _AiCacheBookPageState extends State<AiCacheBookPage> {
       final titles = <String, String>{};
       final order = <String, int>{};
       try {
+        await ReaderChapterOrder.instance.load();
         final book =
             await ChapterCacheStore.instance.savedCatalogue(widget.bookId) ??
             await ChapterCacheStore.instance.cachedBook(widget.bookId);
         if (book != null) {
-          for (var i = 0; i < book.chapters.length; i++) {
-            final chapter = book.chapters[i];
+          final ordered = ReaderChapterOrder.instance.chapters(
+            widget.bookId,
+            book.chapters,
+          );
+          for (var i = 0; i < ordered.length; i++) {
+            final chapter = ordered[i];
             order[chapter.itemId] = i;
             titles[chapter.itemId] = chapter.title.trim();
           }
@@ -580,13 +607,20 @@ class _AiCacheBookPageState extends State<AiCacheBookPage> {
             child: Text(_selecting ? '取消' : '批量'),
           ),
         if (!_selecting && !_loading)
-          PopupMenuButton<String>(
+          AppPopupMenuButton<String>(
             tooltip: '更多',
             icon: Icon(LucideIcons.ellipsis_vertical, color: palette.ink),
             enabled: !_busy,
             onSelected: (_) => unawaited(_clearBook()),
             itemBuilder: (_) => const [
-              PopupMenuItem(value: 'book', child: Text('清空本书缓存')),
+              PopupMenuItem(
+                value: 'book',
+                child: AppMenuLabel(
+                  LucideIcons.trash,
+                  '清空本书缓存',
+                  destructive: true,
+                ),
+              ),
             ],
           ),
       ],

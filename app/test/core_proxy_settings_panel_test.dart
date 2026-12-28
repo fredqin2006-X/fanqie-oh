@@ -8,11 +8,12 @@ import 'package:flutter/services.dart';
 import 'package:fqapp/services/app_theme.dart';
 
 import 'package:flutter/material.dart';
-import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:fqapp/services/local_proxy_discovery.dart';
 import 'package:fqapp/services/network_proxy_preferences.dart';
 import 'package:fqapp/widgets/settings/core_proxy_settings_panel.dart';
+
+import 'support/flutter_test_compat.dart';
 
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));

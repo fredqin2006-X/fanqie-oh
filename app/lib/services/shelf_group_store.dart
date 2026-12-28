@@ -1,4 +1,4 @@
-// 书架分组仓库：具名分组 + 每条作品的分类归属，持久化为加密 Hive 单文档。
+// 书架分组仓库：具名分组 + 每条作品的分类归属，持久化为明文 Hive 单文档。
 //
 // Adapted from Wenku8_Flutter (revision ebcd7f1)
 // `local_library_preferences.dart` (organization document, group ids,
@@ -9,10 +9,10 @@
 //   `ShelfIdentity.contentKeyOf(item)` strings (`book:123`, `shuqi/book:123`),
 //   so two sources with the same numeric id cannot share a group assignment;
 // - upstream lives inside one SharedPreferences JSON record next to view
-//   preferences; here the organization is its own encrypted Hive box
+//   preferences; here the organization is its own plaintext Hive box
 //   (`shelf_groups_v1`) with a single JSON document, preserving insertion
 //   order and making one write atomic;
-// - lifecycle hardened for `EncryptedHive` (D-M1): `isReady` is the open box,
+// - lifecycle follows the actual Hive box: `isReady` is the open box,
 //   `reload` only closes its own box, writes are generation-checked, and a
 //   corrupt document is quarantined instead of silently overwritten;
 // - backup restore only fills gaps (no overwrite, no tombstone propagation),
@@ -30,7 +30,7 @@ import '../models/media_item.dart';
 import '../models/shelf_categories.dart';
 import '../models/shelf_identity.dart';
 import 'app_log.dart';
-import 'encrypted_hive.dart';
+import 'app_hive.dart';
 
 /// Counts returned by [ShelfGroupStore.mergeBackup].
 typedef ShelfGroupMerge = ({int groups, int assignments});
@@ -88,7 +88,7 @@ class ShelfGroupStore implements ShelfCategoryMatcher {
     _generation++;
     _writes = Future<void>.value();
 
-    final box = await EncryptedHive.openBox<dynamic>(Hive, boxName);
+    final box = await AppHive.openBox<dynamic>(Hive, boxName);
     _box = box;
     final raw = box.get(documentKey);
     if (raw != null) {
@@ -592,6 +592,22 @@ class ShelfGroupStore implements ShelfCategoryMatcher {
     _writes = work.then<void>((_) {}, onError: (Object _, StackTrace _) {});
     return work;
   }
+
+  /// Replaces the entire local organization document (used for snapshot rollback
+  /// and synced organization updates).
+  Future<void> replaceOrganizationForRollback(
+    Map<String, dynamic> organization,
+  ) => _organize(() async {
+    final box = _requireBox();
+    final valid = organization.isEmpty
+        ? <String, dynamic>{
+            'version': 1,
+            'groups': <String, dynamic>{},
+            'assignments': <String, dynamic>{},
+          }
+        : validateOrganization(organization);
+    await _commit(box, valid);
+  });
 
   Future<void> _commit(Box<dynamic> box, Map<String, dynamic> next) async {
     final previous = exportOrganization();

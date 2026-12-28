@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 
 import '../../../models/media_item.dart';
 import '../../../models/shelf_identity.dart';
+import '../../../services/reading_progress.dart';
 
 /// The immutable row model the archive carousel renders.
 ///
@@ -22,6 +23,7 @@ class ArchiveShelfEntry {
     this.local = false,
     this.cached = false,
     this.updated = false,
+    this.pinned = false,
   });
 
   final MediaItem item;
@@ -43,6 +45,7 @@ class ArchiveShelfEntry {
   final bool local;
   final bool cached;
   final bool updated;
+  final bool pinned;
 
   String get contentKey => shelfContentKeyOf(item);
 
@@ -107,17 +110,19 @@ class ArchiveShelfEntry {
     return id.isEmpty ? '$prefix-UNFILED' : '$prefix-$id';
   }
 
-  /// 尚未开始阅读 / 已读完 / chapterLabel / 共 N 章.
+  /// 尚未开始阅读(观看/收听) / 已读完(已看完/已听完) / chapterLabel / 共 N 章(集/话).
   ///
   /// A read entry with neither a chapter label nor a chapter total has no
   /// progress to report; it returns '' rather than inventing a fifth state.
   String get progressText {
-    if (!read) return '尚未开始阅读';
-    if (finished) return '已读完';
+    if (!read) return notStartedLabelFor(item.kind);
+    if (finished) return finishedLabelFor(item.kind);
     final label = chapterLabel;
     if (label != null && label.isNotEmpty) return label;
     final total = totalChapters;
-    if (total != null && total > 0) return '共$total章';
+    if (total != null && total > 0) {
+      return '共$total${progressUnitFor(item.kind)}';
+    }
     return '';
   }
 }
@@ -125,9 +130,17 @@ class ArchiveShelfEntry {
 final RegExp _episodeCountPattern = RegExp(r'^[0-9]+$');
 
 /// The source/kinds label shown on the cover and in the wide information pane.
-String? archiveSourceLabel(MediaItem item, {required bool local}) {
+String? archiveSourceLabel(
+  MediaItem item, {
+  required bool local,
+  String? sourceLabel,
+}) {
   if (local) return '本地';
   if (item.source == 'shuqi') return '书旗';
+  if (item.kind == 'book' && item.source != ShelfIdentity.fanqie) {
+    if (sourceLabel?.trim().isNotEmpty ?? false) return sourceLabel!.trim();
+    return item.source.startsWith('legado_') ? 'Legado' : '书源';
+  }
   return switch (item.kind) {
     'video' => '短剧',
     'manju' => '漫剧',

@@ -18,6 +18,7 @@ import 'support/reader_settings_nav.dart';
 /// status footer's narrow-width battery fallback.
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  tearDownAll(disposeReaderPortTestConfiguration);
 
   setUp(() {
     SharedPreferences.setMockInitialValues({});
@@ -46,10 +47,10 @@ void main() {
     );
     expect(find.byKey(const ValueKey('reader-settings')), findsOneWidget);
     expect(find.text('目录'), findsOneWidget);
-    expect(find.text('外观'), findsOneWidget);
-    expect(find.text('操作'), findsOneWidget);
-    expect(find.text('查找'), findsOneWidget);
-    expect(find.text('夜读'), findsOneWidget);
+    for (final label in ['搜索', '自动', '替换', 'AI 校对', '目录', '朗读', '界面', '设置']) {
+      expect(find.text(label), findsOneWidget);
+    }
+    expect(find.text('夜读'), findsNothing);
 
     // 胶囊和坞按上游 DockLayout 的宽度收紧，不再铺满整栏。
     final capsule = tester.getSize(
@@ -230,7 +231,8 @@ Future<void> _mountReader(WidgetTester tester) async {
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.resetPhysicalSize);
   addTearDown(tester.view.resetDevicePixelRatio);
-  await tester.pumpWidget(
+  await pumpReaderWidget(
+    tester,
     MaterialApp(
       home: ReaderPage(
         bookId: 'reader-chrome-port',

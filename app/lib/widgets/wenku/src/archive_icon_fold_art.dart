@@ -2,12 +2,8 @@ part of 'archive_icons.dart';
 
 /// Folded corners, typeset ink and a little asymmetry. Motion belongs to the
 /// illustrated object: leaves fan, tabs lift, ribbons flex, ink marks settle.
-_Art _foldDrawing(
-  _IconPose pose,
-  ArchiveIconGesture gesture, {
-  bool serialize = false,
-}) {
-  final a = _Art(serialize: serialize);
+_Art _foldDrawing(_IconPose pose, ArchiveIconGesture gesture) {
+  final a = _Art();
   final p = gesture.lead, q = gesture.follow, r = gesture.trail;
   final active = pose.active.clamp(0.0, 1.0), v = pose.variant;
   switch (pose.symbol) {
@@ -77,10 +73,9 @@ _Art _foldDrawing(
       );
       a.line(5.7, 9.5, 8.8, 10.1);
     case ArchiveSymbol.folder:
-    case ArchiveSymbol.folderOpen:
     case ArchiveSymbol.folderAdd:
       a.card(6, 4.6 - 2.6 * q, 12.6, 13.3, fold: 2.8, shade: .12);
-      final open = (pose.symbol == ArchiveSymbol.folderOpen ? .6 : 0) + p;
+      final open = p;
       a.path(
         (s) => s
             .m(3, 8.4 + 2.1 * open)
@@ -290,21 +285,6 @@ _Art _foldDrawing(
           y + 1.6,
         ], close: true);
       }
-    case ArchiveSymbol.image:
-      a.card(3.3, 4, 17.4, 16.2, fold: 3.1 + p, shade: .08);
-      a.circle(8, 8.9 - 1.7 * q, 1.35, fill: true);
-      a.poly([
-        3.6,
-        17,
-        8.2,
-        12.2 - p,
-        11.9,
-        15.5,
-        15.8,
-        11.6 - 1.9 * r,
-        20.4,
-        17,
-      ]);
     case ArchiveSymbol.brightness:
       a.circle(12, 12, 3.8 - .6 * q);
       a.path(
@@ -336,64 +316,6 @@ _Art _foldDrawing(
         a.path(moon);
       });
       a.star(17.5, 6.3, 1.8 + .8 * q);
-    case ArchiveSymbol.layers:
-      a.poly([3.5, 16.4, 12, 21, 20.5, 16.4]);
-      a.poly([3.5, 12.2 - 1.4 * q, 12, 16.8 - 1.4 * q, 20.5, 12.2 - 1.4 * q]);
-      a.poly(
-        [
-          3.5,
-          7.8 - 1.9 * p,
-          12,
-          3.2 - 1.5 * p,
-          20.5,
-          7.8 - 1.9 * p,
-          12,
-          12.4 - 1.9 * p,
-        ],
-        close: true,
-        fill: true,
-        opacity: .13,
-      );
-      a.poly([
-        3.5,
-        7.8 - 1.9 * p,
-        12,
-        3.2 - 1.5 * p,
-        20.5,
-        7.8 - 1.9 * p,
-        12,
-        12.4 - 1.9 * p,
-      ], close: true);
-      a.line(12, 3.2 - 1.5 * p, 12, 6.4 - 1.5 * p);
-    case ArchiveSymbol.quotes:
-      for (var i = 0; i < 2; i++) {
-        final x = 3.8 + i * 9, y = 5.6 - [p, q][i] * 2.2;
-        a.card(x, y, 6.8, 7.3, fold: 1.9, shade: .26);
-        a.path((s) => s.m(x + 6.8, y + 7.3).q(x + 6, 18.8, x + 1.8, 19.7));
-      }
-    case ArchiveSymbol.language:
-      a.move(0, -p * 1.4, () {
-        a.poly([2.9, 6.2, 13.2, 6.2]);
-        a.line(8.1, 3.2, 8.1, 6.2);
-        a.path((s) => s.m(11.4, 6.3).q(10, 13.5, 3.3, 16.3));
-        a.path((s) => s.m(5, 9.5).q(7.6, 13.3, 11.2, 14.5));
-      });
-      a.move(0, q * 1.4, () {
-        a.poly([12.6, 20, 17.1, 9.2, 21.5, 20]);
-        a.line(14.1, 16.6, 20, 16.6);
-      });
-      a.mark(16.5, 3.8, 1.3, angle: math.pi / 4);
-    case ArchiveSymbol.portrait:
-      a.card(6.7, 2.7, 10.6, 18.6, fold: 2.5, shade: .09);
-      a.line(10.4, 18.5, 13.6, 18.5);
-      a.card(9.4, 9.7, 5.2, 4.8, fold: 1.1, shade: .18);
-      a.path(
-        (s) => s
-            .m(10.4, 9.7)
-            .l(10.4, 7.9 - 1.1 * p)
-            .c(10.4, 5.5 - p, 13.6, 5.5 - p, 13.6, 7.9 - 1.1 * p)
-            .l(13.6, 9.7),
-      );
     case ArchiveSymbol.headphones:
       a.path(
         (s) => s
@@ -426,16 +348,6 @@ _Art _foldDrawing(
         fill: true,
         opacity: .69,
       );
-    case ArchiveSymbol.stop:
-      a.card(
-        5.3 + p * .4,
-        5.3 + q * .4,
-        13.4 - p * .8,
-        13.4 - q * .8,
-        fold: 3 + r,
-        shade: 1,
-        outline: false,
-      );
     case ArchiveSymbol.previous:
     case ArchiveSymbol.next:
       a.rotate(pose.symbol == ArchiveSymbol.previous ? math.pi : 0, () {
@@ -466,49 +378,6 @@ _Art _foldDrawing(
           width: i == 2 ? 1.3 : 1,
         );
       }
-    case ArchiveSymbol.voice:
-      a.card(9, 3.1, 6, 11, fold: 2, shade: .15);
-      a.path(
-        (s) => s
-            .m(5.7, 10.5)
-            .l(5.7, 12 - p)
-            .c(5.7, 20 + 1.6 * q, 18.3, 20 + 1.6 * r, 18.3, 12 - p)
-            .l(18.3, 10.5),
-      );
-      a.line(12, 18, 12, 21.2);
-      a.line(9, 21.2, 15, 21.2);
-      a.line(11.2, 6.2, 12.8, 6.2);
-    case ArchiveSymbol.volume:
-      a.poly(
-        [3.2, 9.3, 7, 9.3, 12, 4.8, 12, 19.2, 7, 14.7, 3.2, 14.7],
-        close: true,
-        fill: true,
-        opacity: .13,
-      );
-      a.poly([
-        3.2,
-        9.3,
-        7,
-        9.3,
-        12,
-        4.8,
-        12,
-        19.2,
-        7,
-        14.7,
-        3.2,
-        14.7,
-      ], close: true);
-      a.path(
-        (s) => s
-            .m(15.4 + .6 * p, 8.6 - p)
-            .q(20.2 + p, 12, 15.4 + .6 * p, 15.4 + p),
-      );
-      a.path(
-        (s) => s
-            .m(18.2 + .7 * q, 5.6 - .8 * q)
-            .q(24.4 + .4 * q, 12, 18.2 + .7 * q, 18.4 + .8 * q),
-      );
     case ArchiveSymbol.speed:
       a.arc(12, 13.2, 8.4, 8.4, math.pi * .85, math.pi * 1.3);
       a.rotate(
@@ -585,26 +454,11 @@ _Art _foldDrawing(
         a.rect(x, y, 6, 6);
         if (i == 0) a.rect(x, y, 6, 6, fill: true, opacity: .14 + active * .12);
       }
-    case ArchiveSymbol.dotsGrid:
-      for (var i = 0; i < 9; i++) {
-        final d = [p, q, r][i ~/ 3];
-        a.mark(
-          4.2 + i % 3 * 7,
-          4.2 + i ~/ 3 * 7 - d * 1.8,
-          1.7,
-          angle: i == 4 ? .785 + p * .785 : 0,
-        );
-      }
     case ArchiveSymbol.add:
-    case ArchiveSymbol.addCircle:
-    case ArchiveSymbol.removeCircle:
-      if (pose.symbol != ArchiveSymbol.add) a.ring();
-      final length = pose.symbol == ArchiveSymbol.add ? 6.4 : 3.7;
+      const length = 6.4;
       a.rotate(p * .35, () {
         a.line(12 - length, 12, 12 + length, 12);
-        if (pose.symbol != ArchiveSymbol.removeCircle) {
-          a.path((s) => s.m(12, 12 - length).l(12, 12 + length), width: 1.13);
-        }
+        a.path((s) => s.m(12, 12 - length).l(12, 12 + length), width: 1.13);
       });
     case ArchiveSymbol.check:
       a.poly([4.4, 12.5, 9.4, 17.4 + .7 * q, 20.2, 6.3 - 1.2 * p]);
@@ -681,50 +535,6 @@ _Art _foldDrawing(
         -1.9 * q,
         () => a.card(8.2, 7.1, 12, 14, fold: 2.7, shade: .15),
       );
-    case ArchiveSymbol.share:
-      a.poly([4.2, 11.7, 4.2, 18.6, 6.1, 20.5, 19.8, 20.5, 19.8, 11.7]);
-      a.line(12, 15.2 - .6 * r, 12, 3.7 - p);
-      a.poly([7.7, 8 - q, 12, 3.7 - p, 16.3, 8 - q]);
-    case ArchiveSymbol.link:
-      a.move(
-        .9 * p,
-        -.9 * p,
-        () => a.path(
-          (s) => s
-              .m(10, 7.9)
-              .l(12.8, 5.1)
-              .c(18.2, -.2, 24, 5.6, 18.7, 11)
-              .l(16.3, 13.5),
-        ),
-      );
-      a.move(
-        -.9 * q,
-        .9 * q,
-        () => a.path(
-          (s) => s
-              .m(14, 16.1)
-              .l(11.2, 18.9)
-              .c(5.8, 24.2, 0, 18.4, 5.3, 13)
-              .l(7.7, 10.5),
-        ),
-      );
-      a.line(8.6 + .8 * r, 15.4 - .8 * r, 15.4 - .8 * r, 8.6 + .8 * r);
-    case ArchiveSymbol.refresh:
-      a.rotate(p * math.pi, () {
-        a.arc(12, 12, 7.8, 7.8, -.6, math.pi * 1.77);
-        a.poly([19.1, 3.5, 19.1, 8.3, 14.3, 8.3]);
-      });
-    case ArchiveSymbol.sync:
-      a.rotate(p * math.pi * .8, () {
-        a.path((s) => s.m(4.2, 9).c(6, 1, 18, 1, 19.8, 9));
-        a.poly([19.8, 4.2, 19.8, 9, 15, 9]);
-        a.path((s) => s.m(19.8, 15).c(18, 23, 6, 23, 4.2, 15));
-        a.poly([4.2, 19.8, 4.2, 15, 9, 15]);
-      });
-    case ArchiveSymbol.download:
-      a.poly([3.5, 16.8, 3.5, 18.9, 5.5, 20.7, 20.5, 20.7, 20.5, 16.8]);
-      a.line(12, 3.2 + 2.5 * q, 12, 14.5 + 2.5 * p);
-      a.poly([7.5, 10 + 2.5 * p, 12, 14.5 + 2.5 * p, 16.5, 10 + 2.5 * p]);
     case ArchiveSymbol.cloudDownload:
       a.path(
         (s) => s
@@ -735,10 +545,6 @@ _Art _foldDrawing(
       );
       a.line(12, 10.6 + 1.3 * q, 12, 19.7 + 1.3 * p);
       a.poly([8.8, 16.5 + 1.3 * p, 12, 19.7 + 1.3 * p, 15.2, 16.5 + 1.3 * p]);
-    case ArchiveSymbol.upload:
-      a.ring();
-      a.poly([8, 11.8 - 1.8 * q, 12, 7.8 - 1.8 * p, 16, 11.8 - 1.8 * q]);
-      a.line(12, 7.8 - 1.8 * p, 12, 17.2);
     case ArchiveSymbol.importFile:
     case ArchiveSymbol.document:
       a.card(5, 3, 14, 18, fold: 4, shade: .11);
@@ -750,17 +556,6 @@ _Art _foldDrawing(
         a.line(12, 10.4 + q, 12, 17.3 + p);
         a.poly([9, 14.3 + p, 12, 17.3 + p, 15, 14.3 + p]);
       }
-    case ArchiveSymbol.wand:
-      a.poly(
-        [3.8, 19.5, 13.4, 9.9, 15.5, 12, 5.9, 21.6],
-        close: true,
-        fill: true,
-        opacity: .17,
-      );
-      a.poly([3.8, 19.5, 13.4, 9.9, 15.5, 12, 5.9, 21.6], close: true);
-      a.rotate(p * .38, () => a.star(17.4, 5.8, 2.5 + .9 * q));
-      a.star(5.5, 6.8, 1.5 + .7 * r);
-      a.mark(19.3, 15.3, 1.2, angle: .785);
     case ArchiveSymbol.settings:
       a.rotate(p * math.pi / 3, () {
         final points = <double>[];
@@ -785,7 +580,6 @@ _Art _foldDrawing(
         );
       });
     case ArchiveSymbol.info:
-    case ArchiveSymbol.help:
       a.ring();
       if (pose.symbol == ArchiveSymbol.info) {
         a.mark(11.3, 6.9 - 1.4 * p, 1.4);
@@ -799,10 +593,6 @@ _Art _foldDrawing(
         );
         a.mark(11.3, 17, 1.4);
       }
-    case ArchiveSymbol.warning:
-      a.poly([12, 3.2, 21.9, 20.5, 4.2, 20.5, 2.2, 18.6], close: true);
-      a.path((s) => s.m(12, 8.4 - p).l(12, 13.4 - p), width: 1.15);
-      a.mark(11.2, 16.6 - .5 * q, 1.6);
     case ArchiveSymbol.wifi:
     case ArchiveSymbol.wifiOff:
     case ArchiveSymbol.wifiWarning:
@@ -816,21 +606,6 @@ _Art _foldDrawing(
         a.line(21.2, 12.4, 21.2, 16.3);
         a.mark(20.6, 18.8, 1.2);
       }
-    case ArchiveSymbol.cloud:
-      a.path(
-        (s) => s
-            .m(6.4, 18.6)
-            .c(-.3, 18.6, .5, 8, 6.8, 8.6)
-            .c(7, 1.7 - p * 1.5, 18.2, 1.7 - q * 1.5, 18.2, 9.4)
-            .c(24, 10.6, 22.6, 18.6, 18, 18.6)
-            .z(),
-      );
-      a.poly(
-        [14.4, 18.6, 17, 15.9, 17, 18.6],
-        close: true,
-        fill: true,
-        opacity: .23,
-      );
     case ArchiveSymbol.globe:
       a.ring();
       a.ellipse(12 + .9 * p, 12, 3.9 - 1.8 * q, 8.4);
@@ -843,33 +618,6 @@ _Art _foldDrawing(
         a.line(10, 5.5, 13.7, 5.5);
         a.line(10.4, 18.5, 13.6, 18.5);
       });
-    case ArchiveSymbol.laptop:
-      a.card(4.5, 4.2 + 2.8 * p, 15, 12.2 - 2.8 * p, fold: 2.6, shade: .08);
-      a.poly([4.5, 16.4, 2.3, 20.2, 21.7, 20.2, 19.5, 16.4]);
-      a.line(10, 18.2, 14, 18.2);
-    case ArchiveSymbol.branch:
-      a.line(7, 6.5, 7, 17.5);
-      a.path((s) => s.m(7, 14).c(7, 10, 17 + 1.5 * p, 13, 17 + 1.5 * p, 6.5));
-      a.card(5.2, 2.8, 3.6, 3.6, fold: 1, shade: .15);
-      a.card(15.2 + 1.5 * p, 2.8, 3.6, 3.6, fold: 1, shade: .15);
-      a.card(5.2, 17.6, 3.6, 3.6, fold: 1, shade: .15);
-    case ArchiveSymbol.personAdd:
-      a.circle(9.2, 7 - 1.4 * p, 3.1);
-      a.path(
-        (s) => s
-            .m(3.3, 20)
-            .l(3.3, 18)
-            .c(3.3, 12 - q, 15.1, 12 - q, 15.1, 18)
-            .l(15.1, 20),
-      );
-      a.transform(
-        angle: p * math.pi / 2,
-        pivot: const Offset(19, 10),
-        draw: () {
-          a.line(19, 7.2, 19, 12.8);
-          a.line(16.2, 10, 21.8, 10);
-        },
-      );
     case ArchiveSymbol.eye:
       final aperture = (1 - p.clamp(0, 1.15) * .80).clamp(.08, 1.3);
       a.path(
@@ -900,48 +648,12 @@ _Art _foldDrawing(
         close: true,
         fill: true,
       );
-    case ArchiveSymbol.tools:
-      a.transform(
-        angle: p * .17,
-        scale: .94,
-        draw: () => a.path(
-          (s) => s
-              .m(13, 5.1)
-              .c(14.1, 2.5, 16.8, 2, 19, 3)
-              .l(15.5, 6.5)
-              .l(17.5, 8.5)
-              .l(21, 5)
-              .c(23.1, 10, 18.7, 13.1, 15.3, 11.8)
-              .l(7.1, 20)
-              .c(4.2, 22.9, 1.1, 19.8, 4, 16.9)
-              .l(12.3, 8.6)
-              .q(11.5, 7, 13, 5.1),
-        ),
-      );
-    case ArchiveSymbol.shield:
-      a.path(
-        (s) => s
-            .m(12, 2.9)
-            .l(19.7, 5.5)
-            .l(18.7, 14)
-            .q(17.5, 18.6, 12, 21.2)
-            .q(6.5, 18.6, 5.3, 14)
-            .l(4.3, 5.5)
-            .z(),
-      );
-      a.poly([8, 11.7 + q, 10.8, 14.4 + .5 * q, 16, 9.2 - p]);
     case ArchiveSymbol.back:
     case ArchiveSymbol.up:
     case ArchiveSymbol.down:
-    case ArchiveSymbol.arrowLeft:
-    case ArchiveSymbol.arrowUp:
-    case ArchiveSymbol.arrowDown:
     case ArchiveSymbol.external:
     case ArchiveSymbol.bookmarked:
     case ArchiveSymbol.locationFilled:
-    case ArchiveSymbol.pause:
-    case ArchiveSymbol.checkCircle:
-    case ArchiveSymbol.selected:
     case ArchiveSymbol.eyeOff:
       throw StateError('Normalize variants before drawing');
   }

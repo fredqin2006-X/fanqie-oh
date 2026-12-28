@@ -8,6 +8,7 @@ import 'app_log.dart';
 import 'boss_key_preferences.dart';
 import 'desktop_platform.dart';
 import 'native_player.dart';
+import 'playback_hotkey_preferences.dart';
 
 /// Current runtime status of the desktop boss key service.
 @immutable
@@ -76,8 +77,12 @@ abstract class BossKeyWindowControl {
   Future<void> restore();
 }
 
-class _MethodChannelBossKeyBridge implements BossKeyNativeBridge {
+class MethodChannelDesktopHotkeyBridge implements BossKeyNativeBridge {
+  MethodChannelDesktopHotkeyBridge({this.playback = false});
+
+  final bool playback;
   static const _channel = MethodChannel('fqapp/boss_key');
+  static final _handlers = <bool, Future<void> Function()>{};
 
   @override
   Future<({bool globalHotkey, String backend})> capabilities() async {
@@ -92,23 +97,35 @@ class _MethodChannelBossKeyBridge implements BossKeyNativeBridge {
 
   @override
   Future<void> register(BossKeyShortcut shortcut) async {
-    await _channel.invokeMethod<void>('register', shortcut.toPlatformArgs());
+    await _channel.invokeMethod<void>(
+      playback ? 'registerPlayback' : 'register',
+      shortcut.toPlatformArgs(),
+    );
   }
 
   @override
   Future<void> unregister() async {
-    await _channel.invokeMethod<void>('unregister');
+    await _channel.invokeMethod<void>(
+      playback ? 'unregisterPlayback' : 'unregister',
+    );
   }
 
   @override
   void setTriggerHandler(Future<void> Function()? onTriggered) {
     if (onTriggered == null) {
+      _handlers.remove(playback);
+    } else {
+      _handlers[playback] = onTriggered;
+    }
+    if (_handlers.isEmpty) {
       _channel.setMethodCallHandler(null);
       return;
     }
     _channel.setMethodCallHandler((call) async {
       if (call.method == 'onTriggered') {
-        await onTriggered();
+        await _handlers[false]?.call();
+      } else if (call.method == 'onPlaybackTriggered') {
+        await _handlers[true]?.call();
       }
       return null;
     });
@@ -149,7 +166,7 @@ class BossKeyService {
   /// pause through their own controllers (updating UI and SMTC/MPRIS cleanly).
   static Future<void> Function()? pauseAudioScope;
 
-  BossKeyNativeBridge _bridge = _MethodChannelBossKeyBridge();
+  BossKeyNativeBridge _bridge = MethodChannelDesktopHotkeyBridge();
   BossKeyWindowControl _windowControl = _WindowManagerBossKeyControl();
   Future<void> Function()? _pausePlaybackOverride;
   DateTime Function() _clock = DateTime.now;
@@ -297,6 +314,9 @@ class BossKeyService {
       return BossKeyApplyResult.failure(validation);
     }
 
+    final conflict = await _playbackShortcutConflict(shortcut);
+    if (conflict != null) return BossKeyApplyResult.failure(conflict);
+
     try {
       await _bridge.register(shortcut);
     } catch (error, stack) {
@@ -348,6 +368,9 @@ class BossKeyService {
           return BossKeyApplyResult.failure(validation);
         }
         final prefs = BossKeyPreferences.instance;
+        await prefs.load();
+        final conflict = await _playbackShortcutConflict(shortcut);
+        if (conflict != null) return BossKeyApplyResult.failure(conflict);
         final previous = prefs.shortcut.value;
         final enabled = prefs.enabled.value;
 
@@ -490,11 +513,19 @@ class BossKeyService {
       }
 
       if (visible && !currentlyHidden) {
-        await _pauseAllPlayback();
-        await _windowControl.hide();
+        final pause = BossKeyPreferences.instance.pauseWhenHidden.value;
+        DesktopPlatform.bossKeyKeepsPlayback = !pause;
+        try {
+          if (pause) await _pauseAllPlayback();
+          await _windowControl.hide();
+        } catch (_) {
+          DesktopPlatform.bossKeyKeepsPlayback = false;
+          rethrow;
+        }
         status.value = status.value.copyWith(hidden: true);
       } else {
         await _windowControl.restore();
+        DesktopPlatform.bossKeyKeepsPlayback = false;
         status.value = status.value.copyWith(hidden: false);
       }
     } catch (error, stack) {
@@ -516,6 +547,7 @@ class BossKeyService {
       }
     }
     _initialized = false;
+    DesktopPlatform.bossKeyKeepsPlayback = false;
     _recordingDepth = 0;
     status.value = status.value.copyWith(
       registered: false,
@@ -566,6 +598,14 @@ class BossKeyService {
     }
   }
 
+  Future<String?> _playbackShortcutConflict(BossKeyShortcut shortcut) async {
+    final prefs = PlaybackHotkeyPreferences.instance;
+    await prefs.load();
+    return prefs.enabled.value && prefs.shortcut.value == shortcut
+        ? '快捷键 ${shortcut.formatLabel()} 已用于全局播放/暂停，请选择其他组合键'
+        : null;
+  }
+
   String _unsupportedMessage(String backend) {
     if (backend == 'wayland') {
       return '当前为 Wayland 会话，暂不支持隐藏后的全局老板键；请切换到 X11 会话或设置 GDK_BACKEND=x11';
@@ -607,12 +647,13 @@ class BossKeyService {
     bool Function()? platformSupported,
   }) {
     _bridge.setTriggerHandler(null);
-    _bridge = bridge ?? _MethodChannelBossKeyBridge();
+    _bridge = bridge ?? MethodChannelDesktopHotkeyBridge();
     _windowControl = windowControl ?? _WindowManagerBossKeyControl();
     _pausePlaybackOverride = pausePlayback;
     _clock = clock ?? DateTime.now;
     _platformSupported = platformSupported ?? (() => isMediaDesktop);
     _initialized = false;
+    DesktopPlatform.bossKeyKeepsPlayback = false;
     _toggling = false;
     _recordingDepth = 0;
     _lastTriggerAt = null;

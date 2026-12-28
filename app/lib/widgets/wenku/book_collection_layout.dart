@@ -324,7 +324,13 @@ class _BookCollectionSliverState extends State<BookCollectionSliver> {
   @override
   void didUpdateWidget(BookCollectionSliver oldWidget) {
     super.didUpdateWidget(oldWidget);
-    _rows = null;
+    if (widget.itemBuilder != oldWidget.itemBuilder ||
+        widget.itemCount != oldWidget.itemCount ||
+        widget.shareRowGlass != oldWidget.shareRowGlass ||
+        widget.grid != oldWidget.grid ||
+        widget.gridDensity != oldWidget.gridDensity) {
+      _rows = null;
+    }
   }
 
   Widget _item(BuildContext context, int index) {

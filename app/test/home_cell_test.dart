@@ -136,6 +136,40 @@ void main() {
       expect(cells.single.flatten().map((i) => i.id), ['v1']);
     });
 
+    test('keeps the outer 337 block of the audiobook cell/change stream', () {
+      final payload = {
+        'data': {
+          'cell_view': {
+            'show_type': 337,
+            'cell_name': '爆款网文听听看',
+            'cell_id_str': '6817992611702243336',
+            'cell_data': [
+              {
+                'show_type': 338,
+                'cell_name': '猜你喜欢',
+                'cell_data': [
+                  {
+                    'show_type': 339,
+                    'cell_name': '',
+                    'book_data': [
+                      {'book_id': 'a1', 'book_name': '听书一'},
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+        },
+      };
+      final cells = parseHomeCells(payload);
+      expect(cells, hasLength(1));
+      expect(cells.single.showType, 337);
+      expect(cells.single.name, '爆款网文听听看');
+      expect(cells.single.id, '6817992611702243336');
+      expect(cells.single.children.single.showType, 338);
+      expect(cells.single.flatten().map((i) => i.id), ['a1']);
+    });
+
     test('accepts a single tab object, which is what the client passes', () {
       // api_client 挑出 tab_type 匹配的那一项后，把「单个 tab 对象」交给解析
       // 器——没有外层 data / tab_item。真机上首页曾经因此拿到 0 个区块，

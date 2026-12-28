@@ -126,6 +126,82 @@ void main() {
   });
 
   test(
+    'a resized system window contains the full source at any aspect ratio',
+    () {
+      const display = Size(1600, 900);
+      const windows = [
+        Size(800, 450), // half-width landscape window
+        Size(1600 / 3, 300), // one-third width
+        Size(620, 420), // non-16:9 freeform bounds
+      ];
+      const sources = [Size(1920, 1080), Size(2560, 1080), Size(1440, 1080)];
+
+      for (final window in windows) {
+        expect(
+          PlayerVideoLayout.isWindowed(window: window, display: display),
+          isTrue,
+          reason: 'window=$window display=$display',
+        );
+        for (final source in sources) {
+          final fit = PlayerVideoLayout.fitFor(
+            fillScreen: true,
+            fullScreen: false,
+            windowed: true,
+          );
+          expect(fit, VideoFit.contain);
+          final result = PlayerVideoLayout.calculate(
+            window: window,
+            insets: EdgeInsets.zero,
+            videoSize: source,
+            fit: fit,
+            fullScreen: false,
+          );
+          expect(
+            result.video.width / result.video.height,
+            closeTo(source.aspectRatio, .0001),
+            reason: 'window=$window source=$source',
+          );
+          expect(
+            result.video.width,
+            lessThanOrEqualTo(result.viewport.width + .01),
+            reason: 'window=$window source=$source',
+          );
+          expect(
+            result.video.height,
+            lessThanOrEqualTo(result.viewport.height + .01),
+            reason: 'window=$window source=$source',
+          );
+        }
+      }
+    },
+  );
+
+  test(
+    'display-sized portrait and fullscreen keep existing fill preferences',
+    () {
+      expect(
+        PlayerVideoLayout.isWindowed(
+          window: const Size(900, 1550),
+          display: const Size(900, 1600),
+        ),
+        isFalse,
+      );
+      expect(
+        PlayerVideoLayout.fitFor(fillScreen: true, fullScreen: false),
+        VideoFit.fillFrame,
+      );
+      expect(
+        PlayerVideoLayout.fitFor(
+          fillScreen: true,
+          fullScreen: true,
+          windowed: true,
+        ),
+        VideoFit.contain,
+      );
+    },
+  );
+
+  test(
     'a portrait source in a landscape fullscreen keeps its whole picture',
     () {
       // 修复前会走 fillFrame：9:16 的片子被放大到铺满横屏、两轴都溢出并被裁切

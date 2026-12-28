@@ -332,6 +332,32 @@ void main() {
       expect(manju.seriesId, '7680187265020070937');
     });
 
+    test('reads series nested inside drama and manju rank cells', () {
+      final page = RankCatalog.parsePage({
+        'data': {
+          'cell_view': {
+            'cell_data': [
+              for (final type in [1004, 1])
+                {
+                  'show_type': 512,
+                  'video_data': [
+                    {
+                      'series_id': type,
+                      'title': '作品$type',
+                      'content_type': type,
+                      'vid': 'v$type',
+                    },
+                  ],
+                },
+            ],
+          },
+        },
+      });
+      expect(page.entries.map((entry) => entry.kind), ['manju', 'video']);
+      expect(page.entries.map((entry) => entry.seriesId), ['1004', '1']);
+      expect(page.entries.first.title, '作品1004');
+    });
+
     test('drops a video cell without a series identity', () {
       final page = RankCatalog.parsePage({
         'code': 0,

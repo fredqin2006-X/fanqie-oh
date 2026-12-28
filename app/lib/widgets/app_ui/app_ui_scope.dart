@@ -23,6 +23,14 @@ class AppUiPresentation {
       AppThemeStyle.archive,
       AppStyleTokens.archive(),
     ),
+    AppThemeStyle.minimal => const AppUiPresentation._(
+      AppThemeStyle.minimal,
+      AppStyleTokens.minimal(),
+    ),
+    AppThemeStyle.study => const AppUiPresentation._(
+      AppThemeStyle.study,
+      AppStyleTokens.study(),
+    ),
   };
 
   final AppThemeStyle style;
@@ -30,7 +38,10 @@ class AppUiPresentation {
   /// Target-style constants, not the animated `ThemeExtension`.
   final AppStyleTokens tokens;
 
-  bool get isClassic => style == AppThemeStyle.classic;
+  bool get isClassic => style != AppThemeStyle.archive;
+  bool get isMinimal => style == AppThemeStyle.minimal;
+  bool get isStudy => style == AppThemeStyle.study;
+  bool get isArchive => style == AppThemeStyle.archive;
 
   bool get showDecorativeCodes => tokens.showDecorativeCodes;
 }
@@ -86,7 +97,16 @@ class AppUiScope extends InheritedNotifier<AppThemeStyleStore> {
       AppUiPresentation.forStyle(of(context));
 
   static bool isClassic(BuildContext context) =>
-      of(context) == AppThemeStyle.classic;
+      of(context) != AppThemeStyle.archive;
+
+  static bool isMinimal(BuildContext context) =>
+      of(context) == AppThemeStyle.minimal;
+
+  static bool isStudy(BuildContext context) =>
+      of(context) == AppThemeStyle.study;
+
+  static bool isArchive(BuildContext context) =>
+      of(context) == AppThemeStyle.archive;
 
   static AppThemeStyle _fallbackStyle(BuildContext context) {
     if (kDebugMode) debugFallbackReads++;

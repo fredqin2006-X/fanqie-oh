@@ -3,7 +3,6 @@ import 'package:flutter/painting.dart' show Color;
 
 import 'components/liquid_glass_shadow.dart';
 import 'liquid_glass_config.dart';
-import 'utils/liquid_glass_adaptivity.dart';
 import 'utils/liquid_glass_light.dart';
 import 'utils/liquid_glass_shape.dart';
 
@@ -109,12 +108,6 @@ class LiquidGlassStyle {
   /// silhouette has no single ring to cast.
   final LiquidGlassShadow? shadow;
 
-  /// iOS-style adaptivity: glass tint + content color flip between two
-  /// palettes based on the background behind the lens. `null` (default)
-  /// disables the feature entirely. Honored by `LiquidGlassLens`; while
-  /// active, its glass color overrides [color].
-  final LiquidGlassAdaptivity? adaptivity;
-
   /// Draw this surface as `LiquidGlassLite` — frost, tint and a painted
   /// rim, no shader and no refraction — whatever engine the
   /// app is on.
@@ -135,7 +128,6 @@ class LiquidGlassStyle {
     this.blur = 0.0,
     this.color = const Color(0x00000000),
     this.shadow,
-    this.adaptivity,
     this.liteGlass = false,
   }) : secondSpecular = null;
 
@@ -153,7 +145,6 @@ class LiquidGlassStyle {
     required this.blur,
     required this.color,
     this.shadow,
-    this.adaptivity,
     required this.liteGlass,
   });
 
@@ -168,7 +159,6 @@ class LiquidGlassStyle {
     LiquidGlassLight? secondSpecular,
     LiquidGlassAppearance appearance = const LiquidGlassAppearance(),
     LiquidGlassRefraction refraction = const LiquidGlassRefraction(),
-    LiquidGlassAdaptivity? adaptivity,
     bool liteGlass = false,
   }) {
     // A lit shape stays whole in `shape`, so it keeps its lights wherever
@@ -186,7 +176,6 @@ class LiquidGlassStyle {
       blur: appearance.blur,
       color: appearance.color,
       shadow: appearance.shadow,
-      adaptivity: adaptivity,
       liteGlass: liteGlass,
     );
   }
@@ -242,7 +231,6 @@ class LiquidGlassStyle {
     double? blur,
     Color? color,
     LiquidGlassShadow? shadow,
-    LiquidGlassAdaptivity? adaptivity,
     bool? liteGlass,
   }) {
     return LiquidGlassStyle._full(
@@ -258,18 +246,10 @@ class LiquidGlassStyle {
       blur: blur ?? this.blur,
       color: color ?? this.color,
       shadow: shadow ?? this.shadow,
-      adaptivity: adaptivity ?? this.adaptivity,
       liteGlass: liteGlass ?? this.liteGlass,
     );
   }
 
-  /// Overlays [other] on top of this style: [other]'s material ([color],
-  /// [blur], [saturation], [shadow]) and refraction fields replace this one's,
-  /// and its [shape], [specular], [glow] and [adaptivity]
-  /// win when set (falling back to this style's when `null`); [liteGlass] is
-  /// on when either style has it on. Returns this style
-  /// unchanged when [other] is `null`. Useful for a base/theme style with
-  /// per-surface overrides.
   LiquidGlassStyle merge(LiquidGlassStyle? other) {
     if (other == null) return this;
     return LiquidGlassStyle._full(
@@ -285,7 +265,6 @@ class LiquidGlassStyle {
       blur: other.blur,
       color: other.color,
       shadow: other.shadow,
-      adaptivity: other.adaptivity ?? adaptivity,
       liteGlass: other.liteGlass || liteGlass,
     );
   }

@@ -68,17 +68,22 @@ void main() {
     expect(find.text('暂无日志'), findsOneWidget);
   });
 
-  testWidgets('设置页「服务」分类下有日志入口，点击进入日志页', (tester) async {
+  testWidgets('设置页「网络与服务」的线路与接口下有日志入口，点击进入日志页', (tester) async {
     await tester.pumpWidget(const MaterialApp(home: SettingsPage()));
     await tester.pumpAndSettle();
 
-    // 「主题」分类插在「阅读」之前，把「服务」挤出了首屏：先滚到可见再点。
+    final networkEntry = find.byKey(const ValueKey('settings-entry-网络与服务'));
     await tester.scrollUntilVisible(
-      find.text('服务').hitTestable(),
+      networkEntry,
       120,
-      scrollable: find.byType(Scrollable).first,
+      scrollable: find.descendant(
+        of: find.byKey(const ValueKey('categories')),
+        matching: find.byType(Scrollable),
+      ),
     );
-    await tester.tap(find.text('服务'));
+    await tester.tap(networkEntry);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('线路与接口'));
     await tester.pumpAndSettle();
 
     // The service category opens the local API console; the log entry lives at
@@ -87,7 +92,12 @@ void main() {
     await tester.scrollUntilVisible(
       find.text('运行日志'),
       200,
-      scrollable: find.byType(Scrollable).first,
+      scrollable: find
+          .descendant(
+            of: find.byType(ApiServicePage),
+            matching: find.byType(Scrollable),
+          )
+          .first,
     );
     await tester.pumpAndSettle();
     expect(find.text('运行日志'), findsOneWidget);

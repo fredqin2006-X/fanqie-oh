@@ -37,9 +37,32 @@ class AppStyleTokens extends ThemeExtension<AppStyleTokens> {
       entryGap = 8,
       showDecorativeCodes = false;
 
+  const AppStyleTokens.minimal()
+    : style = AppThemeStyle.minimal,
+      panelRadius = 20,
+      coverRadius = 10,
+      panelPadding = 16,
+      pageGutter = 16,
+      sectionGap = 16,
+      entryGap = 12,
+      showDecorativeCodes = false;
+
+  /// 书斋：宣纸暖底 + 黛青点缀，圆角介于经典与极简之间，留白略宽。
+  const AppStyleTokens.study()
+    : style = AppThemeStyle.study,
+      panelRadius = 12,
+      coverRadius = 6,
+      panelPadding = 16,
+      pageGutter = 20,
+      sectionGap = 20,
+      entryGap = 12,
+      showDecorativeCodes = false;
+
   factory AppStyleTokens.forStyle(AppThemeStyle style) => switch (style) {
     AppThemeStyle.classic => const AppStyleTokens.classic(),
     AppThemeStyle.archive => const AppStyleTokens.archive(),
+    AppThemeStyle.minimal => const AppStyleTokens.minimal(),
+    AppThemeStyle.study => const AppStyleTokens.study(),
   };
 
   static AppStyleTokens of(BuildContext context) =>
@@ -55,7 +78,12 @@ class AppStyleTokens extends ThemeExtension<AppStyleTokens> {
   final double entryGap;
   final bool showDecorativeCodes;
 
-  bool get isClassic => style == AppThemeStyle.classic;
+  /// Non-archive card shell shared by classic, minimal and study; use
+  /// [isMinimal], [isStudy] or [style] where they diverge.
+  bool get isClassic => style != AppThemeStyle.archive;
+  bool get isMinimal => style == AppThemeStyle.minimal;
+  bool get isStudy => style == AppThemeStyle.study;
+  bool get isArchive => style == AppThemeStyle.archive;
 
   @override
   AppStyleTokens copyWith({

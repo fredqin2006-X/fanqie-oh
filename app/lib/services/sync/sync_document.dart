@@ -17,6 +17,18 @@ const syncMaxBytes = 32 * 1024 * 1024;
 final syncActorPattern = RegExp(r'^[a-f0-9]{32}$');
 final syncSlotPattern = RegExp(r'^([a-f0-9]{32})\.([ab])\.json$');
 
+/// Only concurrent novel progress is ordered by reading time. Legacy
+/// journals may have used the time of the next manual sync as the wall clock.
+/// Untimed reads sort before dated ones. Other domains and deletions keep wall.
+int? bookProgressTime(String key, Map<String, dynamic>? value) {
+  if (value == null || !key.startsWith('h|book|')) return null;
+  final time = value['time'] ?? 0;
+  if (time is! int || time < 0 || time > 8640000000000000) {
+    throw const FormatException('同步阅读时间无效');
+  }
+  return time;
+}
+
 class SyncVersion {
   SyncVersion(this.actor, this.counter, this.wall, this.seen, this.value);
   final String actor;
@@ -94,13 +106,27 @@ class SyncDocument {
   final Map<String, List<SyncVersion>> records;
 
   Map<String, Map<String, dynamic>> get visible => {
-    for (final e in records.entries) e.key: ?_selected(e.value),
+    for (final e in records.entries) e.key: ?_selected(e.key, e.value),
   };
-  static Map<String, dynamic>? _selected(List<SyncVersion> versions) {
+
+  // Only for checking projections written before read-time ordering. Never
+  // use the legacy winner for a new edit or discard its concurrent siblings.
+  Map<String, Map<String, dynamic>> get legacyWallProjection => {
+    for (final e in records.entries)
+      e.key: ?_selected(e.key, e.value, legacyWall: true),
+  };
+
+  static Map<String, dynamic>? _selected(
+    String key,
+    List<SyncVersion> versions, {
+    bool legacyWall = false,
+  }) {
     if (versions.any((v) => v.value == null)) return null;
+    int order(SyncVersion v) =>
+        legacyWall ? v.wall : bookProgressTime(key, v.value) ?? v.wall;
     final sorted = [...versions]
       ..sort((a, b) {
-        final time = a.wall.compareTo(b.wall);
+        final time = order(a).compareTo(order(b));
         return time != 0 ? time : a.dot.compareTo(b.dot);
       });
     return sorted.isEmpty ? null : sorted.last.value;

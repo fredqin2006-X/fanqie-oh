@@ -369,7 +369,7 @@ class _UgcStoryFeedState extends ConsumerState<UgcStoryFeed> {
     return ColoredBox(
       color: palette.canvas,
       child: RefreshIndicator(
-        color: palette.eink ? palette.ink : HomePalette.accent,
+        color: palette.eink ? palette.ink : HomePalette.accentOf(context),
         backgroundColor: palette.surface,
         onRefresh: _refresh,
         child: LayoutBuilder(

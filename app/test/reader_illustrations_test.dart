@@ -2,8 +2,9 @@ import 'dart:async';
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter_test/flutter_test.dart';
 
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/pages/reader_page.dart';
@@ -11,10 +12,12 @@ import 'package:fqapp/services/app_theme.dart';
 import 'package:fqapp/services/chapter_cache_store.dart';
 import 'package:fqapp/services/chapter_text_formatter.dart';
 import 'package:fqapp/services/reader_device.dart';
+import 'package:fqapp/services/reader_tap_zones.dart';
 import 'package:fqapp/widgets/reader/reader_illustration.dart';
 import 'package:fqapp/widgets/reader/reader_paged_view.dart';
 
 import 'support/fakes.dart';
+import 'support/flutter_test_compat.dart';
 import 'support/reader_settings_nav.dart';
 
 void main() {
@@ -25,7 +28,7 @@ void main() {
   });
   tearDownAll(() => portrait.dispose());
   setUp(() {
-    setSingleChapterPrefs({});
+    _setReaderPrefs({});
     TestWidgetsFlutterBinding.instance.handleAppLifecycleStateChanged(
       AppLifecycleState.resumed,
     );
@@ -33,6 +36,54 @@ void main() {
   tearDown(() {
     PaintingBinding.instance.imageCache.clear();
     PaintingBinding.instance.imageCache.clearLiveImages();
+  });
+
+  testWidgets('desktop illustration opens without dismissing the directory', (
+    tester,
+  ) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    addTearDown(() async {
+      debugDefaultTargetPlatformOverride = null;
+      await tester.binding.setSurfaceSize(null);
+    });
+    await tester.binding.setSurfaceSize(const Size(1380, 840));
+    _setReaderPrefs({
+      'reader_page_mode': 'paged',
+      'reader_column_mode': 'single',
+      'reader_desktop_sidebar_open': true,
+    });
+    await pumpReaderWidget(tester, _app(provider: _providerFor(portrait)));
+    await pumpReaderAndSettle(tester);
+    await _showImage(tester);
+    final sidebar = find.byKey(const Key('reader-desktop-chapter-sidebar'));
+    expect(sidebar, findsOneWidget);
+    final dynamic reader = tester.state(find.byType(ReaderPage));
+    final double fontSize = reader.debugPreferences.fontSize;
+    await tester.tap(find.byType(ReaderIllustration).hitTestable().first);
+    await pumpReaderAndSettle(tester);
+    final viewer = find.byKey(const Key('reader-illustration-viewer'));
+    expect(viewer, findsOneWidget);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendEventToBinding(
+      PointerScrollEvent(
+        position: tester.getCenter(viewer),
+        scrollDelta: const Offset(0, -120),
+      ),
+    );
+    await tester.sendKeyEvent(LogicalKeyboardKey.equal);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await tester.pump();
+    final transforms = tester.widgetList<Transform>(
+      find.descendant(of: viewer, matching: find.byType(Transform)),
+    );
+    expect(transforms.any((t) => t.transform.getMaxScaleOnAxis() > 1), isTrue);
+    expect(reader.debugPreferences.fontSize, fontSize);
+    await tester.tap(find.byTooltip('关闭插图'));
+    await pumpReaderAndSettle(tester);
+    expect(viewer, findsNothing);
+    expect(sidebar, findsOneWidget);
+    expect(find.byKey(const Key('desktop-reader-dock')), findsNothing);
+    await _leave(tester);
   });
 
   testWidgets('「上一章」固定落在章首，「下一章」也落章首（issue #110）', (tester) async {
@@ -54,7 +105,8 @@ void main() {
         ).toCacheText(),
       );
     }
-    await tester.pumpWidget(
+    await pumpReaderWidget(
+      tester,
       MaterialApp(
         theme: AppTheme.createTheme(Brightness.light),
         home: ReaderPage(
@@ -71,13 +123,13 @@ void main() {
         ),
       ),
     );
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     expect(store.entry?['chapterId'], 'second');
 
     // 前一章：官方 Y(chapterId, 0, …) 一律从章首进入，不落在上一章末尾。
     await _openMenu(tester);
     await tester.tap(find.byTooltip('上一章'));
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     expect(store.entry?['chapterId'], 'first');
     // 章首/末尾的判据是 textOffset：startAtEnd 会把它设成 pages.last.start。
     expect(
@@ -89,7 +141,7 @@ void main() {
     // 后一章同样从章首进入，两者对称。
     await _openMenu(tester);
     await tester.tap(find.byTooltip('下一章'));
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     expect(store.entry?['chapterId'], 'second');
     expect(store.entry?['textOffset'] ?? 0, lessThan(50));
     expect(tester.takeException(), isNull);
@@ -116,7 +168,8 @@ void main() {
         text: content.legacyText,
       );
       final requests = <String>[];
-      await tester.pumpWidget(
+      await pumpReaderWidget(
+        tester,
         _app(
           provider: _providerFor(portrait),
           cache: cache,
@@ -127,22 +180,22 @@ void main() {
           },
         ),
       );
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(requests, isEmpty);
       await _openMenu(tester);
       // 缓存入口已挪进顶栏「更多阅读操作」菜单。
       await tester.tap(find.byKey(const ValueKey('reader-header-more')));
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       await tester.tap(find.byKey(const ValueKey('reader-cache')));
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       await tester.tap(find.text('缓存后 1 章'));
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(cache.content[_bookId]!['second'], content.toCacheText());
       await tester.binding.handlePopRoute();
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       await _openMenu(tester);
       await tester.tap(find.byTooltip('下一章'));
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(
         _pager(tester).layout.blocks.where((block) => block.isImage),
         hasLength(2),
@@ -177,7 +230,8 @@ void main() {
       );
       final pending = Completer<String>();
       var requests = 0;
-      await tester.pumpWidget(
+      await pumpReaderWidget(
+        tester,
         _app(
           provider: _providerFor(portrait),
           cache: cache,
@@ -189,32 +243,32 @@ void main() {
                 ),
         ),
       );
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       await _openMenu(tester);
       await tester.tap(find.byTooltip('下一章'));
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(requests, 1);
       await _openMenu(tester);
       await tester.tap(find.byTooltip('上一章'));
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       await _openMenu(tester);
       // 缓存入口已挪进顶栏「更多阅读操作」菜单。
       await tester.tap(find.byKey(const ValueKey('reader-header-more')));
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       await tester.tap(find.byKey(const ValueKey('reader-cache')));
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       await tester.tap(find.text('缓存后 1 章'));
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(requests, 2);
       expect(find.textContaining('插图未更新'), findsOneWidget);
       pending.complete(fresh.toCacheText());
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(cache.content[_bookId]!['second'], fresh.toCacheText());
       await tester.binding.handlePopRoute();
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       await _openMenu(tester);
       await tester.tap(find.byTooltip('下一章'));
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(requests, 2);
       expect(
         _pager(tester).layout.blocks.where((block) => block.isImage),
@@ -247,7 +301,8 @@ void main() {
       );
       final requests = <String>[];
       final content = _content();
-      await tester.pumpWidget(
+      await pumpReaderWidget(
+        tester,
         _app(
           provider: _providerFor(portrait),
           cache: cache,
@@ -261,15 +316,15 @@ void main() {
           },
         ),
       );
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       await _openMenu(tester);
       // 缓存入口已挪进顶栏「更多阅读操作」菜单。
       await tester.tap(find.byKey(const ValueKey('reader-header-more')));
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       await tester.tap(find.byKey(const ValueKey('reader-cache')));
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       await tester.tap(find.text('缓存后 1 章'));
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       if (prefetchSource != 'network-before-save') {
         expect(cache.content[_bookId]!['second'], content.toCacheText());
       }
@@ -280,7 +335,7 @@ void main() {
           ChapterContent.fromPlainText('迟到的文字回退').toCacheText(),
         );
       }
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       if (cache is _DelayedWriteCache) {
         expect(
           cache.chapterWrites,
@@ -288,13 +343,13 @@ void main() {
           reason: 'A stale prefetch must not queue a second disk write.',
         );
         delayedWrite.complete();
-        await tester.pumpAndSettle();
+        await pumpReaderAndSettle(tester);
       }
       await tester.binding.handlePopRoute();
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       await _openMenu(tester);
       await tester.tap(find.byTooltip('下一章'));
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(cache.content[_bookId]!['second'], content.toCacheText());
       expect(
         _pager(tester).layout.blocks.where((block) => block.isImage),
@@ -330,7 +385,8 @@ void main() {
       final batch = Completer<String>();
       final refresh = Completer<String>();
       var requests = 0;
-      await tester.pumpWidget(
+      await pumpReaderWidget(
+        tester,
         _app(
           provider: _providerFor(portrait),
           cache: cache,
@@ -338,28 +394,28 @@ void main() {
           loader: (_) => ++requests == 1 ? batch.future : refresh.future,
         ),
       );
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       await _openMenu(tester);
       // 缓存入口已挪进顶栏「更多阅读操作」菜单。
       await tester.tap(find.byKey(const ValueKey('reader-header-more')));
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       await tester.tap(find.byKey(const ValueKey('reader-cache')));
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       await tester.tap(find.text('缓存后 1 章'));
       await tester.pump();
       await tester.tap(find.text('停止缓存'));
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       await tester.binding.handlePopRoute();
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       await _openMenu(tester);
       await tester.tap(find.byTooltip('下一章'));
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(requests, 2);
       final content = _content();
       refresh.complete(content.toCacheText());
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       batch.complete(ChapterContent.fromPlainText('已取消的文字回退').toCacheText());
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(cache.content[_bookId]!['second'], content.toCacheText());
       expect(
         _pager(tester).layout.blocks.where((block) => block.isImage),
@@ -377,8 +433,11 @@ void main() {
     final pending = Completer<ui.Image>();
     final provider = _TestImageProvider(pending.future);
     final store = MemoryReaderStore();
-    await tester.pumpWidget(_app(provider: (_) => provider, store: store));
-    await tester.pumpAndSettle();
+    await pumpReaderWidget(
+      tester,
+      _app(provider: (_) => provider, store: store),
+    );
+    await pumpReaderAndSettle(tester);
     await _showImage(tester);
     final layout = _pager(tester).layout;
     final page = _pager(tester).pageIndex;
@@ -388,7 +447,7 @@ void main() {
     );
     expect(find.text('正在加载插图').hitTestable(), findsOneWidget);
     pending.complete(portrait);
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     expect(_pager(tester).layout, same(layout));
     expect(_pager(tester).pageIndex, page);
     expect(store.entry!['textOffset'], offset);
@@ -412,15 +471,16 @@ void main() {
   ) async {
     await _size(tester);
     final store = MemoryReaderStore();
-    await tester.pumpWidget(
+    await pumpReaderWidget(
+      tester,
       _app(provider: _providerFor(portrait), store: store),
     );
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     await _showImage(tester);
     final anchor = store.entry!['textOffset'];
     final page = _pager(tester).pageIndex;
     await tester.tap(find.byType(ReaderIllustration).hitTestable().first);
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     final viewer = find.byKey(const ValueKey('reader-illustration-viewer'));
     expect(viewer, findsOneWidget);
     final title = find.text('插图');
@@ -461,9 +521,9 @@ void main() {
     );
     await left.up();
     await right.up();
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     await tester.tap(find.byTooltip('关闭插图'));
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     expect(viewer, findsNothing);
     expect(_pager(tester).pageIndex, page);
     expect(store.entry!['textOffset'], anchor);
@@ -477,17 +537,18 @@ void main() {
   ) async {
     await _size(tester);
     final store = MemoryReaderStore();
-    await tester.pumpWidget(
+    await pumpReaderWidget(
+      tester,
       _app(provider: _providerFor(portrait), store: store),
     );
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     await _showImage(tester, index: 1);
     // Paging saves the new anchor after the animation window.
     await tester.pump(const Duration(milliseconds: 250));
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     final anchor = store.entry!['textOffset'];
     await tester.binding.setSurfaceSize(const Size(760, 390));
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     expect(store.entry!['textOffset'], anchor);
     final pager = _pager(tester);
     expect(
@@ -496,23 +557,23 @@ void main() {
     );
     await _openMenu(tester);
     await tester.tap(find.byKey(const ValueKey('reader-settings')));
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     // 翻页模式在「翻页」分类里。
     await openReaderSettingsCategory(tester, 'turn');
     await tester.ensureVisible(
       find.byKey(const ValueKey('reader-mode-scroll')),
     );
     await tester.tap(find.byKey(const ValueKey('reader-mode-scroll')));
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     expect(store.entry!['textOffset'], anchor);
     expect(_scroll(tester).offset, greaterThan(0));
     await tester.ensureVisible(find.byKey(const ValueKey('reader-mode-paged')));
     await tester.tap(find.byKey(const ValueKey('reader-mode-paged')));
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     expect(store.entry!['textOffset'], anchor);
     await closeReaderSettingsSheet(tester);
     await tester.binding.setSurfaceSize(const Size(390, 760));
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     expect(store.entry!['textOffset'], anchor);
     expect(tester.takeException(), isNull);
     await _leave(tester);
@@ -522,7 +583,8 @@ void main() {
     'failed image retry keeps its slot and does not open full screen',
     (tester) async {
       var attempts = 0;
-      await tester.pumpWidget(
+      await pumpReaderWidget(
+        tester,
         MaterialApp(
           home: Scaffold(
             body: SizedBox(
@@ -540,11 +602,11 @@ void main() {
           ),
         ),
       );
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(find.text('插图加载失败'), findsOneWidget);
       final rect = tester.getRect(find.byType(ReaderIllustration));
       await tester.tap(find.text('重试插图'));
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(attempts, 2);
       expect(find.text('插图加载失败'), findsNothing);
       expect(
@@ -562,12 +624,13 @@ void main() {
       tester,
     ) async {
       await _size(tester);
-      setSingleChapterPrefs({'reader_page_mode': mode});
+      _setReaderPrefs({'reader_page_mode': mode});
       final cache = MemoryChapterCache();
       final onlyImage = ChapterContent(blocks: const [_image]);
       await _cache(cache, onlyImage.toCacheText());
       var requests = 0;
-      await tester.pumpWidget(
+      await pumpReaderWidget(
+        tester,
         _app(
           provider: _providerFor(portrait),
           cache: cache,
@@ -578,7 +641,7 @@ void main() {
           },
         ),
       );
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(requests, 0);
       expect(find.byType(ReaderIllustration).hitTestable(), findsOneWidget);
       expect(find.text('重试'), findsNothing);
@@ -601,7 +664,7 @@ void main() {
       'legacy cache gains pictures without losing the $mode text anchor',
       (tester) async {
         await _size(tester);
-        setSingleChapterPrefs({'reader_page_mode': mode});
+        _setReaderPrefs({'reader_page_mode': mode});
         final content = _content();
         final cache = MemoryChapterCache();
         await _cache(cache, content.legacyText);
@@ -609,7 +672,8 @@ void main() {
             '${_chapter.title}\n${content.legacyText}'.indexOf(_anchorText) + 4;
         final store = MemoryReaderStore(entry: _saved(oldOffset, version: 1));
         final pending = Completer<String>();
-        await tester.pumpWidget(
+        await pumpReaderWidget(
+          tester,
           _app(
             provider: _providerFor(portrait),
             store: store,
@@ -617,12 +681,12 @@ void main() {
             loader: (_) => pending.future,
           ),
         );
-        await tester.pumpAndSettle();
+        await pumpReaderAndSettle(tester);
         expect(store.entry!['textOffset'], oldOffset);
         expect(find.text('重试'), findsNothing);
         final oldScroll = mode == 'scroll' ? _scroll(tester).offset : 0;
         pending.complete(content.toCacheText());
-        await tester.pumpAndSettle();
+        await pumpReaderAndSettle(tester);
         final newOffset = _documentText(content).indexOf(_anchorText) + 4;
         expect(store.entry!['textOffset'], newOffset);
         expect(store.entry!['positionVersion'], 2);
@@ -664,7 +728,8 @@ void main() {
         final store = MemoryReaderStore(
           entry: _saved(offset, version: version),
         );
-        await tester.pumpWidget(
+        await pumpReaderWidget(
+          tester,
           _app(
             provider: _providerFor(portrait),
             store: store,
@@ -672,7 +737,7 @@ void main() {
             loader: (_) async => content.toCacheText(),
           ),
         );
-        await tester.pumpAndSettle();
+        await pumpReaderAndSettle(tester);
         expect(
           store.entry!['textOffset'],
           _documentText(content).indexOf(_anchorText) + 4,
@@ -697,7 +762,8 @@ void main() {
     final imageOffset = _documentText(old).indexOf('\uFFFC');
     final store = MemoryReaderStore(entry: _saved(imageOffset));
     var requests = 0;
-    await tester.pumpWidget(
+    await pumpReaderWidget(
+      tester,
       _app(
         provider: _providerFor(portrait),
         store: store,
@@ -707,14 +773,14 @@ void main() {
             : fresh.toCacheText(),
       ),
     );
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     expect(requests, 1);
     expect(_pager(tester).layout.blocks.where((b) => b.isImage), hasLength(2));
     expect(cache.content[_bookId]!['first'], old.toCacheText());
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
     await tester.pump();
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     expect(requests, 2);
     expect(cache.content[_bookId]!['first'], fresh.toCacheText());
     expect(store.entry!['textOffset'], imageOffset);
@@ -730,7 +796,8 @@ void main() {
     await _cache(cache, _content().legacyText);
     final pending = Completer<String>();
     final store = MemoryReaderStore();
-    await tester.pumpWidget(
+    await pumpReaderWidget(
+      tester,
       _app(
         provider: _providerFor(portrait),
         cache: cache,
@@ -741,13 +808,13 @@ void main() {
             : Future.value('第二章独有正文。'),
       ),
     );
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     await _openMenu(tester);
     await tester.tap(find.byTooltip('下一章'));
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     expect(store.entry!['chapterId'], 'second');
     pending.complete(_content().toCacheText());
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     expect(store.entry!['chapterId'], 'second');
     expect(_pager(tester).layout.blocks.any((b) => b.isImage), isFalse);
     expect(tester.takeException(), isNull);
@@ -762,7 +829,8 @@ void main() {
       await _cache(cache, _content().legacyText);
       final pending = Completer<String>();
       final store = MemoryReaderStore();
-      await tester.pumpWidget(
+      await pumpReaderWidget(
+        tester,
         _app(
           provider: _providerFor(portrait),
           cache: cache,
@@ -773,16 +841,16 @@ void main() {
               : Future.value('第二章独有正文。'),
         ),
       );
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       await _openMenu(tester);
       await tester.tap(find.byTooltip('下一章'));
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       await _openMenu(tester);
       await tester.tap(find.byTooltip('上一章'));
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(store.entry!['chapterId'], 'first');
       pending.complete(_content().toCacheText());
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(
         _pager(tester).layout.blocks.where((b) => b.isImage),
         hasLength(2),
@@ -800,19 +868,20 @@ void main() {
     final cache = MemoryChapterCache();
     await _cache(cache, _content().legacyText);
     final pending = Completer<String>();
-    await tester.pumpWidget(
+    await pumpReaderWidget(
+      tester,
       _app(
         provider: _providerFor(portrait),
         cache: cache,
         loader: (_) => pending.future,
       ),
     );
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     await _leave(tester);
     cache.content.clear();
     cache.catalogs.clear();
     pending.complete(_content().toCacheText());
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     expect(cache.content, isEmpty);
     expect(cache.catalogs, isEmpty);
     expect(tester.takeException(), isNull);
@@ -825,7 +894,8 @@ void main() {
       final cache = MemoryChapterCache();
       await _cache(cache, _content().toCacheText().substring(0, 40));
       var requests = 0;
-      await tester.pumpWidget(
+      await pumpReaderWidget(
+        tester,
         _app(
           provider: _providerFor(portrait),
           cache: cache,
@@ -835,7 +905,7 @@ void main() {
           },
         ),
       );
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(requests, 1);
       expect(
         _pager(tester).layout.blocks.where((b) => b.isImage),
@@ -859,6 +929,19 @@ const _image = ChapterImage(
 final _chapter = Chapter(itemId: 'first', title: '第一章', volumeName: '正文');
 final _nextChapter = Chapter(itemId: 'second', title: '第二章', volumeName: '正文');
 final _scrollList = find.byKey(const ValueKey('reader-paragraph-list'));
+
+void _setReaderPrefs(Map<String, Object> values) {
+  // Full-page pictures handle their central tap by opening the image viewer.
+  // Keep the top margin available for the menu gestures used by this fixture.
+  setSingleChapterPrefs({
+    'reader_tap_zones': encodeReaderTapZones([
+      ...defaultReaderTapZones.take(1),
+      ReaderTapZoneAction.menu,
+      ...defaultReaderTapZones.skip(2),
+    ]),
+    ...values,
+  });
+}
 
 ChapterContent _content({String firstUrl = 'https://images.test/first'}) =>
     ChapterContent(
@@ -936,8 +1019,12 @@ Future<void> _showImage(WidgetTester tester, {int index = 0}) async {
   final pager = _pager(tester);
   final image = pager.layout.blocks.where((b) => b.isImage).elementAt(index);
   final page = pager.layout.pageForOffset(image.start);
-  tester.widget<PageView>(find.byType(PageView)).controller!.jumpToPage(page);
-  await tester.pumpAndSettle();
+  final bodyPages = find.descendant(
+    of: find.byType(ReaderPagedView),
+    matching: find.byType(PageView),
+  );
+  tester.widget<PageView>(bodyPages).controller!.jumpToPage(page);
+  await pumpReaderAndSettle(tester);
 }
 
 Future<void> _openMenu(WidgetTester tester) async {
@@ -951,7 +1038,7 @@ Future<void> _openMenu(WidgetTester tester) async {
   final surface = find.byKey(const ValueKey('reader-page-surface'));
   final rect = tester.getRect(surface);
   await tester.tapAt(Offset(rect.center.dx, rect.top + 8));
-  await tester.pumpAndSettle();
+  await pumpReaderAndSettle(tester);
 }
 
 Future<void> _size(WidgetTester tester) async {
@@ -960,7 +1047,7 @@ Future<void> _size(WidgetTester tester) async {
 }
 
 Future<void> _leave(WidgetTester tester) async {
-  await tester.pumpWidget(const SizedBox.shrink());
+  await pumpReaderWidget(tester, const SizedBox.shrink());
   await tester.pump();
 }
 

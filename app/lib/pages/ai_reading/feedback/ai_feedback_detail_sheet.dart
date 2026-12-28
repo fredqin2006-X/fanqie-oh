@@ -3,9 +3,11 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 
+import '../../../widgets/app_popup_menu.dart';
 import '../../../services/ai_reading/ai_feedback.dart';
 import '../../../services/ai_reading/ai_models.dart';
 import '../../../services/chapter_cache_store.dart';
+import '../../../services/reader_chapter_order.dart';
 import '../../../widgets/ai_reading/ai_ui.dart';
 import '../../../widgets/home/home_design.dart';
 import '../../../widgets/home/home_sheet.dart';
@@ -66,13 +68,26 @@ class _AiFeedbackDetailSheetState extends State<AiFeedbackDetailSheet> {
   bool _techOpen = false;
   String? _chapterTitle;
   int? _chapterIndex;
+  VoidCallback? _unsubscribeOrder;
 
   @override
   void initState() {
     super.initState();
     _case = widget.feedback;
+    _unsubscribeOrder = ReaderChapterOrder.instance.subscribe(
+      _case.bookId,
+      () async {
+        if (mounted) await _loadChapterLabel();
+      },
+    );
     unawaited(_refresh());
     unawaited(_loadChapterLabel());
+  }
+
+  @override
+  void dispose() {
+    _unsubscribeOrder?.call();
+    super.dispose();
   }
 
   bool get _versionMatches =>
@@ -132,6 +147,7 @@ class _AiFeedbackDetailSheetState extends State<AiFeedbackDetailSheet> {
   Future<void> _loadChapterLabel() async {
     CachedBook? book;
     try {
+      await ReaderChapterOrder.instance.load();
       final store = ChapterCacheStore.instance;
       book = await store.savedCatalogue(_case.bookId);
       book ??= await store.cachedBook(_case.bookId);
@@ -139,13 +155,17 @@ class _AiFeedbackDetailSheetState extends State<AiFeedbackDetailSheet> {
       book = null;
     }
     if (book == null) return;
-    final index = book.chapters.indexWhere(
+    final chapters = ReaderChapterOrder.instance.chapters(
+      _case.bookId,
+      book.chapters,
+    );
+    final index = chapters.indexWhere(
       (chapter) => chapter.itemId == _case.chapterId,
     );
     if (index < 0 || !mounted) return;
     setState(() {
       _chapterIndex = index;
-      final title = book!.chapters[index].title.trim();
+      final title = chapters[index].title.trim();
       _chapterTitle = title.isEmpty ? null : title;
     });
   }
@@ -525,6 +545,7 @@ class _AiFeedbackDetailSheetState extends State<AiFeedbackDetailSheet> {
               subtitle: '正文版本 ${_case.canonicalVersion}',
               value: _chapterText,
             ),
+            _FieldRow(title: '来源', value: aiFeedbackSourceLabel(_case)),
             _kindPicker(palette),
             if (_case.kind == AiFeedbackKind.good)
               _FieldRow(
@@ -603,7 +624,7 @@ class _AiFeedbackDetailSheetState extends State<AiFeedbackDetailSheet> {
   }
 
   Widget _kindPicker(HomePalette palette) {
-    return PopupMenuButton<AiFeedbackKind>(
+    return AppPopupMenuButton<AiFeedbackKind>(
       enabled: _canEdit && !_busy,
       tooltip: '修改反馈类型',
       color: palette.surface,
@@ -613,32 +634,53 @@ class _AiFeedbackDetailSheetState extends State<AiFeedbackDetailSheet> {
         for (final kind in AiFeedbackKind.values)
           PopupMenuItem<AiFeedbackKind>(
             value: kind,
-            child: Row(
-              children: [
-                SizedBox(
-                  width: 18,
-                  child: kind == _case.kind
-                      ? Icon(LucideIcons.check, size: 16, color: palette.ink)
-                      : null,
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        kind.label,
-                        style: TextStyle(fontSize: 14, color: palette.ink),
+            child: Semantics(
+              selected: kind == _case.kind,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 8),
+                child: Row(
+                  children: [
+                    Icon(
+                      kind == _case.kind
+                          ? Icons.radio_button_checked
+                          : Icons.radio_button_unchecked,
+                      size: 18,
+                      color: kind == _case.kind
+                          ? menuForeground(
+                              palette.accentText,
+                              palette.surface,
+                              palette.ink,
+                              minimum: 3,
+                            )
+                          : palette.muted,
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            kind.label,
+                            style: TextStyle(
+                              fontSize: 14,
+                              fontWeight: FontWeight.w500,
+                              color: palette.ink,
+                            ),
+                          ),
+                          Text(
+                            aiFeedbackKindDescription(kind),
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: palette.muted,
+                            ),
+                          ),
+                        ],
                       ),
-                      Text(
-                        aiFeedbackKindDescription(kind),
-                        style: TextStyle(fontSize: 12, color: palette.muted),
-                      ),
-                    ],
-                  ),
+                    ),
+                  ],
                 ),
-              ],
+              ),
             ),
           ),
       ],
@@ -826,6 +868,7 @@ class _AiFeedbackDetailSheetState extends State<AiFeedbackDetailSheet> {
             '第 ${_case.anchor.paragraphIndex + 1} 段',
       ),
       ('正文哈希', _case.canonicalHash),
+      ('来源', aiFeedbackSourceLabel(_case)),
       if (protection != null) ('保护 ID', protection.protectionId),
       if (protection?.approvedEdit?.sourceEditIndex != null)
         ('保护来源 edit 序号', '${protection!.approvedEdit!.sourceEditIndex}'),

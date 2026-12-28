@@ -204,10 +204,10 @@ class HomeFeedError extends StatelessWidget {
               borderRadius: BorderRadius.circular(homePanelRadius),
               border: Border.all(color: palette.line),
             ),
-            child: const Icon(
+            child: Icon(
               LucideIcons.cloud_off,
               size: 30,
-              color: HomePalette.accent,
+              color: HomePalette.accentOf(context),
             ),
           ),
           const SizedBox(height: 24),
@@ -252,7 +252,7 @@ class HomeFeedError extends StatelessWidget {
             label: const Text('重试'),
             style: FilledButton.styleFrom(
               foregroundColor: Colors.white,
-              backgroundColor: HomePalette.accentStrong,
+              backgroundColor: HomePalette.accentStrongOf(context),
               padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 15),
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(homePanelRadius),

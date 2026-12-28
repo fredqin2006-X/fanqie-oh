@@ -1,4 +1,5 @@
 import 'package:screen_retriever/screen_retriever.dart';
+
 import 'dart:async';
 import 'dart:convert';
 import 'dart:ffi' hide Size;
@@ -15,6 +16,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_tts/flutter_tts.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
+import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:smtc_windows/smtc_windows.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
@@ -22,9 +24,14 @@ import 'package:window_manager/window_manager.dart';
 
 import '../widgets/desktop_login.dart';
 import 'desktop_media.dart';
+import 'desktop_window_geometry.dart';
 import 'app_log.dart';
 import 'platform_channel.dart';
+import 'platform_capabilities.dart';
 import 'linux_platform.dart';
+import 'windows_audio_diagnostics.dart';
+
+export 'desktop_window_geometry.dart' show DesktopMiniWindowMode;
 
 bool get isMediaDesktop =>
     !kIsWeb &&
@@ -34,6 +41,9 @@ bool get isMediaDesktop =>
 
 bool get isMacOSDesktop =>
     !kIsWeb && defaultTargetPlatform == TargetPlatform.macOS;
+
+bool get isAndroidPlatform =>
+    !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
 
 bool get isWindowsDesktop =>
     !kIsWeb && defaultTargetPlatform == TargetPlatform.windows;
@@ -66,7 +76,11 @@ bool playbackAppIsActive(AppLifecycleState? state) =>
     !(isLinuxDesktop && DesktopSystemSession.instance.blocked) &&
     (state == null ||
         state == AppLifecycleState.resumed ||
-        (isMediaDesktop && state == AppLifecycleState.inactive));
+        (isMediaDesktop &&
+            (state == AppLifecycleState.inactive ||
+                (DesktopPlatform.bossKeyKeepsPlayback &&
+                    (state == AppLifecycleState.hidden ||
+                        state == AppLifecycleState.paused)))));
 
 /// 桌面窗口只是失焦时，是否仍算「在前台」。
 ///
@@ -119,17 +133,37 @@ class DesktopSystemSession extends ChangeNotifier {
 class DesktopPlatform with WindowListener {
   DesktopPlatform._();
   static final instance = DesktopPlatform._();
+
+  /// Set by the boss key before hiding, cleared after restoring. Explicit
+  /// "continue playback" applies even when ordinary background audio is off.
+  static bool bossKeyKeepsPlayback = false;
   static final navigatorKey = GlobalKey<NavigatorState>();
   static final readerBrightness = ValueNotifier<double>(1);
   static final fullscreen = ValueNotifier<bool>(false);
   static final maximized = ValueNotifier<bool>(false);
+  static final miniWindowMode = ValueNotifier<DesktopMiniWindowMode>(
+    DesktopMiniWindowMode.none,
+  );
+  static final alwaysOnTop = ValueNotifier<bool>(false);
+  static bool get isMiniWindow =>
+      miniWindowMode.value != DesktopMiniWindowMode.none;
+  static const _boundsSaveDebounce = Duration(milliseconds: 350);
   final _events = <String, StreamController<dynamic>>{};
   final _players = <int, _DesktopPlayer>{};
-  final _tts = FlutterTts();
+  late final _tts = FlutterTts();
   SMTCWindows? _smtc;
   String? _utterance;
   int _nextId = 1000000;
   bool _closing = false;
+  bool _windowInitialized = false;
+  bool _windowBoundsReady = false;
+  bool _applyingWindowTransition = false;
+  Timer? _boundsSaveTimer;
+  SavedWindowBounds? _lastNormalBounds;
+  bool _restoreMaximizedAfterMini = false;
+  Rect? _miniInitialBounds;
+  bool _miniBoundsTouched = false;
+  Future<void>? _windowTransitionQueue;
   Future<void> Function()? beforeClose;
   Future<void> _awakeQueue = Future.value();
   bool _readerAwake = false;
@@ -144,36 +178,133 @@ class DesktopPlatform with WindowListener {
   Future<void> initialize() async {
     if (!isWindowsDesktop && !isMacOSDesktop) return;
     MediaKit.ensureInitialized();
-    await windowManager.ensureInitialized();
     PlatformChannels.invoke = invoke;
     PlatformChannels.events = events;
+    if (supportsSystemTts) initializeSpeech();
+    if (isMacOSDesktop) {
+      // The native runner shows its window even if a window-management plugin
+      // call stalls. Keep that optional setup off the first-frame path.
+      unawaited(
+        _initializeWindow().catchError((Object error, StackTrace stack) {
+          AppLog.w('startup', 'macOS 窗口设置失败', error: error, stack: stack);
+        }),
+      );
+      return;
+    }
+    await _initializeWindow();
+    await _initializeWindowsMediaControls();
+  }
+
+  Future<({Rect primary, List<Rect> all})> _queryDisplayWorkAreas() async {
+    const fallback = Rect.fromLTWH(0, 0, 1280, 800);
+    Rect primary = fallback;
+    try {
+      primary = desktopDisplayWorkArea(
+        await screenRetriever.getPrimaryDisplay(),
+      );
+    } catch (_) {}
+    final all = <Rect>[];
+    try {
+      final displays = await screenRetriever.getAllDisplays();
+      for (final display in displays) {
+        all.add(desktopDisplayWorkArea(display));
+      }
+    } catch (_) {}
+    if (all.isEmpty) all.add(primary);
+    return (primary: primary, all: all);
+  }
+
+  Future<void> _initializeWindow() async {
+    await windowManager.ensureInitialized();
     windowManager.addListener(this);
     await windowManager.setPreventClose(true);
-    final display = await screenRetriever.getPrimaryDisplay();
-    final available = display.visibleSize ?? display.size;
-    await windowManager.waitUntilReadyToShow(
-      WindowOptions(
-        size: Size(min(1280, available.width), min(800, available.height)),
-        minimumSize: Size(
-          min(800, available.width),
-          min(440, available.height),
-        ),
-        center: true,
-        title: '什锦铺',
-        titleBarStyle: isMacOSDesktop
-            ? TitleBarStyle.normal
-            : TitleBarStyle.hidden,
-      ),
-      () async {
-        await windowManager.show();
-        await windowManager.focus();
-        try {
-          maximized.value = await windowManager.isMaximized();
-        } catch (_) {}
-      },
+    final displays = await _queryDisplayWorkAreas();
+    final minSize = normalDesktopMinSize(displays.primary);
+    final defaultSize = normalDesktopDefaultSize(displays.primary);
+    final saved = await DesktopWindowBoundsStore.instance.loadNormal().timeout(
+      const Duration(milliseconds: 300),
+      onTimeout: () => null,
     );
-    initializeSpeech();
-    if (isMacOSDesktop) return;
+    final resolved = resolveRestoredWindowBounds(
+      saved: saved,
+      workAreas: displays.all,
+      primaryWorkArea: displays.primary,
+      defaultSize: defaultSize,
+      minSize: minSize,
+    );
+    _applyingWindowTransition = true;
+    final shown = Completer<void>();
+    try {
+      await windowManager.waitUntilReadyToShow(
+        WindowOptions(
+          size: resolved.size,
+          minimumSize: minSize,
+          center: resolved.position == null,
+          title: '什锦铺',
+          titleBarStyle: isMacOSDesktop
+              ? TitleBarStyle.normal
+              : TitleBarStyle.hidden,
+        ),
+        () {
+          unawaited(() async {
+            try {
+              if (resolved.rect != null) {
+                try {
+                  await windowManager.setBounds(resolved.rect);
+                } catch (_) {}
+              }
+              await windowManager.show();
+              await windowManager.focus();
+              if (resolved.maximized) {
+                try {
+                  await windowManager.maximize();
+                } catch (_) {}
+                // Re-affirm maximized state after the first Flutter frame in
+                // case the native runner's first-frame show raced with zoom.
+                WidgetsBinding.instance.addPostFrameCallback((_) {
+                  unawaited(() async {
+                    if (isMiniWindow || fullscreen.value) return;
+                    try {
+                      if (!await windowManager.isMaximized()) {
+                        await windowManager.maximize();
+                      }
+                      maximized.value = await windowManager.isMaximized();
+                    } catch (_) {}
+                  }());
+                });
+              }
+              try {
+                maximized.value = await windowManager.isMaximized();
+              } catch (_) {}
+              if (resolved.rect != null) {
+                _lastNormalBounds = SavedWindowBounds.fromRect(
+                  resolved.rect!,
+                  maximized: maximized.value,
+                );
+              } else if (!maximized.value) {
+                final captured = await _safeGetBounds();
+                if (captured != null) {
+                  final candidate = SavedWindowBounds.fromRect(captured);
+                  if (candidate.isValid) _lastNormalBounds = candidate;
+                }
+              }
+              _windowInitialized = true;
+              _windowBoundsReady = true;
+            } finally {
+              _applyingWindowTransition = false;
+              if (!shown.isCompleted) shown.complete();
+            }
+          }());
+        },
+      );
+      await shown.future;
+    } catch (_) {
+      _applyingWindowTransition = false;
+      rethrow;
+    }
+  }
+
+  Future<void> _initializeWindowsMediaControls() async {
     // Optional system media integration must not prevent reading or startup.
     try {
       await SMTCWindows.initialize();
@@ -216,6 +347,7 @@ class DesktopPlatform with WindowListener {
   /// 回调把 flutter_tts 的完成/失败翻成 `fqapp/system_tts_events` 的 `done` /
   /// `error`,与 Android 原生实现是同一份契约。
   void initializeSpeech() {
+    if (!supportsSystemTts) return;
     _tts.setCompletionHandler(() {
       final id = _utterance;
       if (id != null) {
@@ -230,6 +362,10 @@ class DesktopPlatform with WindowListener {
     });
   }
 
+  void diagnoseWindowsAudio(int? id, double slider) {
+    _players[id]?.audioDiagnostics?.schedule('manual', slider: slider);
+  }
+
   Widget videoSurface(int id, {Key? key}) {
     final host = _players[id];
     return host == null
@@ -239,12 +375,139 @@ class DesktopPlatform with WindowListener {
             controller: host.video,
             controls: NoVideoControls,
             fit: BoxFit.fill,
+            // media_kit's own Windows wakelock overwrites thread execution
+            // flags outside the reader/player vote. Keep one Windows owner.
+            wakelock: !isWindowsDesktop,
             pauseUponEnteringBackgroundMode: false,
             resumeUponEnteringForegroundMode: false,
           );
   }
 
-  Future<void> setFullscreen(bool value) async {
+  Future<T> _runWindowTransition<T>(Future<T> Function() action) {
+    final previous = _windowTransitionQueue;
+    final completer = Completer<T>();
+    Future<void> run() async {
+      _applyingWindowTransition = true;
+      try {
+        completer.complete(await action());
+      } catch (error, stack) {
+        completer.completeError(error, stack);
+      } finally {
+        _applyingWindowTransition = false;
+      }
+    }
+
+    late final Future<void> tail;
+    final next = previous == null ? run() : previous.then((_) => run());
+    tail = next.catchError((Object _) {}).whenComplete(() {
+      if (identical(_windowTransitionQueue, tail)) {
+        _windowTransitionQueue = null;
+      }
+    });
+    _windowTransitionQueue = tail;
+    return completer.future;
+  }
+
+  Future<Rect?> _safeGetBounds() async {
+    try {
+      return await windowManager.getBounds();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<bool> _safeIsMaximized() async {
+    try {
+      return await windowManager.isMaximized();
+    } catch (_) {
+      return maximized.value;
+    }
+  }
+
+  Future<bool> _safeIsMinimized() async {
+    try {
+      return await windowManager.isMinimized();
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> _safeIsVisible() async {
+    try {
+      return await windowManager.isVisible();
+    } catch (_) {
+      return true;
+    }
+  }
+
+  Future<bool> _safeIsFullScreen() async {
+    try {
+      return await windowManager.isFullScreen();
+    } catch (_) {
+      return fullscreen.value;
+    }
+  }
+
+  bool _miniRectChanged(Rect current) {
+    final initial = _miniInitialBounds;
+    if (initial == null) return true;
+    return (current.left - initial.left).abs() > 2 ||
+        (current.top - initial.top).abs() > 2 ||
+        (current.width - initial.width).abs() > 2 ||
+        (current.height - initial.height).abs() > 2;
+  }
+
+  void _scheduleSaveWindowBounds() {
+    if (!_windowBoundsReady || _applyingWindowTransition) return;
+    _boundsSaveTimer?.cancel();
+    _boundsSaveTimer = Timer(_boundsSaveDebounce, () {
+      unawaited(_captureAndSaveWindowBounds());
+    });
+  }
+
+  Future<void> _captureAndSaveWindowBounds() async {
+    if (!_windowBoundsReady || _applyingWindowTransition) return;
+    if (!await _safeIsVisible()) return;
+    if (await _safeIsMinimized()) return;
+    if (fullscreen.value || await _safeIsFullScreen()) return;
+
+    final currentMaximized = await _safeIsMaximized();
+    final activeMini = miniWindowMode.value;
+    if (activeMini != DesktopMiniWindowMode.none) {
+      if (currentMaximized) return;
+      final bounds = await _safeGetBounds();
+      if (bounds == null) return;
+      final candidate = SavedWindowBounds.fromRect(bounds);
+      if (!candidate.isValid) return;
+      if (_miniBoundsTouched || _miniRectChanged(bounds)) {
+        _miniBoundsTouched = true;
+        await DesktopWindowBoundsStore.instance.saveMini(activeMini, candidate);
+      }
+      return;
+    }
+
+    if (currentMaximized) {
+      final base = _lastNormalBounds;
+      if (base != null && base.isValid) {
+        final updated = base.copyWith(maximized: true);
+        _lastNormalBounds = updated;
+        await DesktopWindowBoundsStore.instance.saveNormal(updated);
+      }
+      return;
+    }
+
+    final bounds = await _safeGetBounds();
+    if (bounds == null) return;
+    final candidate = SavedWindowBounds.fromRect(bounds, maximized: false);
+    if (!candidate.isValid) return;
+    _lastNormalBounds = candidate;
+    await DesktopWindowBoundsStore.instance.saveNormal(candidate);
+  }
+
+  Future<void> setFullscreen(bool value) => _runWindowTransition(() async {
+    if (value && isMiniWindow) {
+      await _exitMiniWindowInternal(restoreBounds: false);
+    }
     try {
       await windowManager.setFullScreen(value);
     } catch (_) {}
@@ -254,7 +517,179 @@ class DesktopPlatform with WindowListener {
         maximized.value = await windowManager.isMaximized();
       } catch (_) {}
     }
+  });
+
+  /// Shrinks the single desktop window into an always-on-top compact mini
+  /// window without tearing down playback or reading state.
+  Future<void> enterMiniWindow(
+    DesktopMiniWindowMode mode, {
+    double? aspectRatio,
+  }) => _runWindowTransition(() async {
+    if (mode == DesktopMiniWindowMode.none) {
+      await _exitMiniWindowInternal(restoreBounds: true);
+      return;
+    }
+    if (!isMediaDesktop) return;
+    if (miniWindowMode.value == mode) return;
+
+    _boundsSaveTimer?.cancel();
+
+    if (fullscreen.value) {
+      try {
+        await windowManager.setFullScreen(false);
+      } catch (_) {}
+      fullscreen.value = false;
+    }
+
+    final previousMini = miniWindowMode.value;
+    if (previousMini == DesktopMiniWindowMode.none) {
+      final wasMaximized = await _safeIsMaximized();
+      _restoreMaximizedAfterMini = wasMaximized;
+      if (!wasMaximized) {
+        final currentBounds = await _safeGetBounds();
+        if (currentBounds != null) {
+          final normal = SavedWindowBounds.fromRect(
+            currentBounds,
+            maximized: false,
+          );
+          if (normal.isValid) {
+            _lastNormalBounds = normal;
+            await DesktopWindowBoundsStore.instance.saveNormal(normal);
+          }
+        }
+      } else {
+        try {
+          await windowManager.unmaximize();
+        } catch (_) {}
+        maximized.value = false;
+      }
+    } else {
+      await _saveCurrentMiniBoundsIfNeeded(previousMini);
+    }
+
+    final displays = await _queryDisplayWorkAreas();
+    final savedMini = await DesktopWindowBoundsStore.instance.loadMini(mode);
+    final targetRect = resolveMiniWindowBounds(
+      mode: mode,
+      saved: savedMini,
+      workAreas: displays.all,
+      primaryWorkArea: displays.primary,
+      anchorWindowBounds: _lastNormalBounds?.rect,
+      aspectRatio: aspectRatio,
+    );
+    final minSize = miniDesktopMinSize(mode, displays.primary);
+
+    // Lower minimumSize before shrinking, and apply always-on-top AFTER
+    // setBounds because Windows SetBounds uses SetWindowPos(HWND_TOP).
+    try {
+      await windowManager.setMinimumSize(minSize);
+    } catch (_) {}
+    try {
+      await windowManager.setBounds(targetRect);
+    } catch (_) {}
+    try {
+      await windowManager.setAlwaysOnTop(true);
+    } catch (_) {}
+
+    _miniInitialBounds = targetRect;
+    _miniBoundsTouched = savedMini != null;
+    alwaysOnTop.value = true;
+    miniWindowMode.value = mode;
+  });
+
+  /// Restores the normal desktop window size, position, and always-on-top state.
+  Future<void> exitMiniWindow() =>
+      _runWindowTransition(() => _exitMiniWindowInternal(restoreBounds: true));
+
+  Future<void> toggleMiniWindow(
+    DesktopMiniWindowMode mode, {
+    double? aspectRatio,
+  }) => miniWindowMode.value == mode
+      ? exitMiniWindow()
+      : enterMiniWindow(mode, aspectRatio: aspectRatio);
+
+  Future<void> _saveCurrentMiniBoundsIfNeeded(
+    DesktopMiniWindowMode mode,
+  ) async {
+    if (mode == DesktopMiniWindowMode.none) return;
+    final currentBounds = await _safeGetBounds();
+    if (currentBounds == null) return;
+    final candidate = SavedWindowBounds.fromRect(currentBounds);
+    if (!candidate.isValid) return;
+    if (_miniBoundsTouched || _miniRectChanged(currentBounds)) {
+      _miniBoundsTouched = true;
+      await DesktopWindowBoundsStore.instance.saveMini(mode, candidate);
+    }
   }
+
+  Future<void> _exitMiniWindowInternal({required bool restoreBounds}) async {
+    final activeMode = miniWindowMode.value;
+    if (activeMode == DesktopMiniWindowMode.none) return;
+
+    _boundsSaveTimer?.cancel();
+    await _saveCurrentMiniBoundsIfNeeded(activeMode);
+
+    try {
+      await windowManager.setAlwaysOnTop(false);
+    } catch (_) {}
+    alwaysOnTop.value = false;
+
+    final displays = await _queryDisplayWorkAreas();
+    final minSize = normalDesktopMinSize(displays.primary);
+    try {
+      await windowManager.setMinimumSize(minSize);
+    } catch (_) {}
+
+    if (restoreBounds) {
+      final savedNormal =
+          _lastNormalBounds ??
+          await DesktopWindowBoundsStore.instance.loadNormal();
+      final resolved = resolveRestoredWindowBounds(
+        saved: savedNormal?.copyWith(maximized: false),
+        workAreas: displays.all,
+        primaryWorkArea: displays.primary,
+        defaultSize: normalDesktopDefaultSize(displays.primary),
+        minSize: minSize,
+      );
+      try {
+        if (resolved.rect != null) {
+          await windowManager.setBounds(resolved.rect);
+        } else {
+          await windowManager.setSize(resolved.size);
+          await windowManager.center();
+        }
+      } catch (_) {}
+
+      final shouldMaximize = _restoreMaximizedAfterMini;
+      _restoreMaximizedAfterMini = false;
+      if (shouldMaximize) {
+        try {
+          await windowManager.maximize();
+          maximized.value = true;
+        } catch (_) {}
+      } else {
+        try {
+          maximized.value = await windowManager.isMaximized();
+        } catch (_) {}
+      }
+    } else {
+      _restoreMaximizedAfterMini = false;
+    }
+
+    _miniInitialBounds = null;
+    _miniBoundsTouched = false;
+    miniWindowMode.value = DesktopMiniWindowMode.none;
+  }
+
+  Future<void> setAlwaysOnTop(bool value) async {
+    if (!isMediaDesktop) return;
+    try {
+      await windowManager.setAlwaysOnTop(value);
+    } catch (_) {}
+    alwaysOnTop.value = value;
+  }
+
+  Future<void> toggleAlwaysOnTop() => setAlwaysOnTop(!alwaysOnTop.value);
 
   Future<void> minimizeWindow() async {
     if (!isWindowsDesktop) return;
@@ -265,6 +700,10 @@ class DesktopPlatform with WindowListener {
 
   Future<void> toggleMaximizeWindow() async {
     if (!isWindowsDesktop) return;
+    if (isMiniWindow) {
+      await exitMiniWindow();
+      return;
+    }
     try {
       if (await windowManager.isMaximized()) {
         await windowManager.unmaximize();
@@ -282,20 +721,42 @@ class DesktopPlatform with WindowListener {
   }
 
   Future<void> startWindowDragging() async {
-    if (!isWindowsDesktop) return;
+    if (!isMediaDesktop) return;
     try {
       await windowManager.startDragging();
     } catch (_) {}
   }
 
   @override
+  void onWindowResize() {
+    _scheduleSaveWindowBounds();
+  }
+
+  @override
+  void onWindowResized() {
+    _scheduleSaveWindowBounds();
+  }
+
+  @override
+  void onWindowMove() {
+    _scheduleSaveWindowBounds();
+  }
+
+  @override
+  void onWindowMoved() {
+    _scheduleSaveWindowBounds();
+  }
+
+  @override
   void onWindowMaximize() {
     maximized.value = true;
+    _scheduleSaveWindowBounds();
   }
 
   @override
   void onWindowUnmaximize() {
     maximized.value = false;
+    _scheduleSaveWindowBounds();
   }
 
   @override
@@ -312,7 +773,13 @@ class DesktopPlatform with WindowListener {
   void onWindowClose() async {
     if (_closing) return;
     _closing = true;
+    _boundsSaveTimer?.cancel();
     try {
+      if (_windowInitialized) {
+        try {
+          await _captureAndSaveWindowBounds();
+        } catch (_) {}
+      }
       try {
         await beforeClose?.call();
       } catch (_) {}
@@ -321,14 +788,38 @@ class DesktopPlatform with WindowListener {
       }
       _players.clear();
       _utterance = null;
-      await _tts.stop();
+      if (supportsSystemTts) await _tts.stop();
       await _smtc?.disableSmtc();
       _readerTimer?.cancel();
-      _readerAwake = _playerAwake = false;
-      _updateAwake();
+      await _setAwake(reader: false, player: false);
     } finally {
       await windowManager.destroy();
     }
+  }
+
+  @visibleForTesting
+  Future<void> initializeWindowForTest() => _initializeWindow();
+
+  @visibleForTesting
+  Future<void> flushWindowBoundsForTest() => _captureAndSaveWindowBounds();
+
+  @visibleForTesting
+  void resetWindowStateForTest() {
+    _boundsSaveTimer?.cancel();
+    _boundsSaveTimer = null;
+    _closing = false;
+    _windowInitialized = false;
+    _windowBoundsReady = false;
+    _applyingWindowTransition = false;
+    _lastNormalBounds = null;
+    _restoreMaximizedAfterMini = false;
+    _miniInitialBounds = null;
+    _miniBoundsTouched = false;
+    _windowTransitionQueue = null;
+    fullscreen.value = false;
+    maximized.value = false;
+    miniWindowMode.value = DesktopMiniWindowMode.none;
+    alwaysOnTop.value = false;
   }
 
   Future<dynamic> invoke(
@@ -374,6 +865,7 @@ class DesktopPlatform with WindowListener {
           return null;
         }
         if (method == 'setKeepScreenOn') {
+          AppLog.d('player-awake', 'desktop channel arrived on=${args['on']}');
           await _setAwake(player: args['on'] == true);
           return null;
         }
@@ -452,17 +944,154 @@ class DesktopPlatform with WindowListener {
         return _backup(method, args);
       case 'fqapp/local_books':
         if (method == 'pickBookFile') return pickBook();
+        if (method == 'pickBookFiles') return pickBookFiles();
+        if (method == 'pickBookFolder') return pickBookFolder();
+        if (method == 'readPickedBook') {
+          return readPickedBook(args['token']?.toString() ?? '');
+        }
+        if (method == 'releasePickedBooks') {
+          _pickedBooks.clear();
+          return null;
+        }
       case 'fqapp/downloads':
+        if (method == 'getDefaultExportDirectory') {
+          if (isIOSPlatform || isMacOSDesktop) return null;
+          return (await getDownloadsDirectory())?.path;
+        }
+        if (method == 'pickExportDirectory') {
+          if (isIOSPlatform) return null;
+          final picked = await getDirectoryPath(confirmButtonText: '选择导出目录');
+          if (picked == null || picked.trim().isEmpty) return null;
+          final normalized = picked.trim();
+          return {'uri': normalized, 'displayPath': normalized};
+        }
+        if (method == 'releaseExportDirectory') {
+          return null;
+        }
+        if (method == 'openFile') {
+          if (isIOSPlatform) {
+            throw PlatformException(
+              code: 'unsupported_platform',
+              message: '当前平台不支持直接打开本地文件',
+            );
+          }
+          final targetPath = ((args['path'] ?? args['uri']) as String?)?.trim();
+          if (targetPath == null || targetPath.isEmpty) {
+            throw PlatformException(
+              code: 'invalid_argument',
+              message: '文件路径为空',
+            );
+          }
+          await _openLocalFile(targetPath);
+          return true;
+        }
         if (method == 'saveText') {
-          final path = await _save(
-            args['fileName'] as String,
-            Uint8List.fromList(utf8.encode(args['text'] as String)),
-            ['txt'],
-          );
+          final fileName = args['fileName'] as String;
+          final rawBytes = args['bytes'];
+          final bytes = rawBytes is Uint8List
+              ? rawBytes
+              : Uint8List.fromList(utf8.encode(args['text'] as String));
+          final directoryUri = (args['directoryUri'] as String?)?.trim();
+          final saveToDirectory = args['saveToDirectory'] == true;
+          final extensions = [
+            switch (fileName.split('.').last.toLowerCase()) {
+              'json' => 'json',
+              'md' => 'md',
+              _ => 'txt',
+            },
+          ];
+          final useDirectDir =
+              !isIOSPlatform &&
+              ((directoryUri != null && directoryUri.isNotEmpty) ||
+                  saveToDirectory);
+          final String? path;
+          if (useDirectDir) {
+            path = await _saveToDirectory(
+              fileName,
+              bytes,
+              directoryPath: directoryUri,
+              fallbackExtensions: extensions,
+            );
+          } else {
+            path = await _save(fileName, bytes, extensions);
+          }
           if (path == null) {
             throw PlatformException(code: 'cancelled', message: '已取消保存');
           }
           // iOS 的分享面板写的是应用私有临时目录,不能报成「下载目录」。
+          return {
+            'path': path,
+            if (useDirectDir) 'uri': path,
+            'public': !isIOSPlatform,
+          };
+        }
+        if (method == 'saveBytes') {
+          final fileName = args['fileName'];
+          final rawBytes = args['bytes'];
+          if (fileName is! String ||
+              fileName.trim().isEmpty ||
+              rawBytes is! Uint8List ||
+              rawBytes.isEmpty) {
+            throw PlatformException(
+              code: 'invalid_argument',
+              message: '导出文件名或内容无效',
+            );
+          }
+          final extension = fileName.split('.').last.toLowerCase();
+          if (extension != 'epub') {
+            throw PlatformException(
+              code: 'invalid_argument',
+              message: '仅允许保存 EPUB 文件',
+            );
+          }
+          final directoryUri = (args['directoryUri'] as String?)?.trim();
+          final saveToDirectory = args['saveToDirectory'] == true;
+          final useDirectDir =
+              !isIOSPlatform &&
+              ((directoryUri != null && directoryUri.isNotEmpty) ||
+                  saveToDirectory);
+          final String? path;
+          if (useDirectDir) {
+            path = await _saveToDirectory(
+              fileName,
+              rawBytes,
+              directoryPath: directoryUri,
+              fallbackExtensions: const ['epub'],
+            );
+          } else {
+            path = await _save(fileName, rawBytes, const ['epub']);
+          }
+          if (path == null) {
+            throw PlatformException(code: 'cancelled', message: '已取消保存');
+          }
+          return {
+            'path': path,
+            if (useDirectDir) 'uri': path,
+            'public': !isIOSPlatform,
+          };
+        }
+        if (method == 'saveImage') {
+          final fileName = args['fileName'] as String;
+          final rawBytes = args['bytes'];
+          if (rawBytes is! Uint8List || rawBytes.isEmpty) {
+            throw PlatformException(
+              code: 'invalid_argument',
+              message: '图片内容为空',
+            );
+          }
+          final ext = switch (fileName.split('.').last.toLowerCase()) {
+            'png' => 'png',
+            'gif' => 'gif',
+            'webp' => 'webp',
+            'heic' || 'heif' => 'heic',
+            'avif' => 'avif',
+            'bmp' => 'bmp',
+            _ => 'jpg',
+          };
+          final path = await _save(fileName, rawBytes, [ext]);
+          if (path == null) {
+            throw PlatformException(code: 'cancelled', message: '已取消保存');
+          }
           return {'path': path, 'public': !isIOSPlatform};
         }
       case 'fqapp/reader':
@@ -500,6 +1129,7 @@ class DesktopPlatform with WindowListener {
   }
 
   Future<dynamic> _speech(String method, Map args) async {
+    requireSystemTtsSupport();
     switch (method) {
       case 'engines':
         final voices = await _tts.getVoices;
@@ -521,20 +1151,86 @@ class DesktopPlatform with WindowListener {
                   },
           ],
         };
+      case 'voices':
+        final voices = await _tts.getVoices;
+        return [
+          if (voices is List)
+            for (final voice in voices)
+              if (voice is Map && voice['name'] is String)
+                {
+                  'name': jsonEncode({
+                    'name': voice['name'],
+                    'locale': voice['locale']?.toString() ?? '',
+                  }),
+                  'locale': voice['locale']?.toString() ?? '',
+                  'label': '${voice['name']} (${voice['locale'] ?? ''})',
+                  'network': false,
+                  'quality': 300,
+                },
+        ];
       case 'initialize':
         await _tts.stop();
         _utterance = null;
+        final voiceArg = args['voice'];
         final engine = args['engine'];
-        if (engine is String && engine.startsWith('{')) {
+        if (voiceArg is String && voiceArg.startsWith('{')) {
+          final voice = (jsonDecode(voiceArg) as Map).cast<String, String>();
+          await _tts.setVoice(voice);
+        } else if (engine is String && engine.startsWith('{')) {
           final voice = (jsonDecode(engine) as Map).cast<String, String>();
           await _tts.setVoice(voice);
         } else {
           await _tts.setLanguage('zh-CN');
         }
-        // Windows flutter_tts adds the SAPI 0.5 baseline internally.
-        final rate = (args['rate'] as num?)?.toDouble() ?? 1;
-        await _tts.setSpeechRate(rate - .5);
+        final rate = ((args['rate'] as num?)?.toDouble() ?? 1).clamp(0.5, 3.0);
+        await _tts.setSpeechRate((rate * 0.5).clamp(0.1, 1.0).toDouble());
+        final pitch = ((args['pitch'] as num?)?.toDouble() ?? 1).clamp(
+          0.5,
+          2.0,
+        );
+        await _tts.setPitch(pitch.toDouble());
         return 300;
+      case 'setRate':
+        final rate = ((args['rate'] as num?)?.toDouble() ?? 1).clamp(0.5, 3.0);
+        await _tts.setSpeechRate((rate * 0.5).clamp(0.1, 1.0).toDouble());
+        return null;
+      case 'setPitch':
+        final pitch = ((args['pitch'] as num?)?.toDouble() ?? 1).clamp(
+          0.5,
+          2.0,
+        );
+        await _tts.setPitch(pitch.toDouble());
+        return null;
+      case 'setVoice':
+        final voiceArg = args['voice'];
+        if (voiceArg is String && voiceArg.startsWith('{')) {
+          final voice = (jsonDecode(voiceArg) as Map).cast<String, String>();
+          await _tts.setVoice(voice);
+        } else {
+          await _tts.setLanguage('zh-CN');
+        }
+        return null;
+      case 'preview':
+        await _tts.stop();
+        final voiceArg = args['voice'];
+        if (voiceArg is String && voiceArg.startsWith('{')) {
+          final voice = (jsonDecode(voiceArg) as Map).cast<String, String>();
+          await _tts.setVoice(voice);
+        } else {
+          await _tts.setLanguage('zh-CN');
+        }
+        final rate = ((args['rate'] as num?)?.toDouble() ?? 1).clamp(0.5, 3.0);
+        await _tts.setSpeechRate((rate * 0.5).clamp(0.1, 1.0).toDouble());
+        final pitch = ((args['pitch'] as num?)?.toDouble() ?? 1).clamp(
+          0.5,
+          2.0,
+        );
+        await _tts.setPitch(pitch.toDouble());
+        final text = (args['text'] as String?)?.trim().isNotEmpty == true
+            ? args['text'] as String
+            : '这是一段系统朗读试听，当前语速与音调已生效。';
+        await _tts.speak(text);
+        return null;
       case 'speak':
         _utterance = args['id'] as String;
         final result = await _tts.speak(args['text'] as String);
@@ -634,6 +1330,18 @@ class DesktopPlatform with WindowListener {
         );
         await File(file.path).copy(target.path);
         return {'path': target.path, 'name': file.name};
+      case 'pickImage':
+        final file = await openFile(
+          acceptedTypeGroups: [
+            _openTypeGroup(
+              label: '阅读背景图片',
+              extensions: ['jpg', 'jpeg', 'png', 'webp', 'gif', 'bmp'],
+              iosTypes: ['public.image'],
+            ),
+          ],
+        );
+        if (file == null) return null;
+        return {'path': file.path, 'name': file.name};
     }
     if (isLinuxDesktop) {
       throw PlatformException(code: 'unsupported_platform', message: method);
@@ -656,11 +1364,21 @@ class DesktopPlatform with WindowListener {
       final oldReader = _readerAwake, oldPlayer = _playerAwake;
       _readerAwake = reader ?? oldReader;
       _playerAwake = player ?? oldPlayer;
+      AppLog.d(
+        'player-awake',
+        'votes reader=$oldReader->$_readerAwake player=$oldPlayer->$_playerAwake',
+      );
       try {
         await _updateAwake();
-      } catch (_) {
+      } catch (error, stack) {
         _readerAwake = oldReader;
         _playerAwake = oldPlayer;
+        AppLog.w(
+          'player-awake',
+          'apply failed; votes rolled back reader=$oldReader player=$oldPlayer',
+          error: error,
+          stack: stack,
+        );
         rethrow;
       }
     });
@@ -676,8 +1394,8 @@ class DesktopPlatform with WindowListener {
       );
       return;
     }
-    if (isIOSPlatform) {
-      // iOS 只有一个进程级亮屏开关,reader/player 两份投票已经在 _setAwake
+    if (isIOSPlatform || isMacOSDesktop) {
+      // iOS / macOS 只有一个进程级亮屏开关,reader/player 两份投票已经在 _setAwake
       // 里合成为一个值:某一方撤回自己的票,不能让另一方的常亮跟着一起没。
       if (_readerAwake || _playerAwake) {
         await WakelockPlus.enable();
@@ -686,15 +1404,195 @@ class DesktopPlatform with WindowListener {
       }
       return;
     }
-    final call = DynamicLibrary.open('kernel32.dll')
-        .lookupFunction<Uint32 Function(Uint32), int Function(int)>(
-          'SetThreadExecutionState',
+    if (isWindowsDesktop) {
+      // Thread execution state belongs to an OS thread, not a Dart isolate.
+      // The runner applies and clears it on its persistent platform thread.
+      final result = await const MethodChannel('fqapp/windows_awake')
+          .invokeMapMethod<String, dynamic>('setKeepScreenOn', {
+            'on': _readerAwake || _playerAwake,
+          })
+          .timeout(const Duration(seconds: 3));
+      AppLog.i(
+        'player-awake',
+        'SetThreadExecutionState thread=${result?['threadId']} '
+            'owner=${result?['ownerThreadId']} flags=${result?['flags']} '
+            'result=${result?['previousState']} error=${result?['error']}',
+      );
+      if (result == null ||
+          result['previousState'] == 0 ||
+          result['previousState'] is! int ||
+          result['threadId'] is! int ||
+          result['ownerThreadId'] is! int ||
+          result['threadId'] != result['ownerThreadId']) {
+        throw PlatformException(
+          code: 'WINDOWS_AWAKE_FAILED',
+          message: 'Windows rejected the keep-screen-on request',
+          details: result,
         );
-    call(0x80000000 | (_readerAwake || _playerAwake ? 3 : 0));
+      }
+      return;
+    }
   }
 
-  String _safeName(String name) =>
-      name.replaceAll(RegExp(r'[<>:"/\\|?*\x00-\x1f]'), '_');
+  static final _windowsReservedStem = RegExp(
+    r'^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$',
+    caseSensitive: false,
+  );
+
+  String _safeName(String name) {
+    final cleaned = name
+        .replaceAll(RegExp(r'[<>:"/\\|?*\x00-\x1f]'), '_')
+        .replaceAll(RegExp(r'[.\s]+$'), '')
+        .trim();
+    if (cleaned.isEmpty) return '';
+    final dot = cleaned.indexOf('.');
+    final stem = dot >= 0 ? cleaned.substring(0, dot) : cleaned;
+    if (_windowsReservedStem.hasMatch(stem)) {
+      return '_$cleaned';
+    }
+    return cleaned;
+  }
+
+  Future<String?> _saveToDirectory(
+    String name,
+    Uint8List bytes, {
+    String? directoryPath,
+    required List<String> fallbackExtensions,
+  }) async {
+    final trimmedDir = directoryPath?.trim();
+    // On sandboxed macOS, getDownloadsDirectory() resolves inside the app's
+    // private container rather than ~/Downloads; use native Save As instead.
+    if (isMacOSDesktop && (trimmedDir == null || trimmedDir.isEmpty)) {
+      return _save(name, bytes, fallbackExtensions);
+    }
+    String? resolvedDir = (trimmedDir != null && trimmedDir.isNotEmpty)
+        ? trimmedDir
+        : (await getDownloadsDirectory())?.path;
+    if (resolvedDir == null || resolvedDir.isEmpty) {
+      return _save(name, bytes, fallbackExtensions);
+    }
+    try {
+      final dir = Directory(resolvedDir);
+      if (!await dir.exists()) {
+        await dir.create(recursive: true);
+      }
+      final safeName = _safeName(name);
+      final target = _uniqueFileInDirectory(
+        dir,
+        safeName.isEmpty ? 'book.txt' : safeName,
+      );
+      await target.writeAsBytes(bytes, flush: true);
+      return target.path;
+    } on FileSystemException catch (error) {
+      if (isMacOSDesktop) {
+        return _save(name, bytes, fallbackExtensions);
+      }
+      throw PlatformException(
+        code: 'directory_unavailable',
+        message: '无法写入导出目录：${error.message}',
+      );
+    }
+  }
+
+  File _uniqueFileInDirectory(Directory dir, String fileName) {
+    var candidate = File(p.join(dir.path, fileName));
+    bool occupied(File file) =>
+        FileSystemEntity.typeSync(file.path, followLinks: false) !=
+        FileSystemEntityType.notFound;
+    if (!occupied(candidate)) return candidate;
+    final dot = fileName.lastIndexOf('.');
+    final stem = dot > 0 ? fileName.substring(0, dot) : fileName;
+    final ext = dot > 0 ? fileName.substring(dot) : '';
+    var index = 1;
+    while (occupied(candidate)) {
+      candidate = File(p.join(dir.path, '${stem}_$index$ext'));
+      index++;
+    }
+    return candidate;
+  }
+
+  Future<void> _openLocalFile(String targetPath) async {
+    if (Platform.isWindows) {
+      _openWindowsFile(targetPath);
+      return;
+    }
+    final String executable;
+    if (Platform.isMacOS) {
+      executable = 'open';
+    } else if (Platform.isLinux) {
+      executable = 'xdg-open';
+    } else {
+      throw PlatformException(
+        code: 'unsupported_platform',
+        message: '当前平台不支持直接打开本地文件',
+      );
+    }
+    final ProcessResult result;
+    try {
+      result = await Process.run(executable, [targetPath]);
+    } on ProcessException catch (error) {
+      throw PlatformException(
+        code: 'no_app',
+        message: '系统缺少文件打开工具（$executable）：${error.message}',
+      );
+    }
+    if (result.exitCode != 0) {
+      final stderrText = (result.stderr ?? '').toString().trim();
+      final noApp =
+          (Platform.isLinux && result.exitCode == 3) ||
+          stderrText.toLowerCase().contains('no application knows how to open');
+      throw PlatformException(
+        code: noApp ? 'no_app' : 'open_failed',
+        message: noApp
+            ? '系统未安装可打开此类型文件的应用'
+            : (stderrText.isNotEmpty
+                  ? '无法打开导出文件：$stderrText'
+                  : '无法打开导出文件（退出码 ${result.exitCode}）'),
+      );
+    }
+  }
+
+  void _openWindowsFile(String targetPath) {
+    final shell32 = DynamicLibrary.open('shell32.dll');
+    final shellExecute = shell32
+        .lookupFunction<
+          IntPtr Function(
+            IntPtr hwnd,
+            Pointer<Utf16> lpOperation,
+            Pointer<Utf16> lpFile,
+            Pointer<Utf16> lpParameters,
+            Pointer<Utf16> lpDirectory,
+            Int32 nShowCmd,
+          ),
+          int Function(
+            int hwnd,
+            Pointer<Utf16> lpOperation,
+            Pointer<Utf16> lpFile,
+            Pointer<Utf16> lpParameters,
+            Pointer<Utf16> lpDirectory,
+            int nShowCmd,
+          )
+        >('ShellExecuteW');
+    final verb = 'open'.toNativeUtf16();
+    final file = targetPath.toNativeUtf16();
+    try {
+      // SW_SHOWNORMAL = 1; values <= 32 indicate an error (31 = SE_ERR_NOASSOC).
+      final code = shellExecute(0, verb, file, nullptr, nullptr, 1);
+      if (code <= 32) {
+        if (code == 31) {
+          throw PlatformException(code: 'no_app', message: '系统未安装可打开此类型文件的应用');
+        }
+        throw PlatformException(
+          code: 'open_failed',
+          message: '无法打开导出文件（错误码 $code）',
+        );
+      }
+    } finally {
+      calloc.free(verb);
+      calloc.free(file);
+    }
+  }
+
   Future<String?> _save(
     String name,
     Uint8List bytes,
@@ -840,10 +1738,21 @@ class DesktopPlatform with WindowListener {
           ],
         );
         if (selected == null) return null;
-        if (await selected.length() > 128 * 1024 * 1024) {
+        final requestedLimit = args['maxBytes'];
+        final limit = requestedLimit is int
+            ? requestedLimit.clamp(1, 128 * 1024 * 1024)
+            : 128 * 1024 * 1024;
+        if (await selected.length() > limit) {
           throw PlatformException(code: 'file_size', message: '备份文件过大');
         }
-        return selected.readAsBytes();
+        final bytes = BytesBuilder(copy: false);
+        await for (final chunk in selected.openRead()) {
+          if (bytes.length + chunk.length > limit) {
+            throw PlatformException(code: 'file_size', message: '备份文件过大');
+          }
+          bytes.add(chunk);
+        }
+        return bytes.takeBytes();
       case 'storeFanqieCapture':
         final root = await _captureDirectory();
         final temp = File('${root.path}/latest.tmp');
@@ -895,31 +1804,161 @@ class DesktopPlatform with WindowListener {
     throw MissingPluginException(method);
   }
 
+  final Map<String, ({XFile? xfile, File? file, String name})> _pickedBooks =
+      {};
+  int _pickedTokenCounter = 0;
+
   Future<Map<String, dynamic>?> pickBook() async {
     final file = await openFile(
       acceptedTypeGroups: [
         _openTypeGroup(
           label: '本地书籍',
-          extensions: ['txt', 'epub'],
-          iosTypes: ['public.plain-text', 'org.idpf.epub-container'],
+          extensions: ['txt', 'epub', 'pdf', 'mobi', 'azw3'],
+          iosTypes: [
+            'public.plain-text',
+            'org.idpf.epub-container',
+            'com.adobe.pdf',
+            'com.amazon.mobipocket-ebook',
+            'com.amazon.azw3-ebook',
+          ],
         ),
       ],
     );
     if (file == null) return null;
+    return _readPickedXFile(file);
+  }
+
+  Future<List<Map<String, dynamic>>?> pickBookFiles() async {
+    final files = await openFiles(
+      acceptedTypeGroups: [
+        _openTypeGroup(
+          label: '本地书籍',
+          extensions: ['txt', 'epub', 'pdf', 'mobi', 'azw3'],
+          iosTypes: [
+            'public.plain-text',
+            'org.idpf.epub-container',
+            'com.adobe.pdf',
+            'com.amazon.mobipocket-ebook',
+            'com.amazon.azw3-ebook',
+          ],
+        ),
+      ],
+    );
+    if (files.isEmpty) return null;
+    _pickedBooks.clear();
+    final out = <Map<String, dynamic>>[];
+    for (final file in files.take(500)) {
+      final token = 'desk_${++_pickedTokenCounter}_${file.name.hashCode}';
+      _pickedBooks[token] = (xfile: file, file: null, name: file.name);
+      int size = -1;
+      try {
+        size = await file.length();
+      } catch (_) {}
+      out.add({
+        'token': token,
+        'name': file.name,
+        'relativePath': file.name,
+        'size': size,
+      });
+    }
+    return out;
+  }
+
+  Future<Map<String, dynamic>?> pickBookFolder() async {
+    final dirPath = await getDirectoryPath(confirmButtonText: '选择书籍文件夹');
+    if (dirPath == null || dirPath.isEmpty) return null;
+    final root = Directory(dirPath);
+    if (!await root.exists()) return null;
+    _pickedBooks.clear();
+    final files = <Map<String, dynamic>>[];
+    var truncated = false;
+    final queue = <({Directory dir, String prefix, int depth})>[
+      (dir: root, prefix: '', depth: 0),
+    ];
+    while (queue.isNotEmpty && !truncated) {
+      final current = queue.removeAt(0);
+      try {
+        await for (final entity in current.dir.list(
+          recursive: false,
+          followLinks: false,
+        )) {
+          final segments = entity.uri.pathSegments
+              .where((s) => s.isNotEmpty)
+              .toList();
+          final name = segments.isEmpty ? '' : segments.last;
+          if (name.isEmpty || name.startsWith('.')) continue;
+          final rel = current.prefix.isEmpty ? name : '${current.prefix}/$name';
+          if (entity is Directory) {
+            if (current.depth < 10) {
+              queue.add((dir: entity, prefix: rel, depth: current.depth + 1));
+            }
+          } else if (entity is File) {
+            final lower = name.toLowerCase();
+            if (!lower.endsWith('.txt') &&
+                !lower.endsWith('.epub') &&
+                !lower.endsWith('.pdf') &&
+                !lower.endsWith('.mobi') &&
+                !lower.endsWith('.azw3')) {
+              continue;
+            }
+            if (files.length >= 500) {
+              truncated = true;
+              break;
+            }
+            int size = -1;
+            try {
+              size = await entity.length();
+            } catch (_) {}
+            final token = 'desk_${++_pickedTokenCounter}_${rel.hashCode}';
+            _pickedBooks[token] = (xfile: null, file: entity, name: name);
+            files.add({
+              'token': token,
+              'name': name,
+              'relativePath': rel,
+              'size': size,
+            });
+          }
+        }
+      } catch (_) {}
+    }
+    files.sort(
+      (a, b) => (a['relativePath'] as String).toLowerCase().compareTo(
+        (b['relativePath'] as String).toLowerCase(),
+      ),
+    );
+    final rootName = root.uri.pathSegments
+        .where((s) => s.isNotEmpty)
+        .lastOrNull;
+    return {
+      'folderName': rootName ?? dirPath,
+      'truncated': truncated,
+      'files': files,
+    };
+  }
+
+  Future<Map<String, dynamic>> readPickedBook(String token) async {
+    final entry = _pickedBooks[token];
+    if (entry == null) {
+      throw PlatformException(code: 'INVALID_TOKEN', message: '文件授权已过期，请重新选择');
+    }
+    if (entry.xfile != null) {
+      return _readPickedXFile(entry.xfile!);
+    }
+    final file = entry.file!;
+    final length = await file.length();
+    if (length > 32 * 1024 * 1024) {
+      throw PlatformException(code: 'file_size', message: '书籍不能超过 32 MB');
+    }
+    final bytes = await file.readAsBytes();
+    return {'name': entry.name, 'bytes': bytes, 'byteLength': bytes.length};
+  }
+
+  Future<Map<String, dynamic>> _readPickedXFile(XFile file) async {
     if (await file.length() > 32 * 1024 * 1024) {
       throw PlatformException(code: 'file_size', message: '书籍不能超过 32 MB');
     }
     final bytes = await file.readAsBytes();
-    final text = Platform.isLinux && file.name.toLowerCase().endsWith('.txt')
-        ? await decodeLinuxText(bytes)
-        : null;
-    return {
-      'name': file.name,
-      'bytes': bytes,
-      'byteLength': bytes.length,
-      if (file.name.toLowerCase().endsWith('.txt'))
-        'text': text ?? decodeDesktopText(bytes),
-    };
+    return {'name': file.name, 'bytes': bytes, 'byteLength': bytes.length};
   }
 }
 
@@ -1156,6 +2195,29 @@ const desktopPlayerDiagnostics = bool.fromEnvironment(
   'FQAPP_PLAYER_DIAGNOSTICS',
 );
 
+/// mpv reports decoder and transport errors on the same stream. Only the
+/// category crosses the player bridge, never the raw message or media URL.
+Map<String, Object> desktopPlaybackFailure(
+  String message, {
+  String? videoDecoderLog,
+}) {
+  final text = message.toLowerCase();
+  final videoDecoder =
+      isWindowsDesktop &&
+      ((message == videoDecoderLog && text.contains('decoder')) ||
+          text.contains('failed to initialize a video decoder') ||
+          text.contains('could not open codec for video') ||
+          text.contains('video decoder init failed') ||
+          text.contains('failed to open video decoder') ||
+          (text.contains('decoder') &&
+              (text.contains('bvc2') || text.contains('bytevc2'))));
+  return {
+    'message': '媒体播放失败，请重试或切换清晰度',
+    if (videoDecoder) 'isVideoDecoderError': true,
+    if (videoDecoder) 'errorCode': 4005,
+  };
+}
+
 class _DesktopPlayer {
   _DesktopPlayer(this.id, this.emit) {
     video = VideoController(player);
@@ -1166,30 +2228,49 @@ class _DesktopPlayer {
       }
     }
 
+    String? videoDecoderLog;
     subscriptions.addAll([
       player.stream.position.listen((v) => event('position', v.inMilliseconds)),
       player.stream.duration.listen((v) => event('duration', v.inMilliseconds)),
       player.stream.playing.listen((v) {
         AppLog.d('desktop-player', 'id=$id playing=$v');
+        if (v && !disposed) {
+          audioDiagnostics?.schedule('play');
+        } else {
+          audioDiagnostics?.cancel();
+        }
         event('playing', v);
       }),
       player.stream.buffering.listen((v) => event('buffering', v)),
-      player.stream.completed.listen((v) => event('completed', v)),
+      player.stream.completed.listen((v) {
+        if (v) audioDiagnostics?.cancel();
+        event('completed', v);
+      }),
       player.stream.width.listen((_) => _size()),
       player.stream.height.listen((_) => _size()),
       player.stream.error.listen((message) {
         // 界面只给通用提示；原始错误（解码器、HTTP 状态、解密）留在日志里排查。
         AppLog.w('desktop-player', 'id=$id mpv error: $message');
-        event('error', {'message': '媒体播放失败，请重试或切换清晰度'});
+        event(
+          'error',
+          desktopPlaybackFailure(message, videoDecoderLog: videoDecoderLog),
+        );
+        videoDecoderLog = null;
       }),
       // 默认只有 error 级会到这里；诊断构建放宽到 info，能看到开流、
       // 选轨、编码格式、硬解是否生效等起播过程。
-      player.stream.log.listen(
-        (log) => AppLog.d(
+      player.stream.log.listen((log) {
+        // media_kit emits the structured log before the same error text.
+        // For unknown MP4 tags libmpv omits the codec name entirely, and
+        // only the vd prefix distinguishes video from audio.
+        if (log.level == 'error' && log.prefix == 'vd') {
+          videoDecoderLog = log.text;
+        }
+        AppLog.d(
           'mpv',
           'id=$id [${log.prefix}] ${log.level}: ${log.text.trimRight()}',
-        ),
-      ),
+        );
+      }),
     ]);
     unawaited(
       video.waitUntilFirstFrameRendered.then((_) => event('firstFrame', true)),
@@ -1203,6 +2284,14 @@ class _DesktopPlayer {
     ),
   );
   late final VideoController video;
+  late final WindowsAudioDiagnostics? audioDiagnostics = Platform.isWindows
+      ? WindowsAudioDiagnostics(
+          id: id,
+          readProperty: (key) =>
+              (player.platform as NativePlayer).getProperty(key),
+          log: (message) => AppLog.i('windows-audio', message),
+        )
+      : null;
   final subscriptions = <StreamSubscription<dynamic>>[];
   final ready = Completer<void>();
   DesktopMedia? media;
@@ -1337,12 +2426,18 @@ class _DesktopPlayer {
         await player.seek(
           Duration(milliseconds: (args['positionMs'] as num).toInt()),
         );
+        if (!disposed && player.state.playing) {
+          audioDiagnostics?.schedule('seek');
+        }
       case 'setRate':
         await player.setRate((args['rate'] as num).toDouble());
       case 'setVolume':
-        await player.setVolume(
-          (args['volume'] as num).toDouble().clamp(0, 1) * 100,
-        );
+        final volume = (args['volume'] as num).clamp(0, 1).toDouble() * 100;
+        audioDiagnostics?.requestedVolume = volume;
+        await player.setVolume(volume);
+        if (!disposed && player.state.playing) {
+          audioDiagnostics?.schedule('volume');
+        }
       default:
         throw MissingPluginException(method);
     }
@@ -1351,11 +2446,25 @@ class _DesktopPlayer {
   Future<void> dispose() async {
     if (disposed) return;
     disposed = true;
+    audioDiagnostics?.cancel();
     if (!ready.isCompleted) ready.complete();
     for (final subscription in subscriptions) {
       await subscription.cancel();
     }
     try {
+      await player.stop();
+      final native = player.platform;
+      if (native is NativePlayer) {
+        final deadline = DateTime.now().add(const Duration(milliseconds: 500));
+        while (DateTime.now().isBefore(deadline)) {
+          try {
+            if (await native.getProperty('idle-active') == 'yes') break;
+          } catch (_) {
+            break;
+          }
+          await Future<void>.delayed(const Duration(milliseconds: 25));
+        }
+      }
       await player.dispose();
     } finally {
       media?.close();

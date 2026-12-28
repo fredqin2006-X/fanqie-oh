@@ -2,7 +2,6 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/pages/cached_book_reader.dart';
@@ -28,14 +27,37 @@ final _book = MediaItem(
 );
 
 void main() {
-  setUp(
-    () =>
-        SharedPreferences.setMockInitialValues({'reader_page_mode': 'scroll'}),
-  );
+  setUp(() => setSingleChapterPrefs({'reader_page_mode': 'scroll'}));
+
+  testWidgets('旧官方书续读保留原缓存和历史键，目录使用上游作品 ID', (tester) async {
+    const source = 'org.fqapp.novel_official';
+    final item = _book.copyWith(source: source);
+    final readerId = '$source:book:${item.id}';
+    final cache = await _cache(readerId: readerId);
+    final history = _history();
+    history.entry!.addAll({
+      'id': readerId,
+      'source': source,
+      'contentId': item.id,
+    });
+    String? requestedId;
+    await _open(tester, cache, history, (bookId) async {
+      requestedId = bookId;
+      return _chapters;
+    }, item: item);
+    expect(requestedId, item.id);
+    expect(_reader(tester).bookId, readerId);
+    expect(_reader(tester).shelfItem?.source, source);
+    expect(_reader(tester).localOnly, isFalse);
+    expect(find.textContaining('第二章的正文'), findsWidgets);
+    expect((await cache.savedCatalogue(readerId))!.chapters, hasLength(3));
+    expect(await cache.savedCatalogue(item.id), isNull);
+    expect(history.entry!['id'], readerId);
+  });
 
   for (final mode in ['scroll', 'slide', 'curl']) {
     testWidgets('$mode 缓存立即续读，慢目录到达后可进入新增章节', (tester) async {
-      SharedPreferences.setMockInitialValues({'reader_page_mode': mode});
+      setSingleChapterPrefs({'reader_page_mode': mode});
       final pending = Completer<List<Chapter>>();
       final cache = await _cache();
       final history = _history();
@@ -43,23 +65,21 @@ void main() {
       expect(_reader(tester).chapters, hasLength(2));
       expect(find.textContaining('第二章的正文'), findsWidgets);
       pending.complete(_chapters);
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(_reader(tester).chapters.map((c) => c.itemId), ['1', '2', '3']);
       expect((await cache.savedCatalogue(_book.id))!.chapters, hasLength(3));
       await tester.tapAt(
         tester.getCenter(find.byKey(const ValueKey('reader-page-surface'))),
       );
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       await tester.tap(find.text('目录'));
-      await tester.pumpAndSettle();
-      // 上游目录头部只写「目录」，不再带总章数；用搜索入口确认目录面板
-      // 已按新契约打开。
-      expect(
-        find.byKey(const ValueKey('reader-catalogue-search-toggle')),
-        findsOneWidget,
+      await pumpReaderAndSettle(tester);
+      expect(find.byTooltip('搜索'), findsOneWidget);
+      expect(find.text('已读 2 / 3 章 · 66.7%'), findsOneWidget);
+      await tester.tap(
+        find.byKey(const ValueKey('reader-directory-chapter-3')),
       );
-      await tester.tap(find.text('第三章'));
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(find.textContaining('第三章的正文'), findsWidgets);
     });
   }
@@ -77,13 +97,13 @@ void main() {
       } else {
         pending.complete([]);
       }
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(_reader(tester).chapters, hasLength(2));
       expect(find.textContaining('第二章的正文'), findsWidgets);
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
       await tester.pump();
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(_reader(tester).chapters, hasLength(3));
       expect(tester.takeException(), isNull);
     });
@@ -94,9 +114,9 @@ void main() {
     final cache = await _cache();
     await _open(tester, cache, _history(), (_) => pending.future);
     Navigator.of(tester.element(find.byType(ReaderPage))).pop();
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     pending.complete(_chapters);
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     expect((await cache.savedCatalogue(_book.id))!.chapters, hasLength(2));
     expect(tester.takeException(), isNull);
   });
@@ -115,18 +135,18 @@ MemoryReaderStore _history() => MemoryReaderStore(
   },
 );
 
-Future<MemoryChapterCache> _cache() async {
+Future<MemoryChapterCache> _cache({String? readerId}) async {
   final cache = MemoryChapterCache();
   await cache.saveBook(
     CachedBook(
-      id: _book.id,
+      id: readerId ?? _book.id,
       title: _book.title,
       chapters: _chapters.take(2).toList(),
     ),
   );
   for (final chapter in _chapters) {
     await cache.write(
-      bookId: _book.id,
+      bookId: readerId ?? _book.id,
       chapterId: chapter.itemId,
       title: chapter.title,
       text: '${chapter.title}的正文。' * 100,
@@ -139,16 +159,18 @@ Future<void> _open(
   WidgetTester tester,
   MemoryChapterCache cache,
   MemoryReaderStore history,
-  BookDirectoryLoader loader,
-) async {
+  BookDirectoryLoader loader, {
+  MediaItem? item,
+}) async {
   addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
-  await tester.pumpWidget(
+  await pumpReaderWidget(
+    tester,
     MaterialApp(
       home: Builder(
         builder: (context) => TextButton(
           onPressed: () => openRecentBook(
             context,
-            _book,
+            item ?? _book,
             cache: cache,
             readerStore: history,
             directoryLoader: loader,
@@ -159,5 +181,5 @@ Future<void> _open(
     ),
   );
   await tester.tap(find.text('封面续读'));
-  await tester.pumpAndSettle();
+  await pumpReaderAndSettle(tester);
 }

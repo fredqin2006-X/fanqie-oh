@@ -6,16 +6,19 @@ import 'package:hive_ce/hive.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:fqapp/models/reading_stats.dart';
+import 'package:fqapp/pages/cached_library_page.dart';
 import 'package:fqapp/pages/detail_page.dart';
 import 'package:fqapp/pages/mine_page.dart';
 import 'package:fqapp/pages/reading_statistics_page.dart';
 import 'package:fqapp/pages/settings_page.dart';
 import 'package:fqapp/services/app_theme.dart';
+import 'package:fqapp/services/drama_feature_preferences.dart';
 import 'package:fqapp/services/library_store.dart';
 import 'package:fqapp/widgets/home/home_sheet.dart';
 import 'package:fqapp/widgets/mine/mine_heatmap.dart';
 import 'package:fqapp/widgets/wenku/wenku_ui.dart';
 
+import 'support/fakes.dart' show completeReaderIo;
 import 'support/mine_navigation.dart';
 
 void main() {
@@ -41,6 +44,128 @@ void main() {
   }) => tester.runAsync(
     () => LibraryStore.instance.accumulateReadTime(id, kind, seconds),
   );
+
+  Future<void> addRecent(WidgetTester tester) async {
+    await tester.runAsync(() async {
+      final now = DateTime.now().millisecondsSinceEpoch;
+      for (final (id, kind, title, minutes) in const [
+        ('old', 'manga', '风起长安', 120),
+        ('v', 'video', '星河入梦', 12),
+        ('b', 'book', '长夜行', 42),
+        ('a', 'audio', '听见山海', 65),
+        ('swipe', 'manju', '刚刚划过', 1),
+      ]) {
+        await LibraryStore.instance.addHistory({
+          'id': id,
+          'kind': kind,
+          'title': title,
+          'time': now - minutes * 60000,
+          'episode': id == 'v' ? 35 : 4,
+          'position': id == 'v' ? 83.0 : 12.0,
+          if (id == 'swipe') 'quickPreview': true,
+        });
+      }
+    });
+  }
+
+  testWidgets('快速划过记录不显示在预览，但仍可打开完整列表', (tester) async {
+    addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
+    await tester.runAsync(
+      () => LibraryStore.instance.addHistory({
+        'id': 'swipe',
+        'kind': 'video',
+        'title': '短暂预览',
+        'quickPreview': true,
+        'time': DateTime.now().millisecondsSinceEpoch,
+      }),
+    );
+    await tester.pumpWidget(const MaterialApp(home: MinePage()));
+    await tester.pumpAndSettle();
+    expect(find.text('短暂预览'), findsNothing);
+    await tester.tap(find.byKey(const Key('mine-recent-all')));
+    await tester.pumpAndSettle();
+    expect(find.text('短暂预览'), findsOneWidget);
+  });
+
+  testWidgets('最近使用按时间预览三条，筛选、全部、隐藏短剧和删除互不串记录', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(395, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final drama = DramaFeaturePreferences.instance.enabled;
+    final saved = drama.value;
+    drama.value = true;
+    addTearDown(() => drama.value = saved);
+    addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
+    await addRecent(tester);
+    await tester.pumpWidget(const MaterialApp(home: MinePage()));
+    await tester.pumpAndSettle();
+    expect(find.text('最近'), findsOneWidget);
+    expect(find.text('第36集 · 01:23'), findsOneWidget);
+    expect(
+      tester.getTopLeft(find.text('星河入梦')).dy,
+      lessThan(tester.getTopLeft(find.text('长夜行')).dy),
+    );
+    expect(find.text('听见山海'), findsOneWidget);
+    expect(find.text('风起长安'), findsNothing);
+    expect(find.text('刚刚划过'), findsNothing);
+    await tester.tap(find.byKey(const Key('mine-recent-video-filter')));
+    await tester.pumpAndSettle();
+    expect(find.text('长夜行'), findsNothing);
+    await tester.tap(find.byKey(const Key('mine-recent-all')));
+    await tester.pumpAndSettle();
+    expect(find.text('刚刚划过'), findsOneWidget);
+    expect(find.text('长夜行'), findsNothing);
+    await tester.longPress(find.text('星河入梦'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    expect(find.text('星河入梦'), findsOneWidget);
+    await tester.longPress(find.text('星河入梦'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('删除'));
+    await tester.pumpAndSettle();
+    // Complete the disk write while the widget's fake timer zone is alive.
+    await completeReaderIo(
+      tester,
+      LibraryStore.instance.historyListenable.value.flush,
+    );
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(find.text('星河入梦'), findsNothing);
+    expect(LibraryStore.instance.historySnapshot(), hasLength(4));
+    drama.value = false;
+    await tester.pumpAndSettle();
+    expect(find.text('刚刚划过'), findsNothing);
+    expect(find.byKey(const Key('mine-recent-video-filter')), findsNothing);
+    expect(find.text('风起长安'), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(find.text('长夜行'), findsOneWidget);
+    expect(find.byKey(const Key('mine-recent-video-filter')), findsNothing);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+    // The deletion was initiated by a gesture in the widget's fake zone.
+    // Drain the real Hive close before that zone is torn down.
+    await completeReaderIo(tester, () async {
+      await Hive.close();
+    });
+  });
+
+  testWidgets('最近使用的短剧直接请求续播', (tester) async {
+    final observer = _RouteObserver();
+    addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
+    await addRecent(tester);
+    await tester.pumpWidget(
+      MaterialApp(navigatorObservers: [observer], home: const MinePage()),
+    );
+    await tester.pumpAndSettle();
+    final context = tester.element(find.byType(MinePage));
+    await tester.tap(find.text('星河入梦'));
+    await tester.idle();
+    final page =
+        (observer.lastRoute! as MaterialPageRoute).builder(context)
+            as DetailPage;
+    expect(page.item.id, 'v');
+    expect(page.resumePlayback, isTrue);
+  });
 
   for (final scale in [1.0, 1.8]) {
     testWidgets('我的 fits a narrow phone at text scale $scale', (tester) async {
@@ -113,17 +238,20 @@ void main() {
     expect(route.builder(context), isA<SettingsPage>());
   });
 
-  testWidgets('offline cache offers the novel and drama caches', (
+  testWidgets('offline cache opens the unified cached library page', (
     tester,
   ) async {
+    final observer = _RouteObserver();
     addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
-    await tester.pumpWidget(const MaterialApp(home: MinePage()));
+    await tester.pumpWidget(
+      MaterialApp(navigatorObservers: [observer], home: const MinePage()),
+    );
     await tester.pumpAndSettle();
     await tester.scrollUntilVisible(find.text('离线缓存'), 200);
     await tester.tap(find.text('离线缓存'));
-    await tester.pumpAndSettle();
-    expect(find.text('小说离线缓存'), findsOneWidget);
-    expect(find.text('短剧离线缓存'), findsOneWidget);
+    final context = tester.element(find.byType(MinePage));
+    final route = observer.lastRoute! as MaterialPageRoute;
+    expect(route.builder(context), isA<CachedLibraryPage>());
   });
 
   testWidgets('mine list leaves room for the floating navigation bar', (

@@ -1,7 +1,9 @@
 import 'dart:async';
 
+import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:flutter/material.dart';
 
+import '../../../widgets/app_popup_menu.dart';
 import '../../../services/ai_reading/ai_chapter_snapshot.dart';
 import '../../../services/ai_reading/ai_controller.dart';
 import '../../../services/ai_reading/ai_coordinator.dart';
@@ -301,7 +303,7 @@ class _DeveloperToolsPageState extends State<DeveloperToolsPage> {
           title: 'AI 测试台',
           code: 'AI / SANDBOX',
           actions: [
-            PopupMenuButton<String>(
+            AppPopupMenuButton<String>(
               icon: const Icon(Icons.more_horiz),
               style: IconButton.styleFrom(
                 minimumSize: const Size(48, 48),
@@ -310,7 +312,10 @@ class _DeveloperToolsPageState extends State<DeveloperToolsPage> {
               tooltip: '更多工具',
               onSelected: (_) => _openJson(),
               itemBuilder: (_) => [
-                const PopupMenuItem(value: 'json', child: Text('JSON 校验')),
+                const PopupMenuItem(
+                  value: 'json',
+                  child: AppMenuLabel(LucideIcons.braces, 'JSON 校验'),
+                ),
               ],
             ),
           ],

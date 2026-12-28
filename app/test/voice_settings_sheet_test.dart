@@ -97,6 +97,70 @@ void main() {
     expect(border.top.color.a, closeTo(0.8, 0.01));
   });
 
+  testWidgets('the selected narrator carries a check', (tester) async {
+    await pump(tester, selectedId: 'n1', onSelect: (_) {});
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('voice_option_n1')),
+        matching: find.byIcon(LucideIcons.check),
+      ),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('failed discovery offers retry without declaring voices absent', (
+    tester,
+  ) async {
+    var retried = false;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: VoiceSettingsSheet(
+            selectedId: 't1',
+            discoveryState: VoiceDiscoveryState.failed,
+            online: const [VoiceOption(id: 't1', title: '已知音色')],
+            onSelect: (_) {},
+            onRetry: () => retried = true,
+          ),
+        ),
+      ),
+    );
+    expect(find.byKey(const Key('voice_discovery_failed')), findsOneWidget);
+    expect(find.byKey(const Key('voice_discovery_empty')), findsNothing);
+    expect(find.text('已知音色'), findsOneWidget);
+    expect(find.text('真人讲书'), findsNothing);
+    await tester.tap(find.byKey(const Key('voice_discovery_retry')));
+    expect(retried, isTrue);
+  });
+
+  testWidgets('only successful empty discovery displays an empty message', (
+    tester,
+  ) async {
+    for (final state in VoiceDiscoveryState.values) {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: VoiceSettingsSheet(
+              selectedId: '',
+              discoveryState: state,
+              onSelect: (_) {},
+            ),
+          ),
+        ),
+      );
+      expect(find.text('真人讲书'), findsNothing);
+      expect(find.text('智能朗读'), findsNothing);
+      expect(
+        find.byKey(const Key('voice_discovery_empty')),
+        state == VoiceDiscoveryState.ready ? findsOneWidget : findsNothing,
+      );
+      expect(
+        find.byKey(const Key('voice_discovery_loading')),
+        state == VoiceDiscoveryState.loading ? findsOneWidget : findsNothing,
+      );
+    }
+  });
+
   testWidgets('a hearing-native album shows only the narrator section', (
     tester,
   ) async {

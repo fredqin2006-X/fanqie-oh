@@ -16,6 +16,7 @@ import 'package:flutter/services.dart';
 
 import 'package:flutter_lucide/flutter_lucide.dart';
 
+import '../widgets/app_popup_menu.dart';
 import '../models/fanqie_library_capture.dart';
 import '../services/backend_transport.dart';
 import '../services/fanqie_history_import_service.dart';
@@ -280,16 +281,23 @@ class _FanqieHistoryImportPageState extends State<FanqieHistoryImportPage> {
       return '历史文件仅包含阅读记录，将全部 ${parsed.records.length} 本导入浏览历史，'
           '不加入书架；保留较新的本机阅读位置。';
     }
-    if (parsed.shelfCount == 0 && parsed.shelfSourceFailed) {
-      return '书架接口未能采集成功，本次仅将 ${parsed.records.length} 本导入浏览历史，'
+    final coverage = parsed.shelfCoverage;
+    if (parsed.shelfCount == 0 && !parsed.shelfWritable) {
+      final reason = coverage?.message ?? '书架接口未能采集成功。';
+      return '$reason本次仅将 ${parsed.records.length} 本导入浏览历史，'
+          '不写入书架；保留较新的本机阅读位置。';
+    }
+    if (coverage == null) {
+      return '未取得可核对的番茄书架数据，本次仅将 ${parsed.records.length} 本导入浏览历史，'
           '不写入书架；保留较新的本机阅读位置。';
     }
     if (parsed.shelfCount == 0) {
       return '番茄账号书架中暂无小说，本次仅将 ${parsed.records.length} 本导入浏览历史；'
-          '保留较新的本机阅读位置。';
+          '保留较新的本机阅读位置。${coverage.message}';
     }
     return '仅将番茄书架中的 ${parsed.shelfCount} 本加入本机书架，'
-        '全部 ${parsed.records.length} 本加入浏览历史，保留较新的本机阅读位置。';
+        '全部 ${parsed.records.length} 本加入浏览历史，保留较新的本机阅读位置。'
+        '${coverage.message}';
   }
 
   String _mergeButtonLabel(FanqieImportPreview parsed) => parsed.shelfCount > 0
@@ -315,7 +323,7 @@ class _FanqieHistoryImportPageState extends State<FanqieHistoryImportPage> {
   @override
   Widget build(BuildContext context) {
     final style = AppUiScope.of(context);
-    final classic = style == AppThemeStyle.classic;
+    final classic = style != AppThemeStyle.archive;
     _anchor.track(style);
     final scheme = Theme.of(context).colorScheme;
     final palette = HomePalette.of(context);
@@ -469,7 +477,7 @@ class _FanqieHistoryImportPageState extends State<FanqieHistoryImportPage> {
                       '加入书架': parsed.shelfCount,
                       '加入历史': parsed.records.length,
                       '章节已定位': parsed.matched,
-                      '待重试': parsed.unresolved,
+                      '待打开时定位': parsed.unresolved,
                     },
                   ),
                   const SizedBox(height: 14),
@@ -478,7 +486,7 @@ class _FanqieHistoryImportPageState extends State<FanqieHistoryImportPage> {
                     style: muted.copyWith(fontSize: 13),
                   ),
                   const SizedBox(height: 8),
-                  Text('未取得章节的作品从头开始；已定位的作品从对应章节开头续读。', style: subtle),
+                  Text('有阅读章节记录的作品会在打开时按章节记录定位；没有章节记录的作品从头开始。', style: subtle),
                   if (!classic) const SizedBox(height: 16),
                 ],
               ),
@@ -631,8 +639,13 @@ class _FanqieHistoryImportPageState extends State<FanqieHistoryImportPage> {
       children: [
         if (capture.stopReason.isNotEmpty)
           SettingsMessage(message: capture.stopReason, error: true),
+        if (capture.shelfCoverage case final coverage?)
+          SettingsMessage(
+            message: coverage.message,
+            error: coverage.incomplete,
+          ),
         Text(
-          '已保存 ${capture.parts.length} 个分卷，失败 ${capture.failed} 个响应。'
+          '已保存 ${capture.parts.length} 个分卷，失败 ${capture.failed} 条记录。'
           '响应数量不是书籍数量。',
           style: muted.copyWith(fontSize: 12),
         ),
@@ -715,7 +728,7 @@ class _FanqieHistoryImportPageState extends State<FanqieHistoryImportPage> {
         : record['title'] as String;
     final chapter =
         record['ep'] as String? ??
-        (record['chapterId'] == null ? '未取得阅读章节' : '打开时重新匹配章节');
+        (record['chapterId'] == null ? '未取得阅读章节' : '打开时按章节记录定位');
     final subtitle = '${inShelf ? '书架 + 历史 · ' : '仅历史 · '}$chapter';
     if (classic) {
       return ListTile(
@@ -768,12 +781,15 @@ class _FanqieHistoryImportPageState extends State<FanqieHistoryImportPage> {
     );
   }
 
-  Widget _loginActions(bool enabled) => PopupMenuButton<String>(
+  Widget _loginActions(bool enabled) => AppPopupMenuButton<String>(
     enabled: enabled,
     tooltip: '登录管理',
     onSelected: (_) => _logout(),
     itemBuilder: (_) => [
-      const PopupMenuItem(value: 'logout', child: Text('退出网页登录')),
+      const PopupMenuItem(
+        value: 'logout',
+        child: AppMenuLabel(LucideIcons.log_out, '退出网页登录', destructive: true),
+      ),
     ],
   );
 
@@ -808,7 +824,7 @@ class _FanqieHistoryImportPageState extends State<FanqieHistoryImportPage> {
       'shelf_info': '书架完整信息',
       'history': '阅读历史',
       'progress_list': '进度列表',
-      'progress_batch': '按作品查询进度',
+      'progress_batch': '阅读进度补全',
       'folder_list': '文件夹列表',
       'folder_detail': '文件夹内容',
       'topping': '置顶信息',

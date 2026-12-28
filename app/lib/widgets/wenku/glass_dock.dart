@@ -103,6 +103,7 @@ class _GlassDockState extends State<GlassDock> with TickerProviderStateMixin {
     _stretch,
     _membership,
   ]);
+  late final _foregroundMotion = Listenable.merge([_position, _membership]);
   late int _targetIndex = widget.selectedIndex;
   double _segmentWidth = 1;
   double _lastX = 0;
@@ -245,7 +246,7 @@ class _GlassDockState extends State<GlassDock> with TickerProviderStateMixin {
   void _down(PointerDownEvent event) {
     if (_pointer != null) return;
     _pointerCancelled = false;
-    _pointer = event.pointer;
+    setState(() => _pointer = event.pointer);
     _lastX = event.localPosition.dx;
     _lastTime = event.timeStamp;
     _restTimer?.cancel();
@@ -262,7 +263,7 @@ class _GlassDockState extends State<GlassDock> with TickerProviderStateMixin {
   }
 
   void _release() {
-    _pointer = null;
+    setState(() => _pointer = null);
     _restTimer?.cancel();
     _spring(_press, 0);
     _spring(_stretch, 0);
@@ -357,8 +358,64 @@ class _GlassDockState extends State<GlassDock> with TickerProviderStateMixin {
   @override
   Widget build(BuildContext context) => AnimatedBuilder(
     animation: _motion,
+    child: Positioned.fill(
+      child: GlassForeground(
+        child: AnimatedBuilder(
+          animation: _foregroundMotion,
+          builder: (context, _) {
+            final progress = WenkuMotion.ease.transform(_membership.value);
+            final compact = DockLayout.compactOf(context);
+            return LayoutBuilder(
+              builder: (context, constraints) {
+                _segmentWidth =
+                    (constraints.maxWidth - _edge * 2) / widget.items.length;
+                return IgnorePointer(
+                  ignoring: _membership.isAnimating,
+                  child: Listener(
+                    onPointerDown: _down,
+                    onPointerUp: (event) {
+                      if (event.pointer == _pointer) _release();
+                    },
+                    onPointerCancel: (event) {
+                      if (event.pointer == _pointer) {
+                        _pointerCancelled = true;
+                        _cancel();
+                      }
+                    },
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTapUp: (details) {
+                        if (!_dragging && !_pointerCancelled) {
+                          _commit(
+                            _fingerPosition(
+                              details.localPosition.dx,
+                            ).round().clamp(0, widget.items.length - 1),
+                          );
+                        }
+                      },
+                      onHorizontalDragStart: _dragStart,
+                      onHorizontalDragUpdate: _dragUpdate,
+                      onHorizontalDragEnd: _dragEnd,
+                      onHorizontalDragCancel: _cancel,
+                      // Input spans the visible capsule, including
+                      // its padded rim; labels retain their gutter.
+                      child: Padding(
+                        padding: EdgeInsets.symmetric(
+                          horizontal: _edge,
+                          vertical: compact ? 0 : 3,
+                        ),
+                        child: _foreground(progress, compact: compact),
+                      ),
+                    ),
+                  ),
+                );
+              },
+            );
+          },
+        ),
+      ),
+    ),
     builder: (context, child) {
-      final compact = DockLayout.compactOf(context);
       final height = DockLayout.heightOf(context);
       final progress = WenkuMotion.ease.transform(_membership.value);
       final width = _membership.isCompleted
@@ -400,57 +457,7 @@ class _GlassDockState extends State<GlassDock> with TickerProviderStateMixin {
                     ),
                   ),
                 ),
-                Positioned.fill(
-                  child: GlassForeground(
-                    child: LayoutBuilder(
-                      builder: (context, constraints) {
-                        _segmentWidth =
-                            (constraints.maxWidth - _edge * 2) /
-                            widget.items.length;
-                        return IgnorePointer(
-                          ignoring: _membership.isAnimating,
-                          child: Listener(
-                            onPointerDown: _down,
-                            onPointerUp: (event) {
-                              if (event.pointer == _pointer) _release();
-                            },
-                            onPointerCancel: (event) {
-                              if (event.pointer == _pointer) {
-                                _pointerCancelled = true;
-                                _cancel();
-                              }
-                            },
-                            child: GestureDetector(
-                              behavior: HitTestBehavior.opaque,
-                              onTapUp: (details) {
-                                if (!_dragging && !_pointerCancelled) {
-                                  _commit(
-                                    _fingerPosition(
-                                      details.localPosition.dx,
-                                    ).round().clamp(0, widget.items.length - 1),
-                                  );
-                                }
-                              },
-                              onHorizontalDragStart: _dragStart,
-                              onHorizontalDragUpdate: _dragUpdate,
-                              onHorizontalDragEnd: _dragEnd,
-                              onHorizontalDragCancel: _cancel,
-                              // Input spans the visible capsule, including
-                              // its padded rim; labels retain their gutter.
-                              child: Padding(
-                                padding: EdgeInsets.symmetric(
-                                  horizontal: _edge,
-                                  vertical: compact ? 0 : 3,
-                                ),
-                                child: _foreground(progress, compact: compact),
-                              ),
-                            ),
-                          ),
-                        );
-                      },
-                    ),
-                  ),
-                ),
+                child!,
               ],
             ),
           ),

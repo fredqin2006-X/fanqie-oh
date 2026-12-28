@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import '../../services/poster_cache.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
@@ -7,6 +8,7 @@ import 'package:flutter_lucide/flutter_lucide.dart';
 import '../../models/related_series.dart';
 import '../../services/api_client.dart';
 import '../../services/backend_transport.dart';
+import '../../services/series_detail_cache.dart';
 import '../../services/user_facing_error.dart';
 import '../home/home_design.dart';
 import '../home/home_sheet.dart';
@@ -87,6 +89,18 @@ class _RelatedSeriesBlockState extends State<RelatedSeriesBlock> {
         _items = items;
         _loading = false;
       });
+      // 右栏是浏览面：一次批量把前 5 部的**列表级**详情预热进缓存（官方一批
+      // 上限就是 5），点开其中任意一部时详情页直接有货。只预热 5 个，失败
+      // 会落进缓存的 60s 冷却，不会跟着每次打开反复打上游。
+      // 不为这行等待：右栏渲染不依赖它，失败也不影响任何东西。
+      //
+      // 只在没有注入 loader 时预热：注入了 loader 的宿主（测试或自定义取数）
+      // 有自己的数据源，拿全局缓存预热会和它不一致。
+      if (widget.loader == null) {
+        unawaited(
+          SeriesDetailCache.instance.warm(items.take(5).map((item) => item.id)),
+        );
+      }
     } catch (error) {
       request.cancel();
       if (!mounted || !identical(request, _request)) return;
@@ -221,6 +235,10 @@ class _RelatedSeriesBlockState extends State<RelatedSeriesBlock> {
                   child: item.cover.isEmpty
                       ? placeholder
                       : CachedNetworkImage(
+                          cacheManager: PosterCache.instance,
+                          memCacheWidth: 384,
+                          fadeInDuration: Duration.zero,
+                          fadeOutDuration: Duration.zero,
                           imageUrl: ApiClient.instance.absoluteUrl(item.cover),
                           fit: BoxFit.cover,
                           errorWidget: (_, _, _) => placeholder,

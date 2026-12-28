@@ -4,13 +4,15 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:fqapp/main.dart';
-import 'package:fqapp/pages/api_service_page.dart';
 import 'package:fqapp/pages/home_page.dart';
+import 'package:fqapp/pages/proxy_settings_page.dart';
+import 'package:fqapp/pages/settings_page.dart';
 import 'package:fqapp/services/network_proxy_preferences.dart';
 import 'package:fqapp/widgets/settings/core_proxy_settings_panel.dart';
+
+import 'support/flutter_test_compat.dart';
 
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
@@ -82,13 +84,32 @@ void main() {
       'proxy settings are available on supported desktops: $platform',
       (tester) async {
         debugDefaultTargetPlatformOverride = platform;
-        await tester.pumpWidget(const MaterialApp(home: ApiServicePage()));
+        await tester.pumpWidget(const MaterialApp(home: SettingsPage()));
         await tester.pumpAndSettle();
+        final networkEntry = find.byKey(const ValueKey('settings-entry-网络与服务'));
+        await tester.scrollUntilVisible(
+          networkEntry,
+          200,
+          scrollable: find.descendant(
+            of: find.byKey(const ValueKey('categories')),
+            matching: find.byType(Scrollable),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(networkEntry);
+        await tester.pumpAndSettle();
+        final supported =
+            platform == TargetPlatform.windows ||
+            platform == TargetPlatform.linux;
+        expect(find.text('代理设置'), supported ? findsOneWidget : findsNothing);
+        if (supported) {
+          await tester.tap(find.text('代理设置'));
+          await tester.pumpAndSettle();
+          expect(find.byType(ProxySettingsPage), findsOneWidget);
+        }
         expect(
           find.byType(CoreProxySettingsPanel),
-          platform == TargetPlatform.windows || platform == TargetPlatform.linux
-              ? findsOneWidget
-              : findsNothing,
+          supported ? findsOneWidget : findsNothing,
         );
         expect(tester.takeException(), isNull);
         debugDefaultTargetPlatformOverride = null;

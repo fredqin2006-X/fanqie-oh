@@ -61,4 +61,63 @@ void main() {
     expect(startMsForParagraph(track, paraIndex: 7, ordinal: 9), isNull);
     expect(startMsForParagraph(track, ordinal: -1), isNull);
   });
+  test(
+    'range and paragraph lookup qualify repeated paragraph IDs by chapter',
+    () {
+      final track = AudioTimeTrack([
+        const AudioSyncPoint(
+          startTime: 100,
+          startPara: 2,
+          startParaOff: 0,
+          endPara: 2,
+          endParaOff: 9,
+          novelItemId: 'first',
+        ),
+        const AudioSyncPoint(
+          startTime: 7000,
+          startPara: 2,
+          startParaOff: 5,
+          endPara: 2,
+          endParaOff: 5,
+          novelItemId: 'second',
+        ),
+      ], novelItemId: 'first');
+      expect(
+        startMsForTextAnchor(
+          track,
+          novelChapterId: 'second',
+          paraIndex: 2,
+          offset: 5,
+        ),
+        7000,
+      );
+      expect(
+        startMsForParagraph(
+          track,
+          novelChapterId: 'second',
+          paraIndex: 2,
+          ordinal: -1,
+        ),
+        7000,
+      );
+      expect(
+        startMsForTextAnchor(
+          track,
+          novelChapterId: 'missing',
+          paraIndex: 2,
+          offset: 5,
+        ),
+        isNull,
+      );
+      expect(
+        startMsForParagraph(
+          track,
+          novelChapterId: 'missing',
+          paraIndex: 2,
+          ordinal: -1,
+        ),
+        isNull,
+      );
+    },
+  );
 }

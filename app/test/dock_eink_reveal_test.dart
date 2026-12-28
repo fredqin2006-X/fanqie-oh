@@ -8,7 +8,6 @@ import 'package:flutter/foundation.dart'
     show debugDefaultTargetPlatformOverride;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:flutter_test/flutter_test.dart';
 
 import 'package:fqapp/main.dart';
 import 'package:fqapp/models/homepage_page.dart';
@@ -18,6 +17,8 @@ import 'package:fqapp/pages/home_provider.dart';
 import 'package:fqapp/services/app_theme.dart';
 import 'package:fqapp/widgets/dock_auto_hide.dart';
 import 'package:fqapp/widgets/shell_dock.dart';
+
+import 'support/flutter_test_compat.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();

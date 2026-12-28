@@ -8,10 +8,11 @@ extension _ReaderPageVideo on _ReaderPageState {
   }
 
   Future<void> _loadVideoMatch() async {
-    if (!DramaFeaturePreferences.instance.enabled.value ||
+    if (!DramaFeaturePreferences.visible ||
         !supportsVideoPlayback ||
         widget.localOnly ||
-        widget.chapters.isEmpty ||
+        !_usesCore ||
+        _chapters.isEmpty ||
         !_preferencesReady ||
         !_preferences.showVideoButton ||
         _videoMatch != null ||
@@ -28,7 +29,7 @@ extension _ReaderPageVideo on _ReaderPageState {
     try {
       final match = await ApiClient.instance.withCancellation(
         request,
-        () => ApiClient.instance.readerVideoMatch(widget.bookId),
+        () => ApiClient.instance.readerVideoMatch(_shelfEntry.id),
       );
       if (mounted && !request.isCancelled) {
         _setState(() => _videoMatch = match);
@@ -42,7 +43,7 @@ extension _ReaderPageVideo on _ReaderPageState {
 
   Future<void> _openReaderVideo() async {
     final match = _videoMatch;
-    if (!DramaFeaturePreferences.instance.enabled.value ||
+    if (!DramaFeaturePreferences.visible ||
         !supportsVideoPlayback ||
         _openingVideo ||
         match == null ||
@@ -68,8 +69,11 @@ extension _ReaderPageVideo on _ReaderPageState {
           await api.seriesDetail(seriesId),
         );
       });
-      final volumes = await parseDirectoryAsync(directory);
-      final episodes = [for (final volume in volumes) ...volume];
+      final episodes = await loadVideoCatalogue(
+        seriesId: seriesId,
+        tab: '短剧',
+        loader: () => parseDirectoryAsync(directory),
+      );
       if (episodes.isEmpty) throw const ApiException('暂无可播放的改编剧集');
       Map<String, dynamic>? saved;
       try {
@@ -79,7 +83,7 @@ extension _ReaderPageVideo on _ReaderPageState {
       }
       if (!mounted ||
           request.isCancelled ||
-          !DramaFeaturePreferences.instance.enabled.value ||
+          !DramaFeaturePreferences.visible ||
           !_controlsVisible ||
           chapterId != _chapter.itemId) {
         return;
@@ -94,14 +98,16 @@ extension _ReaderPageVideo on _ReaderPageState {
       }
       String? message;
       if (sync) {
-        final maxIndex = widget.chapters.indexWhere(
+        final maxIndex = _sourceChapters.indexWhere(
           (chapter) => chapter.itemId == match.lastMatchedChapterId,
         );
         message = mappedIndex >= 0
             ? '已定位在读章节剧情'
             : resumeIndex == null
             ? '暂无本章剧情，将从首集播放'
-            : maxIndex >= 0 && _index > maxIndex
+            : maxIndex >= 0 &&
+                  _sourceChapters.indexWhere((c) => c.itemId == chapterId) >
+                      maxIndex
             ? '暂无后续章节剧情，已定位上次在看'
             : '暂无本章剧情，已定位上次在看';
       }
@@ -109,7 +115,7 @@ extension _ReaderPageVideo on _ReaderPageState {
       await _persistProgress();
       if (!mounted ||
           request.isCancelled ||
-          !DramaFeaturePreferences.instance.enabled.value ||
+          !DramaFeaturePreferences.visible ||
           !_controlsVisible ||
           !_preferences.showVideoButton ||
           ModalRoute.of(context)?.isCurrent != true ||
@@ -120,31 +126,34 @@ extension _ReaderPageVideo on _ReaderPageState {
       _videoOpenRequest = null;
       _setControlsVisible(false);
       if (message != null) _showMessage(message);
-      _readerPanelOpen = false;
-      _syncSystemBars();
-      await Navigator.push<void>(
-        context,
-        MaterialPageRoute(
-          builder: (_) => PlayerPage(
-            bookId: seriesId,
-            kind: parseMediaIdResult(directory, seriesId)?.kind == 'manju'
-                ? 'manju'
-                : 'video',
-            title: detail.title.isEmpty ? widget.title : detail.title,
-            cover: detail.cover.isNotEmpty
-                ? detail.cover
-                : match.covers[seriesId] ?? '',
-            eps: episodes,
-            startIndex: index,
-            shortSeries: true,
-            initialSeriesDetail: detail,
-            historyStore: _readerStore,
-            // Chapter synchronization targets the episode beginning, not an
-            // unrelated saved position inside that same episode.
-            startPosition: mappedIndex >= 0 ? Duration.zero : null,
+      _releaseSystemBarsForChildRoute();
+      try {
+        await Navigator.push<void>(
+          context,
+          MaterialPageRoute(
+            builder: (_) => PlayerPage(
+              bookId: seriesId,
+              kind: parseMediaIdResult(directory, seriesId)?.kind == 'manju'
+                  ? 'manju'
+                  : 'video',
+              title: detail.title.isEmpty ? widget.title : detail.title,
+              cover: detail.cover.isNotEmpty
+                  ? detail.cover
+                  : match.covers[seriesId] ?? '',
+              eps: episodes,
+              startIndex: index,
+              shortSeries: true,
+              initialSeriesDetail: detail,
+              historyStore: _readerStore,
+              // Chapter synchronization targets the episode beginning, not an
+              // unrelated saved position inside that same episode.
+              startPosition: mappedIndex >= 0 ? Duration.zero : null,
+            ),
           ),
-        ),
-      );
+        );
+      } finally {
+        _finishChildRouteNavigation();
+      }
     } catch (_) {
       if (mounted && !request.isCancelled) {
         _showMessage('改编剧暂时无法打开，请稍后重试');

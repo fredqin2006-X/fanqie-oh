@@ -583,6 +583,54 @@ void main() {
     expect(tabs.single.items.single.id, 'b1');
     expect(tabs.single.items.single.title, '无封面作品');
     expect(tabs.single.items.single.cover, isEmpty);
+    expect(tabs.single.authors, isEmpty);
+  });
+
+  test('keeps author profile cards as a separate search result type', () {
+    final tabs = parseSearchTabs({
+      'data': {
+        'search_tabs': [
+          {
+            'title': '综合',
+            'data': [
+              {
+                'show_type': 132,
+                'cell_name': '菜鸟卫',
+                'cell_abstract': '《剧透铠甲：传奇抗压王李昊天》',
+                'attach_picture': 'https://example.com/card-avatar.jpg',
+                'search_user_data': [
+                  {
+                    'user_id': '3883065818228779',
+                    'user_name': '菜鸟卫',
+                    'user_avatar': 'https://example.com/avatar.jpg',
+                    'expand_user_avatar':
+                        'https://example.com/avatar-large.jpg',
+                    'is_author': true,
+                    'user_title_infos': [
+                      {'title_text': '作家Lv.4', 'is_author_title': true},
+                    ],
+                  },
+                ],
+              },
+              {
+                'book_data': [
+                  {'book_id': 'b1', 'book_name': '普通作品'},
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    });
+
+    final tab = tabs.single;
+    expect(tab.items.map((item) => item.id), ['b1']);
+    final author = tab.authors.single;
+    expect(author.id, '3883065818228779');
+    expect(author.name, '菜鸟卫');
+    expect(author.avatar, 'https://example.com/avatar-large.jpg');
+    expect(author.representativeWorkTitle, '剧透铠甲：传奇抗压王李昊天');
+    expect(author.level, '作家Lv.4');
   });
 
   test('keeps a legacy flat media search result', () {

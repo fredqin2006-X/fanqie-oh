@@ -10,6 +10,9 @@ import { SystemTtsPlugin } from '../platform/SystemTtsPlugin';
 import { DisplayPlugin } from '../platform/DisplayPlugin';
 import { FanqieAccountPlugin } from '../platform/FanqieAccountPlugin';
 import { VolumeKeyPlugin } from '../platform/VolumeKeyPlugin';
+import { LocalBooksPlugin } from '../platform/LocalBooksPlugin';
+import { ExportPlugin } from '../platform/ExportPlugin';
+import { PdfPlugin } from '../platform/PdfPlugin';
 
 export default class EntryAbility extends FlutterAbility {
   configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -22,6 +25,9 @@ export default class EntryAbility extends FlutterAbility {
     const documents = new DocumentPlugin(this.context)
     const windowPolicy = new WindowPolicy(this.context)
     plugins.add(documents)
+    plugins.add(new LocalBooksPlugin(this.context))
+    plugins.add(new ExportPlugin(this.context))
+    plugins.add(new PdfPlugin())
     plugins.add(new ReaderPlugin(this.context, documents, windowPolicy))
     plugins.add(new SystemTtsPlugin())
     plugins.add(new NativePlayerPlugin(this.context, windowPolicy))

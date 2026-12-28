@@ -22,12 +22,16 @@ class AudioDownloadTask {
     required this.title,
     required this.index,
     required this.status,
+    this.bookTitle = '',
+    this.cover = '',
     this.received = 0,
     this.total,
     this.error,
   });
 
   final String bookId;
+  final String bookTitle;
+  final String cover;
   final String itemId;
   final String toneId;
   final String title;
@@ -52,6 +56,8 @@ class AudioDownloadTask {
     bool clearTotal = false,
   }) => AudioDownloadTask(
     bookId: bookId,
+    bookTitle: bookTitle,
+    cover: cover,
     itemId: itemId,
     toneId: toneId,
     title: title,
@@ -103,6 +109,8 @@ class AudioDownloader extends ValueNotifier<List<AudioDownloadTask>> {
   final Map<String, _MutableTask> _tasks = {};
   final Map<String, _AudioRun> _runs = {};
   final Map<String, _AudioRun> _active = {};
+  final Set<String> _deletingBooks = {};
+  bool _clearingAll = false;
   bool _pumping = false;
 
   void updateConnectivity({required bool online, bool metered = false}) {
@@ -116,6 +124,10 @@ class AudioDownloader extends ValueNotifier<List<AudioDownloadTask>> {
   }) async {
     if (chapters.isEmpty) return;
     if (book.bookId.isEmpty) throw ArgumentError('Empty book id');
+    final containerKey = taskId(book.bookId, book.toneId);
+    if (_clearingAll || _deletingBooks.contains(containerKey)) {
+      throw StateError('该音频缓存正在清理');
+    }
     for (final chapter in chapters) {
       DownloadKey(DownloadKind.audio, chapter.itemId, book.toneId);
     }
@@ -133,6 +145,8 @@ class AudioDownloader extends ValueNotifier<List<AudioDownloadTask>> {
         task = _MutableTask(
           AudioDownloadTask(
             bookId: book.bookId,
+            bookTitle: book.title,
+            cover: book.cover,
             itemId: chapter.itemId,
             toneId: book.toneId,
             title: chapter.title,
@@ -146,6 +160,10 @@ class AudioDownloader extends ValueNotifier<List<AudioDownloadTask>> {
         if (task.snapshot.status == AudioDownloadStatus.paused ||
             task.snapshot.status == AudioDownloadStatus.failed ||
             task.snapshot.status == AudioDownloadStatus.completed) {
+          // Rejoin this batch only once its catalogue is prepared. Keep
+          // the persisted chapter index separate from scheduling order.
+          task.prepared = false;
+          task.priority = index;
           _resumeTask(task);
         }
       }
@@ -156,7 +174,11 @@ class AudioDownloader extends ValueNotifier<List<AudioDownloadTask>> {
       if (pending.any((entry) => identical(_tasks[entry.$1], entry.$2))) {
         await _store.ensureBook(book);
         for (final (key, task) in pending) {
-          if (identical(_tasks[key], task)) task.prepared = true;
+          if (!identical(_tasks[key], task)) continue;
+          task.prepared = true;
+          // A failed cancellation keeps its file reservation even when the
+          // old task is gone. A fresh enqueue must retry it just like resume.
+          if (_runs[key]?.settled == true) unawaited(_retryBlocked(key));
         }
       }
     } catch (error) {
@@ -185,16 +207,6 @@ class AudioDownloader extends ValueNotifier<List<AudioDownloadTask>> {
       if (key.startsWith('$itemId|')) return key;
     }
     return taskId(itemId, toneId);
-  }
-
-  void clearFinished() {
-    _tasks.removeWhere(
-      (key, task) =>
-          !_runs.containsKey(key) &&
-          (task.snapshot.status == AudioDownloadStatus.completed ||
-              task.snapshot.status == AudioDownloadStatus.failed),
-    );
-    _publish();
   }
 
   void pause(String itemId, {String toneId = ''}) =>
@@ -299,6 +311,70 @@ class AudioDownloader extends ValueNotifier<List<AudioDownloadTask>> {
     );
   }
 
+  /// Cancels an incomplete audio task without deleting already-completed
+  /// chapters in [_store].
+  Future<bool> cancelPending(String itemId, {required String toneId}) async {
+    final key = taskId(itemId, toneId);
+    final task = _tasks[key];
+    if (task == null ||
+        task.snapshot.status == AudioDownloadStatus.completed ||
+        _runs[key]?.stage == DownloadRunStage.committing ||
+        await _store.isDownloaded(itemId, toneId: toneId) ||
+        !identical(task, _tasks[key]) ||
+        task.snapshot.status == AudioDownloadStatus.completed ||
+        _runs[key]?.stage == DownloadRunStage.committing) {
+      return false;
+    }
+    await discardAndWait(itemId, toneId: toneId);
+    return true;
+  }
+
+  // Withdraw the entire batch before any I/O or listener can pump another
+  // item. Completed and already-committing files belong to the cache.
+  Future<void> cancelPendingBook(
+    String bookId, {
+    required String toneId,
+  }) async {
+    final cleanup = <Future<void>>[];
+    for (final entry in _tasks.entries.toList(growable: false)) {
+      final task = entry.value.snapshot;
+      if (task.bookId != bookId || task.toneId != toneId) continue;
+      final key = entry.key;
+      if (task.status == AudioDownloadStatus.completed ||
+          _runs[key]?.stage == DownloadRunStage.committing) {
+        _tasks.remove(key);
+        continue;
+      }
+      _reserveDiscard(
+        key,
+        DownloadKey(DownloadKind.audio, task.itemId, toneId),
+        pendingOnly: true,
+      );
+      cleanup.add(_waitDeletion(key));
+    }
+    _publish();
+    await Future.wait(cleanup);
+  }
+
+  /// Removes finished or failed task records from memory without deleting
+  /// cached audio files on disk.
+  void dismissFinished({String? bookId, String? toneId}) {
+    var removed = false;
+    for (final key in _tasks.keys.toList(growable: false)) {
+      final task = _tasks[key]!;
+      if (bookId != null && task.snapshot.bookId != bookId) continue;
+      if (toneId != null && task.snapshot.toneId != toneId) continue;
+      if (_runs.containsKey(key)) continue;
+      final status = task.snapshot.status;
+      if (status == AudioDownloadStatus.completed ||
+          status == AudioDownloadStatus.failed) {
+        _tasks.remove(key);
+        removed = true;
+      }
+    }
+    if (removed) _publish();
+  }
+
   // Install the deletion reservation before the first await. The run alone
   // writes its journal; discard waits for all submitted writes and cleanup.
   Future<void> discard(String itemId, {String toneId = ''}) {
@@ -328,21 +404,101 @@ class AudioDownloader extends ValueNotifier<List<AudioDownloadTask>> {
       return Future<void>.error(error, stack);
     }
     final key = taskId(itemId, resolvedTone);
+    _reserveDiscard(key, downloadKey);
+    _publish();
+    return Future<void>.value();
+  }
+
+  void _reserveDiscard(
+    String key,
+    DownloadKey downloadKey, {
+    bool pendingOnly = false,
+  }) {
     final task = _tasks.remove(key);
     final existing = _runs[key];
     final run = existing ?? _AudioRun(downloadKey, task);
     _runs[key] = run;
-    run.discard();
-    _publish();
+    run.discard(pendingOnly: pendingOnly);
     if (existing == null) {
       unawaited(_deleteIdle(key, run));
     } else if (run.settled) {
       unawaited(_retryCleanup(key, run));
     }
-    // The deletion reservation is installed synchronously. Cleanup continues
-    // in the background; _pump keeps a re-enqueued task waiting until the
-    // reservation is gone.
-    return Future<void>.value();
+  }
+
+  /// Discards one audio chapter and waits until its owned files/record settle.
+  /// Cache inventory deletion uses this before removing the parent book/tone.
+  Future<void> discardAndWait(String itemId, {String toneId = ''}) async {
+    var resolvedTone = toneId;
+    if (resolvedTone.isEmpty) {
+      for (final task in _tasks.values) {
+        if (task.snapshot.itemId == itemId) {
+          resolvedTone = task.snapshot.toneId;
+          break;
+        }
+      }
+    }
+    await discard(itemId, toneId: resolvedTone);
+    await _waitDeletion(taskId(itemId, resolvedTone));
+  }
+
+  /// Fences new tasks for one book and tone while existing work and files are
+  /// removed. [removeStore] runs before the fence is released.
+  Future<void> removeBookAndWait({
+    required String bookId,
+    required String toneId,
+    required Iterable<String> itemIds,
+    required Future<void> Function() removeStore,
+  }) async {
+    final containerKey = taskId(bookId, toneId);
+    if (_clearingAll || !_deletingBooks.add(containerKey)) {
+      throw StateError('该音频缓存正在清理');
+    }
+    try {
+      final ids = <String>{
+        ...itemIds,
+        // A cancelled batch hides commits before they enter the cache index.
+        for (final run in _runs.values)
+          if (run.task?.snapshot.bookId == bookId && run.key.toneId == toneId)
+            run.key.itemId,
+        for (final task in _tasks.values)
+          if (task.snapshot.bookId == bookId && task.snapshot.toneId == toneId)
+            task.snapshot.itemId,
+      };
+      for (final itemId in ids) {
+        await discardAndWait(itemId, toneId: toneId);
+      }
+      await removeStore();
+    } finally {
+      _deletingBooks.remove(containerKey);
+    }
+  }
+
+  /// Reserves the downloader while the complete audio owner is cleared.
+  Future<void> clearAllAndWait({
+    required Future<void> Function() removeStore,
+  }) async {
+    if (_clearingAll || _deletingBooks.isNotEmpty) {
+      throw StateError('音频缓存正在清理');
+    }
+    _clearingAll = true;
+    try {
+      final idsByTone = <String, Set<String>>{};
+      for (final task in _tasks.values) {
+        (idsByTone[task.snapshot.toneId] ??= {}).add(task.snapshot.itemId);
+      }
+      for (final run in _runs.values) {
+        (idsByTone[run.key.toneId] ??= {}).add(run.key.itemId);
+      }
+      for (final toneEntry in idsByTone.entries) {
+        for (final itemId in toneEntry.value) {
+          await discardAndWait(itemId, toneId: toneEntry.key);
+        }
+      }
+      await removeStore();
+    } finally {
+      _clearingAll = false;
+    }
   }
 
   Future<void> _deleteIdle(String key, _AudioRun run) async {
@@ -367,6 +523,7 @@ class AudioDownloader extends ValueNotifier<List<AudioDownloadTask>> {
           await _cleanup(run);
         }
         run.cleanupError = null;
+        if (identical(_runs[key], run)) _runs.remove(key);
         final task = _tasks[key];
         if (task != null && task.cleanupBlocked) {
           task.cleanupBlocked = false;
@@ -376,8 +533,12 @@ class AudioDownloader extends ValueNotifier<List<AudioDownloadTask>> {
                 : null,
             clearError: true,
           );
+          // The first cleanup attempt may have invalidated a replacement
+          // task that was already prepared while the old run was closing.
+          if (task.snapshot.status == AudioDownloadStatus.waiting) {
+            unawaited(_prepareForResume(key, task));
+          }
         }
-        if (identical(_runs[key], run)) _runs.remove(key);
       } catch (error) {
         run.cleanupError = error;
         rethrow;
@@ -472,7 +633,7 @@ class AudioDownloader extends ValueNotifier<List<AudioDownloadTask>> {
               _runs.containsKey(entry.key)) {
             continue;
           }
-          if (next == null || task.snapshot.index < next.snapshot.index) {
+          if (next == null || task.priority < next.priority) {
             next = task;
           }
         }
@@ -538,21 +699,23 @@ class AudioDownloader extends ValueNotifier<List<AudioDownloadTask>> {
         while (true) {
           _check(key, run);
           try {
-            final source = await _resolve(
-              task.snapshot.bookId,
-              run.key.itemId,
-              run.key.toneId,
+            final source = await run.resolve(
+              () => _resolve(
+                task.snapshot.bookId,
+                run.key.itemId,
+                run.key.toneId,
+              ),
             );
             _check(key, run);
             if (source.itemId != run.key.itemId ||
                 source.toneId != run.key.toneId) {
-              throw const DownloadTransferFailure('取流结果与章节不匹配');
+              throw const DownloadTransferFailure.permanent('取流结果与章节不匹配');
             }
             final uri = Uri.tryParse(source.url);
             if (uri == null ||
                 (uri.scheme != 'https' && uri.scheme != 'http') ||
                 uri.host.isEmpty) {
-              throw const DownloadTransferFailure('该章没有可下载的音频地址');
+              throw const DownloadTransferFailure.permanent('该章没有可下载的音频地址');
             }
             await transferDownload(
               run: run,
@@ -589,16 +752,19 @@ class AudioDownloader extends ValueNotifier<List<AudioDownloadTask>> {
               rethrow;
             }
             _check(key, run);
-            final reason = error is Exception
-                ? audioDownloadFailureReason(error)
-                : '$error';
-            if (reason == 'stale-url' && !refreshed) {
+            final failure = DownloadTransferFailure.fromError(
+              error,
+              statusCode: error is ApiException ? error.statusCode : null,
+            );
+            if (failure.disposition ==
+                    DownloadFailureDisposition.refreshSource &&
+                !refreshed) {
               refreshed = true;
               continue;
             }
             if (++attempt >= _maxAttempts ||
-                !isRetryableAudioDownloadFailure(reason)) {
-              throw DownloadTransferFailure(reason);
+                failure.disposition == DownloadFailureDisposition.stop) {
+              throw failure;
             }
             await Future<void>.delayed(Duration(milliseconds: 900 * attempt));
             _check(key, run);
@@ -649,7 +815,7 @@ class AudioDownloader extends ValueNotifier<List<AudioDownloadTask>> {
     }
     if (run.cleanupError != null) _markCleanupBlocked(key, run.cleanupError!);
     run.settle();
-    _publish();
+    if (_tasks.containsKey(key)) _publish();
     if (_tasks[key]?.snapshot.status == AudioDownloadStatus.completed &&
         !_runs.containsKey(key)) {
       unawaited(_forgetRemovedDownloads(onlyKey: key));
@@ -679,7 +845,7 @@ class AudioDownloader extends ValueNotifier<List<AudioDownloadTask>> {
             finalLength != cached.bytes ||
             cached.bytes <= 0 ||
             partLength != null) {
-          throw const DownloadTransferFailure('已下载记录与文件冲突');
+          throw const DownloadTransferFailure.permanent('已下载记录与文件冲突');
         }
         run.completedBytes = cached.bytes;
         run.stage = DownloadRunStage.committing;
@@ -687,25 +853,25 @@ class AudioDownloader extends ValueNotifier<List<AudioDownloadTask>> {
         return true;
       }
       if (finalLength != null) {
-        throw const DownloadTransferFailure('未登记的终稿文件冲突');
+        throw const DownloadTransferFailure.permanent('未登记的终稿文件冲突');
       }
       return false;
     }
     final identity = entry.identity!;
     if (identity.containerId != run.task!.snapshot.bookId) {
-      throw const DownloadTransferFailure('断点记录与目录不匹配');
+      throw const DownloadTransferFailure.permanent('断点记录与目录不匹配');
     }
     final full = entry.stage != DownloadResumeStage.receiving;
     if (!full) {
       if (cached != null || finalLength != null) {
-        throw const DownloadTransferFailure('断点记录与已下载文件冲突');
+        throw const DownloadTransferFailure.permanent('断点记录与已下载文件冲突');
       }
       return false;
     }
     if ((partLength == null) == (finalLength == null) ||
         (partLength ?? finalLength) != identity.total ||
         (cached != null && !entry.matchesAudio(cached, files.finalFile.path))) {
-      throw const DownloadTransferFailure('断点恢复文件或记录冲突');
+      throw const DownloadTransferFailure.permanent('断点恢复文件或记录冲突');
     }
     run.ownsFinal = finalLength != null;
     if (cached != null && finalLength != null) {
@@ -716,7 +882,9 @@ class AudioDownloader extends ValueNotifier<List<AudioDownloadTask>> {
       await _journal.remove(run.key);
       return true;
     }
-    if (cached != null) throw const DownloadTransferFailure('已登记记录缺少终稿');
+    if (cached != null) {
+      throw const DownloadTransferFailure.permanent('已登记记录缺少终稿');
+    }
     await _commit(key, run);
     return true;
   }
@@ -736,10 +904,10 @@ class AudioDownloader extends ValueNotifier<List<AudioDownloadTask>> {
     if (!run.ownsFinal) {
       final total = ready.identity!.total;
       if (await files.length(files.finalFile) != null) {
-        throw const DownloadTransferFailure('提交终稿文件冲突');
+        throw const DownloadTransferFailure.permanent('提交终稿文件冲突');
       }
       if (await files.length(files.part) != total) {
-        throw const DownloadTransferFailure('提交半成品文件长度冲突');
+        throw const DownloadTransferFailure.permanent('提交半成品文件长度冲突');
       }
       await commitAudioDownload(
         partFile: files.part,
@@ -751,7 +919,7 @@ class AudioDownloader extends ValueNotifier<List<AudioDownloadTask>> {
       run.ownsFinal = true;
     }
     if (await files.length(files.finalFile) != ready.identity!.total) {
-      throw const DownloadTransferFailure('提交终稿文件长度冲突');
+      throw const DownloadTransferFailure.permanent('提交终稿文件长度冲突');
     }
     final promoted = ready.at(DownloadResumeStage.promoted);
     await _journal.write(promoted);
@@ -762,7 +930,7 @@ class AudioDownloader extends ValueNotifier<List<AudioDownloadTask>> {
     );
     if (existing != null &&
         !promoted.matchesAudio(existing, files.finalFile.path)) {
-      throw const DownloadTransferFailure('提交遇到其他下载记录，已保留');
+      throw const DownloadTransferFailure.permanent('提交遇到其他下载记录，已保留');
     }
     await _store.saveChapter(promoted.audioChapter(files.finalFile.path));
 
@@ -773,6 +941,13 @@ class AudioDownloader extends ValueNotifier<List<AudioDownloadTask>> {
   Future<void> _cleanup(_AudioRun run) async {
     run.stage = DownloadRunStage.cleaning;
     run.entry ??= await _journal.read(run.key);
+    if (run.preserveCached) {
+      final skip =
+          await _store.isDownloaded(run.key.itemId, toneId: run.key.toneId) ||
+          !await run.hasPartialDownload(_store.directory);
+      // A concurrent explicit deletion can supersede cancellation.
+      if (skip && run.preserveCached) return;
+    }
     var entry =
         run.entry ??
         DownloadResumeEntry(run.key, DownloadResumeStage.discarding);
@@ -799,7 +974,7 @@ class AudioDownloader extends ValueNotifier<List<AudioDownloadTask>> {
     if (marker.record != null &&
         cached != null &&
         !marker.matchesAudio(cached, files.finalFile.path)) {
-      throw const DownloadTransferFailure('放弃清理遇到其他下载记录，已保留');
+      throw const DownloadTransferFailure.permanent('放弃清理遇到其他下载记录，已保留');
     }
     if ((finalOwned &&
             finalLength != null &&
@@ -807,10 +982,10 @@ class AudioDownloader extends ValueNotifier<List<AudioDownloadTask>> {
         (partLength != null &&
             finalLength != null &&
             marker.identity != null)) {
-      throw const DownloadTransferFailure('放弃清理遇到冲突文件，已保留');
+      throw const DownloadTransferFailure.permanent('放弃清理遇到冲突文件，已保留');
     }
     if (!finalOwned && finalLength != null && marker.identity != null) {
-      throw const DownloadTransferFailure('放弃清理遇到不属于本轮的终稿，已保留');
+      throw const DownloadTransferFailure.permanent('放弃清理遇到不属于本轮的终稿，已保留');
     }
     if (marker.record != null || cached == null) {
       await _store.removeChapter(run.key.itemId, toneId: run.key.toneId);
@@ -818,7 +993,9 @@ class AudioDownloader extends ValueNotifier<List<AudioDownloadTask>> {
         run.key.itemId,
         toneId: run.key.toneId,
       );
-      if (remaining != null) throw const DownloadTransferFailure('下载记录未清除');
+      if (remaining != null) {
+        throw const DownloadTransferFailure.permanent('下载记录未清除');
+      }
     }
     if (finalOwned) await files.delete(files.finalFile);
     await files.delete(files.part);
@@ -835,7 +1012,8 @@ class AudioDownloader extends ValueNotifier<List<AudioDownloadTask>> {
 }
 
 class _MutableTask {
-  _MutableTask(this.snapshot, this.catalogue);
+  _MutableTask(this.snapshot, this.catalogue) : priority = snapshot.index;
+  int priority;
   AudioDownloadTask snapshot;
   final CachedAudioBook catalogue;
   int generation = 0;

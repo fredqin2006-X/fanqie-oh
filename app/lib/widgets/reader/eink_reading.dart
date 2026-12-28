@@ -34,8 +34,13 @@ int einkEffectiveFontWeight({required bool eink, required int fontWeight}) {
 /// （4-bit，KOReader 等墨水屏阅读器的常用做法）：纯灰度去掉彩色量化噪点，
 /// 抖动保留照片/插图的渐变层次，比面板自己量化更干净。
 /// 只动 RGB 三通道，Alpha 原样保留；输入长度必须是 width * height * 4。
-Uint8List einkDitherPixels(Uint8List rgba, int width, int height) {
-  final out = Uint8List.fromList(rgba);
+Uint8List einkDitherPixels(
+  Uint8List rgba,
+  int width,
+  int height, {
+  bool inPlace = false,
+}) {
+  final out = inPlace ? rgba : Uint8List.fromList(rgba);
   const levels = 16;
   const step = 255.0 / (levels - 1);
   // 误差扩散按行处理：把当前像素量化后，把误差按 7/16、3/16、5/16、1/16
@@ -53,9 +58,7 @@ Uint8List einkDitherPixels(Uint8List rgba, int width, int height) {
       gray += currentRow[x];
       final quantized = (gray / step).round().clamp(0, levels - 1) * step;
       final err = gray - quantized;
-      out[i] = quantized.round();
-      out[i + 1] = quantized.round();
-      out[i + 2] = quantized.round();
+      out[i] = out[i + 1] = out[i + 2] = quantized.round();
       if (x + 1 < width) currentRow[x + 1] += err * 7 / 16;
       if (y + 1 < height) {
         if (x > 0) nextRow[x - 1] += err * 3 / 16;

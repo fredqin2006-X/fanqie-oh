@@ -110,6 +110,28 @@ void main() {
     expect(result.disableAnimations, isTrue);
   });
 
+  testWidgets('mounted shelf reacts immediately to e-ink toggles', (
+    tester,
+  ) async {
+    final samples = <_Snapshot>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ShelfPerformanceScope(
+          shelf3d: true,
+          child: _Probe(onRead: samples.add),
+        ),
+      ),
+    );
+    expect(samples.last.shelf3d, isTrue);
+    einkModeNotifier.value = true;
+    await tester.pump();
+    expect(samples.last.shelf3d, isFalse);
+    expect(samples.last.disableAnimations, isTrue);
+    einkModeNotifier.value = false;
+    await tester.pump();
+    expect(samples.last.shelf3d, isTrue);
+  });
+
   testWidgets('reduceMotion 透传', (tester) async {
     final result = await pumpScope(tester, shelf3d: true, reduceMotion: true);
     expect(result.reduceMotion, isTrue);

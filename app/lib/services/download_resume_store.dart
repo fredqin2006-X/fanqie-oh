@@ -6,9 +6,8 @@ import 'package:hive_ce/hive.dart';
 
 import 'audio_download_store.dart';
 import 'drama_download_store.dart';
-import 'encrypted_hive.dart';
 import 'episode_source_cache.dart';
-import 'secure_key_provider.dart';
+import 'app_hive.dart';
 
 enum DownloadKind { audio, drama }
 
@@ -309,21 +308,19 @@ class DownloadResumeEntry {
 }
 
 class DownloadResumeStore {
-  DownloadResumeStore({HiveInterface? hive, this.keys}) : _hive = hive ?? Hive;
+  DownloadResumeStore({HiveInterface? hive}) : _hive = hive ?? Hive;
 
   /// In-memory journal for callers that provide a non-Hive download store.
   ///
   /// Production uses [instance] so a process restart can recover a `.part`
-  /// file. Tests and other ephemeral stores do not have an encrypted Hive box,
-  /// so they must not fall through to the global journal (which would try to
-  /// open it without the store's key provider).
-  DownloadResumeStore.memory() : _hive = null, keys = null;
+  /// file. Tests and other ephemeral stores must not fall through to the
+  /// global persistent journal.
+  DownloadResumeStore.memory() : _hive = null;
 
   static final instance = DownloadResumeStore();
   static const _name = 'download_resume_v1';
   static const _qualityHeightMarker = '__quality_height_v1';
   final HiveInterface? _hive;
-  final SecureKeyProvider? keys;
   final Map<String, DownloadResumeEntry> _memoryEntries = {};
   Future<void> _writes = Future<void>.value();
 
@@ -335,12 +332,7 @@ class DownloadResumeStore {
 
   Future<T> _serialize<T>(Future<T> Function(Box<dynamic>) action) {
     final operation = _writes.then((_) async {
-      final box = await EncryptedHive.openBox<dynamic>(
-        _hive!,
-        _name,
-        keys: keys,
-        requireEncryption: true,
-      );
+      final box = await AppHive.openBox<dynamic>(_hive!, _name);
       await _migrateQualityHeights(box);
       return action(box);
     });

@@ -1,11 +1,15 @@
 import 'ai_budget.dart';
 import 'ai_client.dart';
 import 'ai_credentials.dart';
+import 'ai_feedback.dart';
 import 'ai_models.dart';
 import 'ai_prompt.dart';
+import 'ai_punctuation.dart';
+import 'ai_reader_comments.dart';
 import 'ai_request_foreground.dart';
 import 'ai_settings.dart';
 import 'ai_store.dart';
+import 'ai_text_quality.dart';
 
 class AiPromptService {
   AiPromptService({
@@ -32,14 +36,34 @@ class AiPromptService {
     return records;
   }
 
-  Future<String> previewSystemPrompt(String bookId) async {
+  /// 与真实校对请求同一套组装逻辑，把重复检测、标点检查和读者反馈这三段
+  /// 程序控制的内容也一起渲染出来。
+  ///
+  /// 预览页没有具体章节时，用它传进来的 [paragraphs] 生成重复/标点线索；
+  /// 不传则显示这两段的空线索占位。和真实请求保持一致：只有传入了非空
+  /// [comments] 才会渲染【读者反馈】段，没有评论时系统提示词里不带该段。
+  Future<String> previewSystemPrompt(
+    String bookId, {
+    List<String>? paragraphs,
+    List<AiReaderComment>? comments,
+  }) async {
     final effective = _settings.resolve(bookId);
     final provider = _settings.provider(effective.providerId);
     final resolved = _settings.resolvedPrompt(bookId);
+    final body = paragraphs ?? const <String>[];
     return aiBuildSystemPrompt(
       behaviorPrompt: resolved.text,
       outputMode: provider?.outputMode ?? AiOutputMode.jsonObject,
       restoreCensoredWords: resolved.restoreCensoredWords,
+      repeatSegment: aiBuildRepeatCheckPrompt(
+        aiRepeatHintLines(analyzeAiTextQuality(body)),
+      ),
+      punctuationSegment: aiBuildPunctuationCheckPrompt(
+        aiPunctuationHintLines(analyzeAiPunctuation(body)),
+      ),
+      commentSegment: comments == null || comments.isEmpty
+          ? null
+          : aiBuildReaderCommentPrompt(comments),
     );
   }
 
@@ -102,8 +126,18 @@ class AiPromptService {
     if (_settings.device.deviceDisabled) {
       throw const AiNetworkException('DEVICE_DISABLED', '本机已停用 AI 请求');
     }
-    if (!_settings.device.cloudConsent) {
-      throw const AiNetworkException('NO_CONSENT', '还没有同意云端正文传输');
+    if (!_settings.device.hasCloudConsent) {
+      throw AiNetworkException(
+        'NO_CONSENT',
+        _settings.device.cloudConsentBlockedReason ?? '需要同意上传章节正文与读者评论',
+      );
+    }
+    final usableFeedback = aiFeedbackCasesForPromptOptimization(feedback);
+    if (usableFeedback.isEmpty) {
+      throw const AiNetworkException(
+        'NO_PROMPT_FEEDBACK',
+        '没有可用于提示词优化的反馈：读者评论来源的反馈不会发给云端',
+      );
     }
     final budget = await AiBudgetService.instance.check(
       bookId: bookId,
@@ -127,7 +161,10 @@ class AiPromptService {
     if (key == null) {
       throw const AiNetworkException('MISSING_KEY', '还没有填写 API Key');
     }
-    final foreground = await AiRequestForeground.acquire();
+    final foreground = await AiRequestForeground.acquire(
+      title: 'AI 提示词优化',
+      bookId: bookId,
+    );
     try {
       final started = DateTime.now();
       final requestId =
@@ -147,7 +184,7 @@ class AiPromptService {
           reserved.reason ?? '预算已用完',
         );
       }
-      final samples = feedback
+      final samples = usableFeedback
           .take(30)
           .map((f) {
             return '类型：${f.kind.label}\n'
@@ -164,7 +201,9 @@ class AiPromptService {
         bookId: bookId,
         chapterId: '',
         canonicalHash: '',
-        configSnapshotHash: _hash(_settings.resolvedPrompt(bookId).text),
+        configSnapshotHash: aiIntegrityHash(
+          _settings.resolvedPrompt(bookId).text,
+        ),
         state: AiRunState.running,
         attemptCount: 0,
         formalEligible: false,
@@ -188,6 +227,7 @@ class AiPromptService {
       }
       AiProviderResponse response;
       try {
+        foreground.update('正在生成提示词…');
         response = await _client.complete(
           profile: provider,
           apiKey: key,
@@ -253,7 +293,9 @@ class AiPromptService {
             bookId: bookId,
             chapterId: '',
             canonicalHash: '',
-            configSnapshotHash: _hash(_settings.resolvedPrompt(bookId).text),
+            configSnapshotHash: aiIntegrityHash(
+              _settings.resolvedPrompt(bookId).text,
+            ),
             state: AiRunState.failed,
             attemptCount: 1,
             formalEligible: false,
@@ -291,7 +333,9 @@ class AiPromptService {
           bookId: bookId,
           chapterId: '',
           canonicalHash: '',
-          configSnapshotHash: _hash(_settings.resolvedPrompt(bookId).text),
+          configSnapshotHash: aiIntegrityHash(
+            _settings.resolvedPrompt(bookId).text,
+          ),
           state: AiRunState.success,
           attemptCount: 1,
           formalEligible: false,
@@ -306,9 +350,10 @@ class AiPromptService {
         bookId: bookId,
         body: body,
         feedbackRevisions: {
-          for (final f in feedback) f.feedbackId: f.caseRevision,
+          for (final f in usableFeedback) f.feedbackId: f.caseRevision,
         },
       );
+      foreground.finish();
       return candidate;
     } finally {
       await foreground.release();
@@ -334,7 +379,7 @@ class AiPromptService {
         revision: (previous.isEmpty ? 0 : previous.first.revision) + 1,
         source: 'adopted',
         text: candidate.body,
-        hash: _hash(candidate.body),
+        hash: aiIntegrityHash(candidate.body),
         parentId: previous.isEmpty
             ? candidate.basePromptId
             : previous.first.promptId,
@@ -355,18 +400,6 @@ class AiPromptService {
     );
   }
 
-  Future<void> restoreInherit(String bookId) =>
-      _settings.clearBookOverride(bookId, 'behaviorPrompt');
-
-  Future<void> restoreFactory(String bookId) => _settings.setBookOverride(
-    bookId,
-    'behaviorPrompt',
-    kAiDefaultBehaviorPrompt,
-  );
-
-  Future<void> setGlobalPrompt(String? text) =>
-      _settings.saveGlobal(_settings.global.copyWith(behaviorPrompt: text));
-
   AiNetworkException? _liveGate(String bookId) {
     final live = _settings.resolve(bookId);
     if (!live.enabled) {
@@ -375,18 +408,12 @@ class AiPromptService {
     if (_settings.device.deviceDisabled) {
       return const AiNetworkException('DEVICE_DISABLED', '本机已停用 AI 请求');
     }
-    if (!_settings.device.cloudConsent) {
-      return const AiNetworkException('NO_CONSENT', '还没有同意云端正文传输');
+    if (!_settings.device.hasCloudConsent) {
+      return AiNetworkException(
+        'NO_CONSENT',
+        _settings.device.cloudConsentBlockedReason ?? '需要同意上传章节正文与读者评论',
+      );
     }
     return null;
-  }
-
-  static String _hash(String value) {
-    var hash = 2166136261;
-    for (final code in value.codeUnits) {
-      hash ^= code;
-      hash = (hash * 16777619) & 0x7fffffff;
-    }
-    return hash.toRadixString(16);
   }
 }

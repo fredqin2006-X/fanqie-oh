@@ -218,7 +218,7 @@ void main() {
     expect(footer.style?.color, isNot(scheme.onSurface));
   });
 
-  testWidgets('results default to the list layout without a saved preference', (
+  testWidgets('results default to the cover grid without a saved preference', (
     tester,
   ) async {
     SharedPreferences.setMockInitialValues({});
@@ -233,7 +233,7 @@ void main() {
               return [
                 SearchTab(
                   title: '综合',
-                  items: [_item('one', '列表作品')],
+                  items: [_item('one', '宫格作品')],
                   hasMore: false,
                 ),
               ];
@@ -242,8 +242,8 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(searchGridTiles, findsNothing);
-    expect(find.text('列表作品'), findsOneWidget);
+    expect(searchGridTiles, findsOneWidget);
+    expect(find.text('宫格作品'), findsOneWidget);
   });
 }
 

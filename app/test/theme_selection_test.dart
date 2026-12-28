@@ -8,7 +8,10 @@ import 'package:fqapp/services/app_style_tokens.dart';
 import 'package:fqapp/services/app_theme.dart';
 import 'package:fqapp/services/app_theme_style.dart';
 import 'package:fqapp/services/reader_preferences.dart';
+import 'package:fqapp/services/theme_package.dart';
 import 'package:fqapp/widgets/reader/reader_theme.dart';
+import 'package:fqapp/widgets/shell_dock.dart';
+import 'package:fqapp/widgets/theme_package_dock.dart';
 import 'package:fqapp/widgets/wenku/wenku_ui.dart';
 
 void main() {
@@ -49,6 +52,301 @@ void main() {
       expect(eink.extension<AppStyleTokens>()?.style, style);
     }
   });
+
+  testWidgets(
+    'package dock stays bounded in Scaffold and maps visible tabs to shell indices',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(360, 640));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      for (final floating in [false, true]) {
+        for (final showDrama in [false, true]) {
+          final selections = <int>[];
+          final package = _presentationPackage(
+            ThemePresentation(
+              dock: ThemeDockSpec(floating: floating, bottomInset: 40),
+            ),
+          );
+          await tester.pumpWidget(
+            MaterialApp(
+              theme: AppTheme.createTheme(Brightness.light, package: package),
+              builder: (context, child) => MediaQuery(
+                data: MediaQuery.of(context).copyWith(
+                  padding: const EdgeInsets.only(bottom: 24),
+                  viewPadding: const EdgeInsets.only(bottom: 24),
+                ),
+                child: child!,
+              ),
+              home: Scaffold(
+                body: const SizedBox.expand(key: ValueKey('dock-page-body')),
+                bottomNavigationBar: ShellDock(
+                  selectedIndex: 2,
+                  onSelected: selections.add,
+                  showDrama: showDrama,
+                  overVideo: false,
+                  staticMaterial: true,
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+          expect(find.byType(ThemePackageDock), findsOneWidget);
+          final dock = tester.getRect(find.byType(ThemePackageDock));
+          final body = tester.getRect(
+            find.byKey(const ValueKey('dock-page-body')),
+          );
+          expect(dock.height, lessThan(160));
+          expect(dock.bottom, 640);
+          expect(body.height, greaterThan(480));
+          expect(body.bottom, dock.top);
+          expect(find.text('短剧'), showDrama ? findsOneWidget : findsNothing);
+          expect(
+            tester.widget<Text>(find.text('书架')).style?.fontWeight,
+            FontWeight.w700,
+          );
+          final labels = ['首页', if (showDrama) '短剧', '书架', '我的'];
+          for (final label in labels) {
+            await tester.tap(find.text(label));
+            await tester.pumpAndSettle();
+          }
+          expect(selections, showDrama ? [0, 1, 2, 3] : [0, 2, 3]);
+          expect(tester.takeException(), isNull);
+        }
+      }
+    },
+  );
+
+  testWidgets('package navigation icon family reaches the real shell dock', (
+    tester,
+  ) async {
+    final package = _presentationPackage(
+      const ThemePresentation(
+        navigation: ThemeNavigationSpec(iconSet: 'rounded'),
+      ),
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.createTheme(Brightness.light, package: package),
+        home: Scaffold(
+          body: const SizedBox.expand(),
+          bottomNavigationBar: ShellDock(
+            selectedIndex: 0,
+            onSelected: (_) {},
+            showDrama: true,
+            overVideo: false,
+            staticMaterial: true,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byIcon(Icons.home_rounded), findsOneWidget);
+    expect(find.byIcon(Icons.movie_rounded), findsOneWidget);
+    expect(find.byIcon(Icons.video_library_rounded), findsOneWidget);
+    expect(find.byIcon(Icons.person_rounded), findsOneWidget);
+    expect(find.byIcon(Icons.home_outlined), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+    'floating dock position and plate opacity change while rendered labels stay opaque',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1024, 600));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final bounds = <Rect>[];
+      final alpha = <double>[];
+      for (final spec in [
+        const ThemeDockSpec(position: 'left', opacity: .25),
+        const ThemeDockSpec(position: 'right', opacity: .25),
+        const ThemeDockSpec(position: 'right', opacity: .85),
+      ]) {
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.createTheme(
+              Brightness.light,
+              package: _presentationPackage(ThemePresentation(dock: spec)),
+            ),
+            home: Scaffold(
+              body: const SizedBox.expand(),
+              bottomNavigationBar: ShellDock(
+                selectedIndex: 0,
+                onSelected: (_) {},
+                showDrama: true,
+                overVideo: false,
+                staticMaterial: true,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final plate = find.byKey(const ValueKey('theme-package-dock'));
+        bounds.add(tester.getRect(plate));
+        alpha.add(tester.widget<Material>(plate).color!.a);
+        for (final label in ['首页', '短剧', '书架', '我的']) {
+          final text = find.text(label);
+          final richText = tester.widget<RichText>(
+            find.descendant(of: text, matching: find.byType(RichText)),
+          );
+          final renderedStyle = (richText.text as TextSpan).style!;
+          expect(renderedStyle.color!.a, 1);
+          for (final element
+              in find
+                  .ancestor(of: text, matching: find.byType(Opacity))
+                  .evaluate()) {
+            expect((element.widget as Opacity).opacity, 1);
+          }
+          for (final element
+              in find
+                  .ancestor(of: text, matching: find.byType(FadeTransition))
+                  .evaluate()) {
+            expect((element.widget as FadeTransition).opacity.value, 1);
+          }
+        }
+        expect(tester.takeException(), isNull);
+      }
+      expect(bounds.every((rect) => rect.width <= 336), isTrue);
+      expect(bounds[0].left, lessThan(32));
+      expect(bounds[1].right, greaterThan(992));
+      expect(bounds[1].left - bounds[0].left, greaterThan(400));
+      expect(bounds[2], bounds[1]);
+      expect(alpha[0], closeTo(.25, .01));
+      expect(alpha[1], closeTo(.25, .01));
+      expect(alpha[2], closeTo(.85, .01));
+    },
+  );
+
+  testWidgets(
+    'nested Wenku renders custom presentation while e-ink removes it from the app and nested theme',
+    (tester) async {
+      final package = _presentationPackage(
+        const ThemePresentation(
+          dayBackground: ThemeBackgroundSpec(blur: 6, dim: .4),
+          dock: ThemeDockSpec(position: 'right', opacity: .6),
+          typography: ThemeTypographySpec(fontFamily: 'Home Serif'),
+        ),
+      );
+      for (final eink in [false, true]) {
+        einkModeNotifier.value = eink;
+        final appTheme = AppTheme.createTheme(
+          Brightness.dark,
+          einkMode: eink,
+          package: package,
+        );
+        ThemeData? nested;
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: appTheme,
+            home: WenkuScope(
+              entrance: false,
+              child: Builder(
+                builder: (context) {
+                  nested = Theme.of(context);
+                  return Scaffold(
+                    body: const Card(
+                      key: ValueKey('nested-package-card'),
+                      child: Text('Wenku 自定义主题'),
+                    ),
+                    bottomNavigationBar: ShellDock(
+                      selectedIndex: 0,
+                      onSelected: (_) {},
+                      overVideo: false,
+                      staticMaterial: true,
+                    ),
+                  );
+                },
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        if (eink) {
+          expect(appTheme.extension<ThemePresentation>(), isNull);
+          expect(appTheme.extension<ThemeColors>(), isNull);
+          expect(nested!.extension<ThemePresentation>(), isNull);
+          expect(nested!.extension<ThemeColors>(), isNull);
+          expect(nested!.brightness, Brightness.light);
+          expect(nested!.colorScheme.onSurface, Colors.black);
+          expect(find.byType(ThemePackageDock), findsNothing);
+        } else {
+          expect(
+            nested!.extension<ThemePresentation>(),
+            same(appTheme.extension<ThemePresentation>()),
+          );
+          expect(nested!.extension<ThemePresentation>()!.dayBackground.blur, 6);
+          expect(
+            nested!.extension<ThemePresentation>()!.dock.position,
+            'right',
+          );
+          expect(nested!.textTheme.bodyMedium?.fontFamily, 'Home Serif');
+          expect(nested!.extension<ThemeColors>()?.accent, package.dark.accent);
+          final cardMaterial = tester.widget<Material>(
+            find
+                .descendant(
+                  of: find.byKey(const ValueKey('nested-package-card')),
+                  matching: find.byType(Material),
+                )
+                .first,
+          );
+          expect(cardMaterial.color, package.dark.card);
+          expect(find.byType(ThemePackageDock), findsOneWidget);
+        }
+        expect(tester.takeException(), isNull);
+      }
+    },
+  );
+
+  test(
+    'presentation editing preserves nested future keys and clears a background path',
+    () {
+      final original = <String, dynamic>{
+        'futureNamespace': {'enabled': true},
+        'presentation': {
+          'futureLayout': {'spacing': 12},
+          'dayBackground': {
+            'path': '/old/background.png',
+            'blur': 9,
+            'futureTint': {'strength': .3},
+          },
+          'nightBackground': {'path': '/kept/night.png'},
+          'dock': {
+            'position': 'left',
+            'futureBorder': {'width': 2},
+          },
+          'typography': {
+            'futureFontOptions': ['a', 'b'],
+          },
+        },
+      };
+      final edited = ThemePresentation.fromJson(original)
+          .copyWith(
+            dayBackground: const ThemeBackgroundSpec(blur: 2, dim: .25),
+            dock: const ThemeDockSpec(bottomInset: 12),
+          )
+          .mergeExtensions(original);
+      final presentation = edited['presentation'] as Map;
+      final background = presentation['dayBackground'] as Map;
+      expect(background.containsKey('path'), isTrue);
+      expect(background['path'], isNull);
+      expect(background['blur'], 2);
+      expect(background['futureTint'], {'strength': .3});
+      expect(
+        (presentation['nightBackground'] as Map)['path'],
+        '/kept/night.png',
+      );
+      expect((presentation['dock'] as Map)['futureBorder'], {'width': 2});
+      expect((presentation['dock'] as Map)['bottomInset'], 12);
+      expect((presentation['typography'] as Map)['futureFontOptions'], [
+        'a',
+        'b',
+      ]);
+      expect(presentation['futureLayout'], {'spacing': 12});
+      expect(edited['futureNamespace'], {'enabled': true});
+      expect(
+        ((original['presentation'] as Map)['dayBackground'] as Map)['path'],
+        '/old/background.png',
+      );
+    },
+  );
 
   test('reader paper colours survive app style changes', () {
     for (final preset in ReaderThemePreset.values) {
@@ -264,7 +562,7 @@ void main() {
     },
   );
 
-  testWidgets('settings exposes a direct theme route', (tester) async {
+  testWidgets('settings appearance exposes the theme route', (tester) async {
     await tester.pumpWidget(
       MaterialApp(
         theme: AppTheme.createTheme(Brightness.light),
@@ -272,7 +570,9 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('settings-entry-主题')));
+    await tester.tap(find.byKey(const ValueKey('settings-entry-外观与显示')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('主题风格'));
     await tester.pumpAndSettle();
     expect(find.byType(ThemePage), findsOneWidget);
     expect(find.byKey(const ValueKey('theme-choice-classic')), findsOneWidget);
@@ -397,6 +697,29 @@ void main() {
     });
   }
 }
+
+ThemePackage _presentationPackage(ThemePresentation presentation) =>
+    ThemePackage(
+      id: 'custom.presentation-render-test',
+      name: '渲染测试',
+      baseStyle: AppThemeStyle.minimal,
+      light: const ThemeColors(
+        accent: Color(0xff356952),
+        background: Color(0xffeef3ed),
+        card: Color(0xfffafcf8),
+        text: Color(0xff20372b),
+        muted: Color(0xff526a5b),
+      ),
+      dark: const ThemeColors(
+        accent: Color(0xff93c9aa),
+        background: Color(0xff14231b),
+        card: Color(0xff213329),
+        text: Color(0xffe6f0e8),
+        muted: Color(0xffa2bbaa),
+      ),
+      radius: 14,
+      extensions: {'presentation': presentation.toJson()},
+    );
 
 Widget _app(ValueNotifier<AppThemeStyle> style, Widget child) =>
     ValueListenableBuilder<AppThemeStyle>(

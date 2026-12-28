@@ -75,7 +75,7 @@ ImportedBook? _importedBookFromManifest(
       Chapter(
         itemId: id,
         title: value['title']?.toString() ?? '第${chapters.length + 1}章',
-        volumeName: '',
+        volumeName: value['volumeName']?.toString() ?? '',
       ),
     );
     files.add(file);
@@ -90,6 +90,18 @@ ImportedBook? _importedBookFromManifest(
   final coverFile = RegExp(_coverFilePattern).hasMatch(rawCover)
       ? rawCover
       : null;
+  String? optionalString(String key) {
+    final v = raw[key];
+    return v is String && v.isNotEmpty ? v : null;
+  }
+
+  final rawSourceFile = optionalString('sourceFile');
+  final sourceFile = rawSourceFile == 'source.txt' ? rawSourceFile : null;
+  final rawOriginalSourceFile = optionalString('originalSourceFile');
+  final originalSourceFile = rawOriginalSourceFile == 'original.txt'
+      ? rawOriginalSourceFile
+      : null;
+  final rawLen = raw['sourceByteLength'];
   return ImportedBook._(
     id: expectedId,
     title: title,
@@ -100,6 +112,14 @@ ImportedBook? _importedBookFromManifest(
     ),
     directory: directory,
     coverFile: coverFile,
+    sourceFile: sourceFile,
+    originalSourceFile: originalSourceFile,
+    tocRuleId: optionalString('tocRuleId'),
+    tocRuleName: optionalString('tocRuleName'),
+    tocRulePattern: optionalString('tocRulePattern'),
+    sourceSha256: optionalString('sourceSha256'),
+    sourceByteLength: rawLen is num && rawLen.isFinite ? rawLen.toInt() : null,
+    sourceFileName: optionalString('sourceFileName'),
     chapters: chapters,
     chapterFiles: files,
   );

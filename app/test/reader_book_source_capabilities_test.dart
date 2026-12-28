@@ -14,9 +14,9 @@ import 'package:fqapp/pages/shuqi_detail_page.dart';
 import 'package:fqapp/services/api_client.dart';
 import 'package:fqapp/services/app_theme_style.dart';
 import 'package:fqapp/services/reader_device.dart';
-import 'package:fqapp/widgets/reader/reader_book_panel.dart';
 import 'package:fqapp/widgets/reader/reader_classic_chrome.dart';
 import 'package:fqapp/widgets/reader/reader_classic_more_sheet.dart';
+import 'package:fqapp/widgets/reader/reader_directory_sheet.dart';
 
 import 'support/app_ui_host.dart';
 import 'support/fakes.dart';
@@ -81,29 +81,30 @@ void main() {
         expect(toolbar.onShare, isNull);
         expect(_key('reader-cache'), findsNothing);
         expect(_key('reader-share'), findsNothing);
-        await _openPanel(tester);
-        final panel = tester.widget<ReaderBookPanel>(
-          find.byType(ReaderBookPanel),
+        await _openDirectory(tester);
+        final directory = tester.widget<ReaderDirectorySheet>(
+          find.byType(ReaderDirectorySheet),
         );
-        final detail = await panel.loadDetail();
+        expect(directory.title, book.title);
+        expect(directory.author, book.author);
+        expect(directory.bookId, book.id);
+        expect(directory.cachedIds, {'chapter-1'});
         expect(detailLoads, 0);
+        await tester.tap(find.byTooltip('返回'));
+        await pumpReaderAndSettle(tester);
+        await _openMore(tester);
+        final metadata = tester.widget<FutureBuilder<BookDetail>>(
+          find.ancestor(
+            of: find.byType(ReaderClassicMoreSheet),
+            matching: find.byType(FutureBuilder<BookDetail>),
+          ),
+        );
+        final detail = await metadata.future!;
         expect(detail.title, book.title);
         expect(detail.author.name, book.author);
         expect(detail.abstract, book.intro);
         expect(detail.tags, book.categories);
         expect(detail.wordNumber, book.wordNumber);
-        expect(panel.onDetails, isNull);
-        expect(panel.onAuthor, isNull);
-        for (final key in ['reader-book-cover', 'reader-book-title']) {
-          expect(tester.widget<InkWell>(_key(key)).onTap, isNull);
-        }
-        await tester.tap(_key('reader-book-tab-0'));
-        await tester.pumpAndSettle();
-        expect(find.text(book.intro), findsOneWidget);
-        expect(find.text('离线分类'), findsOneWidget);
-        Navigator.of(tester.element(find.byType(ReaderBookPanel))).pop();
-        await tester.pumpAndSettle();
-        await _openMore(tester);
         final more = tester.widget<ReaderClassicMoreSheet>(
           find.byType(ReaderClassicMoreSheet),
         );
@@ -118,8 +119,8 @@ void main() {
         expect(_key('classic-reader-full-search'), findsOneWidget);
         expect(detailLoads, 0);
         expect(tester.takeException(), isNull);
-        await tester.pumpWidget(const SizedBox());
-        await tester.pumpAndSettle();
+        await pumpReaderWidget(tester, const SizedBox());
+        await pumpReaderAndSettle(tester);
       },
     );
   }
@@ -137,22 +138,27 @@ void main() {
           author: BookAuthor(id: 'shuqi-author', name: '书旗作者'),
         ),
       );
-      await _openPanel(tester);
-      final panel = tester.widget<ReaderBookPanel>(
-        find.byType(ReaderBookPanel),
+      await _openMore(tester);
+      final more = tester.widget<ReaderClassicMoreSheet>(
+        find.byType(ReaderClassicMoreSheet),
       );
-      expect(panel.onDetails, isNotNull);
-      expect(panel.onAuthor, isNull);
-      panel.onDetails!();
-      await tester.pumpAndSettle();
+      expect(more.canDetails, isTrue);
+      expect(more.onAuthor, isNull);
+      expect(find.text('书旗作者'), findsOneWidget);
+      expect(
+        tester.widget<InkWell>(_key('classic-reader-author')).onTap,
+        isNull,
+      );
+      await tester.tap(_key('classic-reader-details'));
+      await pumpReaderAndSettle(tester);
       final detailPage = tester.widget<ShuqiDetailPage>(
         find.byType(ShuqiDetailPage),
       );
       expect(detailPage.bookId, book.id);
       expect(detailPage.bookId, isNot(startsWith('shuqi:')));
       expect(tester.takeException(), isNull);
-      await tester.pumpWidget(const SizedBox());
-      await tester.pumpAndSettle();
+      await pumpReaderWidget(tester, const SizedBox());
+      await pumpReaderAndSettle(tester);
     },
   );
 
@@ -171,25 +177,25 @@ void main() {
           );
         },
       );
-      await _openPanel(tester);
-      final panel = tester.widget<ReaderBookPanel>(
-        find.byType(ReaderBookPanel),
-      );
-      expect(panel.onDetails, isNotNull);
-      expect(panel.onAuthor, isNotNull);
-      expect(detailLoads, 1);
-      Navigator.of(tester.element(find.byType(ReaderBookPanel))).pop();
-      await tester.pumpAndSettle();
       await _openMore(tester);
       final more = tester.widget<ReaderClassicMoreSheet>(
         find.byType(ReaderClassicMoreSheet),
       );
       expect(more.canDetails, isTrue);
       expect(more.onAuthor, isNotNull);
+      expect(find.text('线上作者'), findsOneWidget);
+      expect(detailLoads, 1);
+      for (final key in [
+        'classic-reader-cover',
+        'classic-reader-title',
+        'classic-reader-author',
+      ]) {
+        expect(tester.widget<InkWell>(_key(key)).onTap, isNotNull);
+      }
       expect(_key('classic-reader-details'), findsOneWidget);
       expect(tester.takeException(), isNull);
-      await tester.pumpWidget(const SizedBox());
-      await tester.pumpAndSettle();
+      await pumpReaderWidget(tester, const SizedBox());
+      await pumpReaderAndSettle(tester);
     },
   );
 }
@@ -230,7 +236,8 @@ Future<void> _pumpReader(
   final style = AppThemeStyleStore();
   addTearDown(style.dispose);
   await style.select(AppThemeStyle.classic);
-  await tester.pumpWidget(
+  await pumpReaderWidget(
+    tester,
     AppUiHost(
       store: style,
       home: ReaderPage(
@@ -248,27 +255,33 @@ Future<void> _pumpReader(
       ),
     ),
   );
-  await tester.pumpAndSettle();
+  await pumpReaderAndSettle(tester);
 }
 
 Future<void> _openControls(WidgetTester tester) async {
   if (_key('reader-classic-toolbar').evaluate().isEmpty) {
     await tester.tapAt(tester.getRect(_key('reader-page-surface')).center);
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
   }
 }
 
-Future<void> _openPanel(WidgetTester tester) async {
+Future<void> _openDirectory(WidgetTester tester) async {
   await _openControls(tester);
   await tester.tap(_key('reader-catalogue-entry'));
-  await tester.pumpAndSettle();
-  expect(find.byType(ReaderBookPanel), findsOneWidget);
+  await pumpReaderAndSettle(tester);
+  expect(find.byType(ReaderDirectorySheet), findsOneWidget);
+  expect(
+    tester
+        .widget<ReaderDirectorySheet>(find.byType(ReaderDirectorySheet))
+        .embedded,
+    isFalse,
+  );
 }
 
 Future<void> _openMore(WidgetTester tester) async {
   await _openControls(tester);
   await tester.tap(_key('reader-classic-more'));
-  await tester.pumpAndSettle();
+  await pumpReaderAndSettle(tester);
   expect(find.byType(ReaderClassicMoreSheet), findsOneWidget);
 }
 

@@ -3,13 +3,18 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
-import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:fqapp/models/audio_extra.dart';
 import 'package:fqapp/models/chapter_media.dart';
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/pages/audio_page.dart';
+import 'package:fqapp/services/audio_download_store.dart';
+import 'package:fqapp/services/audio_preferences.dart';
+import 'package:fqapp/services/audio_source_preferences.dart';
+import 'package:fqapp/models/audio_time_track.dart';
 
 import 'support/controlled_player.dart';
+import 'support/flutter_test_compat.dart';
 
 const _audioBook = '7239243941252598845';
 const _novelBook = '7180279419959774247';
@@ -22,6 +27,11 @@ Map<String, dynamic> _payload() =>
         as Map<String, dynamic>;
 
 void main() {
+  setUp(() {
+    SharedPreferences.setMockInitialValues({});
+    AudioPreferences.instance.resetForTest();
+  });
+
   test('retains the twelve voices and the exact associated novel', () {
     final tones = AudioToneSet.fromPayload(_payload());
     expect(tones.hasFixedTone, isTrue);
@@ -74,7 +84,7 @@ void main() {
     await _mount(tester, session);
     await _showVoices(tester);
     expect(find.text('真人讲书'), findsWidgets);
-    // 页头页签也叫「智能朗读」，这里只看音色面板里的分组标题。
+    // Both voice families share the same sheet.
     expect(
       find.descendant(
         of: find.byKey(const Key('voice_settings_surface')),
@@ -119,13 +129,12 @@ void main() {
     expect(session.requests, ['$_audioChapter:0', '$_novelChapter:115']);
     expect(find.byType(AudioPage), findsOneWidget);
     expect(find.byKey(ValueKey('audio_session_$_novelBook')), findsOneWidget);
-    // 官方 bio.xml 的书名行 b1g 默认 gone、页头中央是「智能朗读 │ 真人讲书」
-    // 而不是「听书」标题，所以这两条旧断言换成新版式下稳定存在的信号。
     expect(find.byKey(const Key('audio_chapter_title')), findsOneWidget);
-    expect(find.byKey(const Key('audio_mode_tts')), findsOneWidget);
+    expect(find.text('听书'), findsOneWidget);
+    expect(find.byKey(const Key('audio_mode_tts')), findsNothing);
     expect(session.players.first.disposed, isTrue);
     expect(session.players.last.isPlaying, isTrue);
-    expect(session.players.last.position, Duration.zero);
+    expect(session.players.last.position, const Duration(milliseconds: 1));
     expect(session.players.last.rate, 1.5);
     expect(session.store.entries['audio:$_audioBook']?['position'], 37.5);
     expect(
@@ -146,26 +155,176 @@ void main() {
     expect(session.players.last.isPlaying, isFalse);
   });
 
-  testWidgets('a new version waits for the original native player release', (
+  testWidgets(
+    'chapter-only open starts at zero instead of saved chapter time',
+    (tester) async {
+      final session = _Session(resumeSession: false);
+      session.store.entries['audio:$_audioBook'] = {
+        'id': 'audio:$_audioBook',
+        'kind': 'audio',
+        'chapterId': _audioChapter,
+        'toneId': '0',
+        'position': 37.5,
+        'duration': 90,
+      };
+
+      await _mount(tester, session);
+
+      expect(session.players.single.position, Duration.zero);
+    },
+  );
+
+  testWidgets('retains the original player until the candidate advances', (
     tester,
   ) async {
-    final released = Completer<void>();
-    final session = _Session(releaseGate: released);
-    addTearDown(() {
-      if (!released.isCompleted) released.complete();
-    });
+    final session = _Session(advanceCandidates: false);
     await _mount(tester, session);
     await _showVoices(tester);
     await tester.tap(find.byKey(const ValueKey('voice_option_85')));
     await _flush(tester);
-    expect(session.players, hasLength(1));
-    expect(session.requests, ['$_audioChapter:0']);
-    released.complete();
-    await tester.pumpAndSettle();
-    await _flush(tester);
     expect(session.players, hasLength(2));
     expect(session.requests.last, '$_novelChapter:85');
+    expect(session.players.first.disposed, isFalse);
+    expect(find.byKey(ValueKey('audio_session_$_audioBook')), findsOneWidget);
+    session.players.last.emitPosition(const Duration(milliseconds: 200));
+    await tester.pumpAndSettle();
+    await _flush(tester);
+    expect(session.players.first.disposed, isTrue);
+    expect(find.byKey(ValueKey('audio_session_$_novelBook')), findsOneWidget);
   });
+
+  testWidgets(
+    'paused choice persists and delayed first-play failure restores recording',
+    (tester) async {
+      final session = _Session(advanceCandidates: false);
+      await _mount(tester, session);
+      final original = session.players.single;
+      original.emitPosition(const Duration(seconds: 31));
+      await _flush(tester);
+      await tester.tap(find.byTooltip('暂停'));
+      await _flush(tester);
+      await _chooseVoice(tester, '96');
+      final choice = await AudioSourcePreferences.instance.load(_novelBook);
+      expect(choice?.bookId, _novelBook);
+      expect(choice?.toneId, '96');
+      final recordingAlias = await AudioSourcePreferences.instance.load(
+        _audioBook,
+      );
+      expect(recordingAlias?.bookId, _novelBook);
+      expect(recordingAlias?.toneId, '96');
+      expect(original.disposed, isFalse);
+      final candidate = session.players.last;
+      await tester.tap(find.byTooltip('播放'));
+      await _flush(tester);
+      candidate.errors.add(StateError('late preparation failure'));
+      await _flush(tester);
+      await tester.pumpAndSettle();
+      expect(candidate.disposed, isTrue);
+      expect(original.disposed, isFalse);
+      expect(original.position, const Duration(seconds: 31));
+      expect(original.isPlaying, isTrue);
+      expect(find.byKey(ValueKey('audio_session_$_audioBook')), findsOneWidget);
+      expect(await AudioSourcePreferences.instance.load(_novelBook), isNull);
+    },
+  );
+
+  testWidgets(
+    'failed saved startup restores the original work and rejects stale voices',
+    (tester) async {
+      final staleExtras = Completer<AudioExtras>();
+      await AudioSourcePreferences.instance.remember(
+        const AudioSourceChoice(
+          workId: _novelBook,
+          kind: AudioSourceKind.intelligent,
+          bookId: _novelBook,
+          toneId: '96',
+        ),
+        aliases: [_audioBook],
+      );
+      final session = _Session(
+        failInitialCreation: true,
+        extras: (bookId) => bookId == _novelBook
+            ? staleExtras.future
+            : Future.value(
+                const AudioExtras(
+                  tones: AudioToneSet(
+                    ttsTones: [AudioTone(id: '64', title: '原书音色')],
+                  ),
+                ),
+              ),
+      );
+
+      await _mount(tester, session);
+      for (var i = 0; i < 20; i++) {
+        await tester.pump(const Duration(milliseconds: 20));
+        await _flush(tester);
+        if (session.players.length >= 2 && session.players.last.isPlaying) {
+          break;
+        }
+      }
+
+      expect(session.requests, contains('preview:96'));
+      expect(session.requests, contains('$_audioChapter:0'));
+      expect(find.byKey(ValueKey('audio_session_$_audioBook')), findsOneWidget);
+
+      staleExtras.complete(
+        const AudioExtras(
+          tones: AudioToneSet(
+            ttsTones: [AudioTone(id: '777', title: '旧来源延迟音色')],
+          ),
+        ),
+      );
+      await _flush(tester);
+      await _showVoices(tester);
+      expect(find.byKey(const ValueKey('voice_option_777')), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'switch maps the current text range instead of copying milliseconds',
+    (tester) async {
+      final session = _Session(
+        tracks: (chapter, tone) async => AudioTimeTrack([
+          AudioSyncPoint(
+            startTime: chapter == _audioChapter ? 30000 : 12000,
+            endTime: chapter == _audioChapter ? 40000 : 18000,
+            startPara: 4,
+            startParaOff: 8,
+            endPara: 4,
+            endParaOff: 20,
+            novelItemId: _novelChapter,
+          ),
+        ]),
+      );
+      await _mount(tester, session);
+      session.players.single.emitPosition(const Duration(seconds: 35));
+      await _flush(tester);
+      await _chooseVoice(tester, '96');
+      expect(session.players.last.calls, contains('seek:12000ms'));
+      expect(
+        session.players.last.position,
+        const Duration(milliseconds: 12001),
+      );
+      expect(session.players.first.disposed, isTrue);
+    },
+  );
+
+  testWidgets(
+    'candidate create failure retains the old source and permits retry',
+    (tester) async {
+      final session = _Session(failFirstCandidate: true);
+      await _mount(tester, session);
+      final original = session.players.single;
+      await _chooseVoice(tester, '96');
+      expect(original.disposed, isFalse);
+      expect(original.isPlaying, isTrue);
+      expect(find.byKey(ValueKey('audio_session_$_audioBook')), findsOneWidget);
+      await _chooseVoice(tester, '96');
+      expect(session.players, hasLength(3));
+      expect(session.players.last.isPlaying, isTrue);
+      expect(find.byKey(ValueKey('audio_session_$_novelBook')), findsOneWidget);
+    },
+  );
 
   testWidgets('a failed novel directory leaves the recording playable', (
     tester,
@@ -179,6 +338,35 @@ void main() {
     expect(session.players.single.disposed, isFalse);
     expect(session.players.single.isPlaying, isTrue);
     expect(find.text('暂时无法切换声音，请稍后重试'), findsOneWidget);
+  });
+
+  testWidgets('cross-work cache hit checks the actual book identity', (
+    tester,
+  ) async {
+    final fixture = File('test/fixtures/linked_audio_tones.json');
+    final downloads = _SingleAudioDownloadStore(
+      CachedAudioChapter(
+        bookId: 'another-work',
+        itemId: _novelChapter,
+        toneId: '96',
+        title: 'wrong work cache',
+        index: 0,
+        keyHex: '',
+        bytes: fixture.lengthSync(),
+        filePath: fixture.absolute.path,
+        cachedAt: 1700000000000,
+      ),
+    );
+    final session = _Session(downloadStore: downloads);
+    await _mount(tester, session);
+
+    await _chooseVoice(tester, '96');
+
+    expect(session.requests, contains('$_novelChapter:96'));
+    expect(
+      session.players.last.calls,
+      contains('create:https://example.invalid/$_novelChapter-96.mp3'),
+    );
   });
 
   testWidgets(
@@ -207,7 +395,8 @@ void main() {
       expect(find.byKey(ValueKey('audio_session_$_novelBook')), findsOneWidget);
       // 官方书名行 b1g 默认 gone、页头中央是模式分段而非「听书」标题。
       expect(find.byKey(const Key('audio_chapter_title')), findsOneWidget);
-      expect(find.byKey(const Key('audio_mode_tts')), findsOneWidget);
+      expect(find.text('听书'), findsOneWidget);
+      expect(find.byKey(const Key('audio_mode_tts')), findsNothing);
     },
   );
 }
@@ -250,10 +439,26 @@ Future<void> _mount(WidgetTester tester, _Session session) async {
 }
 
 class _Session {
-  _Session({this.directory, this.releaseGate});
+  _Session({
+    this.directory,
+    this.tracks,
+    this.advanceCandidates = true,
+    this.failFirstCandidate = false,
+    this.failInitialCreation = false,
+    this.resumeSession = true,
+    this.downloadStore,
+    this.extras,
+  });
+
+  final TimePointLoader? tracks;
+  final bool advanceCandidates;
+  final bool failFirstCandidate;
+  final bool failInitialCreation;
+  final bool resumeSession;
+  final AudioDownloadStore? downloadStore;
+  final Future<AudioExtras> Function(String)? extras;
 
   final Future<List<Chapter>> Function(String)? directory;
-  final Completer<void>? releaseGate;
   final store = _Store();
   final players = <ControlledNativePlayer>[];
   final directories = <String>[];
@@ -267,14 +472,19 @@ class _Session {
         Chapter(itemId: _audioChapter, title: '001 末世之后，我重生了', volumeName: ''),
       ],
       historyStore: store,
+      downloadStore: downloadStore,
+      resumeSession: resumeSession,
+      timePointLoader: tracks,
       voicesLoader: () async => const [],
-      extrasLoader: (bookId) async {
-        final payload = _payload();
-        if (bookId == _novelBook) {
-          (payload['data'] as Map)['req_book_genre_type'] = 0;
-        }
-        return AudioExtras(tones: AudioToneSet.fromPayload(payload));
-      },
+      extrasLoader:
+          extras ??
+          (bookId) async {
+            final payload = _payload();
+            if (bookId == _novelBook) {
+              (payload['data'] as Map)['req_book_genre_type'] = 0;
+            }
+            return AudioExtras(tones: AudioToneSet.fromPayload(payload));
+          },
       directoryLoader: (bookId) {
         directories.add(bookId);
         return directory?.call(bookId) ??
@@ -296,8 +506,11 @@ class _Session {
         );
       },
       playerFactory: () {
-        final player = ControlledNativePlayer(
-          releaseGate: players.isEmpty ? releaseGate : null,
+        final player = _SelectionPlayer(
+          advance: players.isNotEmpty && advanceCandidates,
+          failCreate: players.isEmpty
+              ? failInitialCreation
+              : players.length == 1 && failFirstCandidate,
         );
         players.add(player);
         return player;
@@ -316,5 +529,77 @@ class _Store extends ControlledReaderStore {
   Future<void> addHistory(Map<String, dynamic> value) async {
     await super.addHistory(value);
     entries[value['id'] as String] = Map<String, dynamic>.from(value);
+  }
+}
+
+class _SingleAudioDownloadStore implements AudioDownloadStore {
+  _SingleAudioDownloadStore(this.cached);
+
+  final CachedAudioChapter cached;
+
+  @override
+  bool isReady = true;
+
+  @override
+  final ValueNotifier<int> changes = ValueNotifier(0);
+
+  @override
+  Future<void> warmUp() async {}
+
+  @override
+  Future<Directory> directory() async => Directory.systemTemp;
+
+  @override
+  Future<void> ensureBook(CachedAudioBook book) async {}
+
+  @override
+  Future<void> saveChapter(CachedAudioChapter chapter) async {}
+
+  @override
+  Future<bool> isDownloaded(String itemId, {required String toneId}) async =>
+      itemId == cached.itemId && toneId == cached.toneId;
+
+  @override
+  Future<CachedAudioChapter?> chapter(
+    String itemId, {
+    required String toneId,
+  }) async =>
+      itemId == cached.itemId && toneId == cached.toneId ? cached : null;
+
+  @override
+  Future<Set<String>> downloadedIds(
+    String bookId, {
+    required String toneId,
+  }) async =>
+      bookId == cached.bookId && toneId == cached.toneId ? {cached.itemId} : {};
+
+  @override
+  Future<void> removeChapter(String itemId, {required String toneId}) async {}
+
+  @override
+  Future<void> removeBook(String bookId, {required String toneId}) async {}
+
+  @override
+  Future<int> totalBytes() async => cached.bytes;
+}
+
+class _SelectionPlayer extends ControlledNativePlayer {
+  _SelectionPlayer({required this.advance, required this.failCreate});
+  final bool advance;
+  final bool failCreate;
+  @override
+  Future<int> create(String url, String key, {int? startMs}) {
+    if (failCreate) throw StateError('candidate create failure');
+    return super.create(url, key, startMs: startMs);
+  }
+
+  @override
+  Future<void> play() async {
+    await super.play();
+    if (advance) {
+      scheduleMicrotask(
+        () => emitPosition(position + const Duration(milliseconds: 1)),
+      );
+    }
   }
 }

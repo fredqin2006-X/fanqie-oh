@@ -9,6 +9,7 @@ import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/pages/home_page.dart';
 import 'package:fqapp/pages/home_provider.dart';
 import 'package:fqapp/services/api_client.dart';
+import 'package:fqapp/services/app_theme.dart';
 import 'package:fqapp/widgets/home/home_archive.dart';
 import 'package:fqapp/widgets/home/home_design.dart';
 import 'package:fqapp/widgets/home/home_masthead.dart';
@@ -127,6 +128,152 @@ void main() {
     await tester.pumpAndSettle();
     expect(controller.position.pixels, 0);
     expect(tester.takeException(), isNull);
+  });
+
+  for (final rank in [false, true]) {
+    testWidgets('墨水屏兜底网格保留正常书籍且不回填短剧（空榜单 $rank）', (tester) async {
+      addTearDown(() => einkModeNotifier.value = false);
+      addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
+      MediaItem card(String title, [String kind = 'book']) => MediaItem(
+        id: title,
+        title: title,
+        kind: kind,
+        cover: '',
+        author: '',
+        badge: '',
+        ep: '',
+      );
+      final book = card('独立图书');
+      final series = card('被错标的剧集');
+      final page = HomepagePage(
+        items: [book, series],
+        cells: [
+          HomeCell(
+            showType: 384,
+            name: '短剧',
+            id: 'drama',
+            style: const {},
+            items: [series],
+            children: const [],
+          ),
+          if (rank)
+            HomeCell(
+              showType: 511,
+              name: '排行榜',
+              id: 'rank',
+              style: const {},
+              items: [card('短剧榜首', 'video')],
+              children: const [],
+            ),
+        ],
+        nextOffset: null,
+        sessionId: null,
+      );
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            homeProvider.overrideWith(
+              () => HomeNotifier(
+                homepageLoader:
+                    ({
+                      int tabType = 2,
+                      int offset = 0,
+                      String? sessionId,
+                    }) async => page,
+                searchLoader: (query, {int page = 1}) async => [],
+              ),
+            ),
+          ],
+          child: const MaterialApp(home: HomePage()),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('被错标的剧集'), findsOneWidget);
+      einkModeNotifier.value = true;
+      await tester.pumpAndSettle();
+      expect(find.text('被错标的剧集'), findsNothing);
+      expect(find.text('短剧榜首'), findsNothing);
+      expect(find.text('独立图书'), findsOneWidget);
+      einkModeNotifier.value = false;
+      await tester.pumpAndSettle();
+      expect(find.text('被错标的剧集'), findsOneWidget);
+    });
+  }
+
+  testWidgets('墨水屏过滤推荐中的短剧子区块和混合榜单里的视频', (tester) async {
+    addTearDown(() => einkModeNotifier.value = false);
+    await tester.binding.setSurfaceSize(const Size(420, 1800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
+    MediaItem item(String title, [String kind = 'book']) => MediaItem(
+      id: title,
+      title: title,
+      kind: kind,
+      cover: '',
+      author: '',
+      badge: '',
+      ep: '',
+    );
+    HomeCell block(
+      String name,
+      List<MediaItem> items, {
+      int type = 384,
+      List<HomeCell> children = const [],
+    }) => HomeCell(
+      id: name,
+      name: name,
+      showType: type,
+      style: const {},
+      items: items,
+      children: children,
+    );
+    final book = item('保留的小说');
+    final cells = [
+      block('排行榜', [item('视频榜首', 'video'), item('动画榜首', 'manju')], type: 511),
+      block(
+        '推荐',
+        [book],
+        children: [
+          // 即使上游没有正确标记卡片种类，也应移除整个短剧区块。
+          block('短剧', [item('短剧区块内的卡片')]),
+        ],
+      ),
+    ];
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          homeProvider.overrideWith(
+            () => HomeNotifier(
+              homepageLoader:
+                  ({
+                    int tabType = 2,
+                    int offset = 0,
+                    String? sessionId,
+                  }) async => HomepagePage(
+                    items: [book],
+                    cells: cells,
+                    nextOffset: null,
+                    sessionId: null,
+                  ),
+              searchLoader: (query, {int page = 1}) async => [],
+            ),
+          ),
+        ],
+        child: const MaterialApp(home: HomePage()),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('短剧区块内的卡片'), findsOneWidget);
+    expect(find.text('视频榜首'), findsWidgets);
+    einkModeNotifier.value = true;
+    await tester.pumpAndSettle();
+    expect(find.text('短剧区块内的卡片'), findsNothing);
+    expect(find.text('视频榜首'), findsNothing);
+    expect(find.text('动画榜首'), findsNothing);
+    expect(find.text('保留的小说'), findsOneWidget);
+    einkModeNotifier.value = false;
+    await tester.pumpAndSettle();
+    expect(find.text('短剧区块内的卡片'), findsOneWidget);
   });
 
   testWidgets('首页按上游区块渲染：排行榜条 + 猜你喜欢网格', (tester) async {
@@ -507,6 +654,232 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('听书续页失败保留原内容，只在流尾显示重试', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(320, 600));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
+    final homepageRequests = <({int offset, String? sessionId})>[];
+    final audioOffsets = <int>[];
+    var failedAt12 = false;
+    MediaItem audio(String id) => MediaItem(
+      id: id,
+      title: '听书 $id',
+      cover: '',
+      author: '',
+      badge: '',
+      ep: '',
+      kind: 'audio',
+    );
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          homeProvider.overrideWith(
+            () => HomeNotifier(
+              initialTabIndex: HomeNotifier.tabs.indexOf('听书'),
+              usesLocalTabs: true,
+              homepageLoader:
+                  ({int tabType = 2, int offset = 0, String? sessionId}) async {
+                    if (tabType != 5) {
+                      return const HomepagePage(
+                        items: [],
+                        nextOffset: null,
+                        sessionId: null,
+                      );
+                    }
+                    homepageRequests.add((
+                      offset: offset,
+                      sessionId: sessionId,
+                    ));
+                    if (offset == 0) {
+                      return HomepagePage(
+                        items: [
+                          for (var index = 0; index < 12; index++)
+                            audio('first-$index'),
+                        ],
+                        cells: const [
+                          HomeCell(
+                            showType: 337,
+                            name: '听书',
+                            id: '',
+                            style: {},
+                            items: [],
+                            children: [],
+                          ),
+                        ],
+                        nextOffset: 12,
+                        sessionId: 'audio-session',
+                        answeredTabType: 5,
+                        tabScoped: true,
+                      );
+                    }
+                    if (offset == 12 && !failedAt12) {
+                      failedAt12 = true;
+                      throw StateError('听书下一页暂时不可用');
+                    }
+                    if (offset == 12) {
+                      return HomepagePage(
+                        items: [audio('second-0')],
+                        cells: const [],
+                        nextOffset: null,
+                        sessionId: 'audio-session',
+                        answeredTabType: 5,
+                        tabScoped: true,
+                      );
+                    }
+                    return const HomepagePage(
+                      items: [],
+                      nextOffset: null,
+                      sessionId: null,
+                    );
+                  },
+              searchLoader: (query, {int page = 1}) async => const [],
+              audioSearchLoader: ({int offset = 0}) async {
+                audioOffsets.add(offset);
+                return const [];
+              },
+            ),
+          ),
+        ],
+        child: const MaterialApp(home: HomePage()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(HomePage)),
+    );
+    expect(container.read(homeProvider).items, hasLength(12));
+    expect(find.text('听书 first-0'), findsOneWidget);
+    expect(find.text('加载失败，点击重试'), findsNothing);
+
+    await tester.drag(
+      find.byKey(const Key('home_feed')),
+      const Offset(0, -2000),
+    );
+    await tester.pumpAndSettle();
+    expect(homepageRequests, [
+      (offset: 0, sessionId: null),
+      (offset: 12, sessionId: 'audio-session'),
+    ]);
+    expect(audioOffsets, isEmpty, reason: '听书续页失败时不回退搜索');
+    expect(find.text('加载失败，点击重试').hitTestable(), findsOneWidget);
+    expect(find.text('暂时无法加载推荐，稍后再试一次。'), findsNothing);
+    expect(container.read(homeProvider).items, hasLength(12));
+
+    await tester.tap(find.text('加载失败，点击重试'));
+    await tester.pumpAndSettle();
+    expect(homepageRequests, [
+      (offset: 0, sessionId: null),
+      (offset: 12, sessionId: 'audio-session'),
+      (offset: 12, sessionId: 'audio-session'),
+    ], reason: '重试必须用原 offset 与 session，不退回首屏');
+    expect(audioOffsets, isEmpty);
+    expect(find.text('听书 second-0'), findsOneWidget);
+    expect(find.text('加载失败，点击重试'), findsNothing);
+    expect(container.read(homeProvider).items, hasLength(13));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('听书首屏分类流失败时明确报错并可重试，不调用搜索兜底', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(320, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
+    final homepageOffsets = <int>[];
+    final audioSearchOffsets = <int>[];
+    final searchCalls = <String>[];
+    var audioStreamAttempts = 0;
+    MediaItem audio(String id) => MediaItem(
+      id: id,
+      title: '听书 $id',
+      cover: '',
+      author: '',
+      badge: '',
+      ep: '',
+      kind: 'audio',
+    );
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          homeProvider.overrideWith(
+            () => HomeNotifier(
+              initialTabIndex: HomeNotifier.tabs.indexOf('听书'),
+              usesLocalTabs: true,
+              homepageLoader:
+                  ({int tabType = 2, int offset = 0, String? sessionId}) async {
+                    if (tabType != 5) {
+                      return const HomepagePage(
+                        items: [],
+                        nextOffset: null,
+                        sessionId: null,
+                      );
+                    }
+                    homepageOffsets.add(offset);
+                    audioStreamAttempts++;
+                    if (audioStreamAttempts == 1) {
+                      throw StateError('听书分类流暂时不可用');
+                    }
+                    return HomepagePage(
+                      items: [
+                        for (var index = 0; index < 12; index++)
+                          audio('retry-$index'),
+                      ],
+                      cells: const [
+                        HomeCell(
+                          showType: 337,
+                          name: '听书',
+                          id: '',
+                          style: {},
+                          items: [],
+                          children: [],
+                        ),
+                      ],
+                      nextOffset: null,
+                      sessionId: null,
+                      answeredTabType: 5,
+                      tabScoped: true,
+                    );
+                  },
+              searchLoader: (query, {int page = 1}) async {
+                searchCalls.add(query);
+                return const [];
+              },
+              audioSearchLoader: ({int offset = 0}) async {
+                audioSearchOffsets.add(offset);
+                return const [];
+              },
+            ),
+          ),
+        ],
+        child: const MaterialApp(home: HomePage()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(HomePage)),
+    );
+    expect(audioStreamAttempts, 1);
+    expect(container.read(homeProvider).items, isEmpty);
+    expect(container.read(homeProvider).error, '加载失败，请稍后重试');
+    expect(find.text('暂时无法加载听书，稍后再试一次。'), findsOneWidget);
+    expect(find.text('加载失败，请稍后重试'), findsOneWidget);
+    expect(audioSearchOffsets, isEmpty);
+    expect(searchCalls, isEmpty);
+
+    await tester.ensureVisible(find.text('重试'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('重试'));
+    await tester.pumpAndSettle();
+
+    expect(audioStreamAttempts, 2);
+    expect(homepageOffsets, [0, 0]);
+    expect(find.text('听书 retry-0'), findsOneWidget);
+    expect(find.text('暂时无法加载听书，稍后再试一次。'), findsNothing);
+    expect(audioSearchOffsets, isEmpty, reason: '重试仍只走分类流');
+    expect(searchCalls, isEmpty);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('two initial empty pages continue loading until items appear', (
     tester,
   ) async {
@@ -558,8 +931,10 @@ void main() {
     await tester.pump();
     await tester.pump();
     expect(offsets, [0, 1]);
-    // Cold first load paints the `cmc.xml` skeleton, not a spinner.
+    // Cold first load paints the `cmc.xml` skeleton with an explicit status,
+    // rather than leaving a blank-looking placeholder.
     expect(find.byType(HomeSkeleton), findsOneWidget);
+    expect(find.text('正在加载首页推荐…'), findsOneWidget);
     expect(find.text('暂无内容'), findsNothing);
 
     secondPage.complete(
@@ -777,4 +1152,98 @@ void main() {
     expect(container.read(homeProvider).tabIndex, 0);
     expect(tester.takeException(), isNull);
   });
+  testWidgets(
+    'failed pagination keeps its retry footer after returning to a tab',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(400, 1400));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
+      final offsets = <int>[];
+      var failNextPage = true;
+      MediaItem item(String id, String kind) => MediaItem(
+        id: id,
+        title: id,
+        cover: '',
+        author: '',
+        badge: '',
+        ep: '',
+        kind: kind,
+      );
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            homeProvider.overrideWith(
+              () => HomeNotifier(
+                initialTabIndex: 1,
+                homepageLoader:
+                    ({
+                      int tabType = 2,
+                      int offset = 0,
+                      String? sessionId,
+                    }) async {
+                      if (tabType != 2) {
+                        return HomepagePage(
+                          items: [item('other-tab', 'video')],
+                          nextOffset: null,
+                          sessionId: null,
+                        );
+                      }
+                      offsets.add(offset);
+                      if (offset == 10 && failNextPage) {
+                        failNextPage = false;
+                        throw ApiException(
+                          'pagination temporarily unavailable',
+                        );
+                      }
+                      return HomepagePage(
+                        items: [item('novel-$offset', 'book')],
+                        nextOffset: offset == 0 ? 10 : null,
+                        sessionId: null,
+                      );
+                    },
+                searchLoader: (query, {int page = 1}) async => [],
+              ),
+            ),
+          ],
+          child: const MaterialApp(home: HomePage()),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(HomePage)),
+        listen: false,
+      );
+      if (container.read(homeProvider).error == null) {
+        await container.read(homeProvider.notifier).loadMore();
+        await tester.pumpAndSettle();
+      }
+      expect(offsets, [0, 10]);
+      expect(find.text('加载失败，点击重试').hitTestable(), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey('home_category_2')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('home_category_1')));
+      await tester.pumpAndSettle();
+
+      final retry = find.text('加载失败，点击重试').hitTestable();
+      expect(retry, findsOneWidget);
+      expect(offsets, [
+        0,
+        10,
+      ], reason: 'returning must keep the explicit retry');
+      await tester.tap(retry);
+      await tester.pumpAndSettle();
+
+      expect(offsets, [
+        0,
+        10,
+        10,
+      ], reason: 'the footer retries the failed cursor');
+      expect(find.text('novel-0'), findsWidgets);
+      expect(find.text('novel-10'), findsWidgets);
+      expect(find.text('加载失败，点击重试'), findsNothing);
+      expect(find.text('已经到底了').hitTestable(), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
 }

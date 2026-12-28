@@ -1,30 +1,41 @@
 import 'package:flutter/foundation.dart';
 
-/// 睡眠定时档位：关闭 / 听完本章 / N 分钟后，三者互斥。
-///
-/// 官方 `cip` = 「听完本章」，`doc` = 「剩余本章」，`dod` = 「剩余播放」——
-/// 说明官方把「听到本章结束」和「按分钟倒计时」当成两种不同的定时。
+/// 一次性睡眠定时。按章计数时包含正在播放的章节。
 @immutable
 class SleepTimerChoice {
-  const SleepTimerChoice.off() : minutes = null, endOfChapter = false;
-  const SleepTimerChoice.endOfChapter() : minutes = null, endOfChapter = true;
+  const SleepTimerChoice.off() : minutes = null, chapters = null;
+  const SleepTimerChoice.endOfChapter() : this.chapters(1);
+  const SleepTimerChoice.chapters(int value)
+    : assert(value > 0),
+      chapters = value,
+      minutes = null;
   const SleepTimerChoice.minutes(int value)
-    : minutes = value,
-      endOfChapter = false;
+    : assert(value > 0),
+      minutes = value,
+      chapters = null;
 
   final int? minutes;
-  final bool endOfChapter;
+  final int? chapters;
 
-  bool get isOff => minutes == null && !endOfChapter;
+  bool get endOfChapter => chapters == 1;
+  bool get isOff => minutes == null && chapters == null;
+
+  /// 仅在实际播完（含跳过片尾）时调用。目录到底时清除未用完的章数。
+  SleepTimerChoice afterChapter({required bool isLast}) {
+    final count = chapters;
+    if (count == null) return this;
+    if (count <= 1 || isLast) return const SleepTimerChoice.off();
+    return SleepTimerChoice.chapters(count - 1);
+  }
 
   @override
   bool operator ==(Object other) =>
       other is SleepTimerChoice &&
       other.minutes == minutes &&
-      other.endOfChapter == endOfChapter;
+      other.chapters == chapters;
 
   @override
-  int get hashCode => Object.hash(minutes, endOfChapter);
+  int get hashCode => Object.hash(minutes, chapters);
 }
 
 /// 按书配置的跳过片头 / 片尾，单位秒。

@@ -1,8 +1,12 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import '../services/reader_bookmark_store.dart';
+import '../services/reader_underline_store.dart';
 import '../services/shelf_store.dart';
+import 'backup_extras.dart';
 import 'library_backup.dart';
+import 'reader_marks_backup.dart';
 import 'shelf_identity.dart';
 
 /// Bookmarks/progress use the portable backup allowlist. Shelf removals carry
@@ -130,15 +134,113 @@ class WebDavSyncDocument {
         }
       }
     }
+    final mergedGroups = _mergeGroups(backup.groups, other.backup.groups);
+    final mergedMarks = _mergeReadingMarks(
+      backup.readingMarks,
+      other.backup.readingMarks,
+    );
+    final mergedStats = ReadingStatsBackup.merge(
+      backup.readingStats,
+      other.backup.readingStats,
+    );
+    final mergedReplacements = TextReplacementsBackup.merge(
+      backup.textReplacements,
+      other.backup.textReplacements,
+    );
+    final mergedThemes = ThemeBackup.merge(backup.themes, other.backup.themes);
+    final mergedSettings = PortableSettingsBackup.merge(
+      backup.settings,
+      other.backup.settings,
+    );
     return WebDavSyncDocument(
       LibraryBackup.capture(
         shelf: shelf.values.toList(),
         history: history.values.toList(),
         watched: watched,
         aiData: backup.aiData ?? other.backup.aiData,
-        groups: backup.groups.isNotEmpty ? backup.groups : other.backup.groups,
+        groups: mergedGroups,
+        readingMarks: mergedMarks,
+        readingStats: mergedStats.isEmpty ? null : mergedStats,
+        textReplacements: mergedReplacements.isEmpty
+            ? null
+            : mergedReplacements,
+        themes: mergedThemes.isEmpty ? null : mergedThemes,
+        settings: mergedSettings.isEmpty ? null : mergedSettings,
       ),
       removed,
     );
+  }
+
+  static Map<String, dynamic> _mergeGroups(
+    Map<String, dynamic> a,
+    Map<String, dynamic> b,
+  ) {
+    if (a.isEmpty) return b;
+    if (b.isEmpty) return a;
+    final groups = <String, Map<String, dynamic>>{};
+    final assignments = <String, Map<String, dynamic>>{};
+    for (final doc in [a, b]) {
+      final rawGroups = doc['groups'];
+      if (rawGroups is Map) {
+        for (final entry in rawGroups.entries) {
+          if (entry.key is! String || entry.value is! Map) continue;
+          final key = entry.key as String;
+          final incoming = Map<String, dynamic>.from(entry.value as Map);
+          final prev = groups[key];
+          final incomingAt = (incoming['at'] as int?) ?? 0;
+          final prevAt = (prev?['at'] as int?) ?? -1;
+          if (prev == null || incomingAt > prevAt) {
+            groups[key] = incoming;
+          }
+        }
+      }
+      final rawAssignments = doc['assignments'];
+      if (rawAssignments is Map) {
+        for (final entry in rawAssignments.entries) {
+          if (entry.key is! String || entry.value is! Map) continue;
+          final key = entry.key as String;
+          final incoming = Map<String, dynamic>.from(entry.value as Map);
+          final prev = assignments[key];
+          final incomingAt = (incoming['at'] as int?) ?? 0;
+          final prevAt = (prev?['at'] as int?) ?? -1;
+          if (prev == null || incomingAt > prevAt) {
+            assignments[key] = incoming;
+          }
+        }
+      }
+    }
+    if (groups.isEmpty && assignments.isEmpty) return const {};
+    return {'version': 1, 'groups': groups, 'assignments': assignments};
+  }
+
+  static ReaderMarksBackup? _mergeReadingMarks(
+    ReaderMarksBackup? a,
+    ReaderMarksBackup? b,
+  ) {
+    if (a == null || a.isEmpty) return b;
+    if (b == null || b.isEmpty) return a;
+    final bookmarks = <String, ReaderBookmark>{
+      for (final item in b.bookmarks) item.key: item,
+      for (final item in a.bookmarks) item.key: item,
+    };
+    final paragraphs = <String, ReaderUnderline>{
+      for (final item in b.paragraphs) item.key: item,
+      for (final item in a.paragraphs) item.key: item,
+    };
+    final selections = <String, ReaderRangeUnderline>{
+      for (final item in b.selections) item.key: item,
+      for (final item in a.selections) item.key: item,
+    };
+    final localBooks = <String, LocalBookMarksInfo>{
+      ...b.localBooks,
+      ...a.localBooks,
+    };
+    final merged = ReaderMarksBackup(
+      bookmarks: bookmarks.values.toList(),
+      paragraphs: paragraphs.values.toList(),
+      selections: selections.values.toList(),
+      localBooks: localBooks,
+    );
+    return merged.isEmpty ? null : merged;
   }
 }

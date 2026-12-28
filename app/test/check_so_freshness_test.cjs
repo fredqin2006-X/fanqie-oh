@@ -1,130 +1,182 @@
-// Guards for scripts/check_so_freshness.cjs (CRIT-011).
-//
-// The freshness check exists because a stale jniLibs core passes every other
-// gate: Gradle only tests for the file's existence and the directory is
-// gitignored. These cases pin the decision table so the guard cannot be
-// loosened by accident.
-//
+// Existing regressions for direct checked-in core consumption.
 // Run with: node --test test/check_so_freshness_test.cjs
-
 'use strict';
 
 const assert = require('node:assert/strict');
 const test = require('node:test');
-
-const { evaluateFreshness, parseArgs, sha256File, checkHash } = require('../scripts/check_so_freshness.cjs');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const {
+  parseArgs,
+  resolveCore,
+  stageAndroid,
+  hostLibrary,
+} = require('../scripts/prepare_core.cjs');
 
-const HOUR = 60 * 60 * 1000;
+function fixture(run) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'core-release-'));
+  const directory = path.join(root, 'prebuilt', 'core');
+  fs.mkdirSync(directory, { recursive: true });
+  const appVersion = '1.0.207+212';
+  fs.writeFileSync(path.join(root, 'pubspec.yaml'), `version: ${appVersion}\n`);
+  const core = resolveCore(root);
+  for (const { platform, file } of core.artifacts) {
+    fs.writeFileSync(path.join(directory, file), platform);
+  }
+  try {
+    run({ root, directory, core, appVersion });
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
 
-test('a core newer than the newest rust/ change is accepted', () => {
-  const verdict = evaluateFreshness({
-    mtimeMs: 10 * HOUR,
-    newestRustChangeMs: 9 * HOUR,
-    allowMissing: false,
-  });
-  assert.equal(verdict.ok, true);
-  assert.match(verdict.reason, /at least as new/);
+test('all nine library paths are resolved without sidecar files', () =>
+  fixture(({ directory, core }) => {
+    assert.equal(core.artifacts.length, 9);
+    assert.equal(fs.readdirSync(directory).length, 9);
+    assert.ok(!fs.existsSync(path.join(directory, 'manifest.json')));
+    assert.ok(!fs.existsSync(path.join(directory, 'SHA256SUMS')));
+  }));
+
+test('Android staging copies current library bytes directly', () =>
+  fixture(({ root, directory, core }) => {
+    const bytes = Buffer.from('replacement library');
+    fs.writeFileSync(path.join(directory, core.artifacts[0].file), bytes);
+    stageAndroid(root, core);
+    assert.deepEqual(
+      fs.readFileSync(
+        path.join(
+          root,
+          'android/app/src/main/jniLibs/arm64-v8a/libfqapi_core.so',
+        ),
+      ),
+      bytes,
+    );
+  }));
+
+test('unrelated sidecar contents do not intercept direct staging', () =>
+  fixture(({ root, directory, core }) => {
+    fs.writeFileSync(path.join(directory, 'manifest.json'), 'obsolete');
+    fs.writeFileSync(path.join(directory, 'SHA256SUMS'), 'obsolete');
+    stageAndroid(root, resolveCore(root));
+    assert.deepEqual(
+      fs.readFileSync(
+        path.join(
+          root,
+          'android/app/src/main/jniLibs/arm64-v8a/libfqapi_core.so',
+        ),
+      ),
+      fs.readFileSync(path.join(directory, core.artifacts[0].file)),
+    );
+  }));
+
+test('library filenames follow the unchanged App version', () =>
+  fixture(({ core, appVersion }) => {
+    assert.equal(core.appVersion, appVersion);
+    for (const artifact of core.artifacts) {
+      assert.ok(artifact.file.startsWith(`fqapi_core-${appVersion}-`));
+    }
+  }));
+
+test('a missing Android input fails the actual copy', () =>
+  fixture(({ root, directory, core }) => {
+    fs.unlinkSync(path.join(directory, core.artifacts[0].file));
+    assert.throws(() => stageAndroid(root, core), /ENOENT/);
+  }));
+
+test('obsolete freshness and checksum options are not supported', () => {
+  for (const args of [
+    ['--allow-missing'],
+    ['--since', 'HEAD'],
+    ['core.so'],
+    ['--expect-sha256', '0'.repeat(64)],
+  ]) {
+    assert.throws(() => parseArgs(args), /unknown option/);
+  }
 });
 
-test('a core older than the newest rust/ change is rejected', () => {
-  // This is the v1.0.88 near-miss: the archived core predated 3187bfb.
-  const verdict = evaluateFreshness({
-    mtimeMs: 9 * HOUR,
-    newestRustChangeMs: 10 * HOUR,
-    allowMissing: false,
-  });
-  assert.equal(verdict.ok, false);
-  assert.match(verdict.reason, /rebuild/);
-});
+test('the fixed platform mapping has nine unique files with native extensions', () =>
+  fixture(({ core }) => {
+    assert.deepEqual(
+      core.artifacts.map(({ platform }) => platform),
+      [
+        'android-arm64',
+        'android-armv7',
+        'windows-x64',
+        'linux-x86_64',
+        'macos-arm64',
+        'macos-x86_64',
+        'ios-arm64',
+        'ios-sim-arm64',
+        'ios-sim-x86_64',
+      ],
+    );
+    assert.deepEqual(
+      core.artifacts.map(({ file }) => path.extname(file)),
+      ['.so', '.so', '.dll', '.so', '.dylib', '.dylib', '.a', '.a', '.a'],
+    );
+    assert.equal(new Set(core.artifacts.map(({ file }) => file)).size, 9);
+  }));
 
-test('a core built in the same second as the change counts as fresh', () => {
-  const verdict = evaluateFreshness({
-    mtimeMs: 10 * HOUR,
-    newestRustChangeMs: 10 * HOUR,
-    allowMissing: false,
+test('staging and host resolution are explicit mutually exclusive operations', () => {
+  assert.deepEqual(parseArgs([]), { stageAndroid: false, hostLibrary: false });
+  assert.deepEqual(parseArgs(['--stage-android']), {
+    stageAndroid: true,
+    hostLibrary: false,
   });
-  assert.equal(verdict.ok, true);
-});
-
-test('no rust/ change in the range makes any existing core acceptable', () => {
-  const verdict = evaluateFreshness({
-    mtimeMs: 1 * HOUR,
-    newestRustChangeMs: null,
-    allowMissing: false,
+  assert.deepEqual(parseArgs(['--host-library']), {
+    stageAndroid: false,
+    hostLibrary: true,
   });
-  assert.equal(verdict.ok, true);
-  assert.match(verdict.reason, /no rust\/ change/);
-});
-
-test('a missing core is rejected when rust/ changed', () => {
-  const verdict = evaluateFreshness({
-    mtimeMs: null,
-    newestRustChangeMs: 10 * HOUR,
-    allowMissing: false,
-  });
-  assert.equal(verdict.ok, false);
-  assert.match(verdict.reason, /missing/);
-});
-
-test('a missing core is tolerated only with --allow-missing', () => {
-  const verdict = evaluateFreshness({
-    mtimeMs: null,
-    newestRustChangeMs: 10 * HOUR,
-    allowMissing: true,
-  });
-  assert.equal(verdict.ok, true);
-  assert.match(verdict.reason, /allow-missing/);
-});
-
-test('a missing core is fine when rust/ did not change either', () => {
-  const verdict = evaluateFreshness({
-    mtimeMs: null,
-    newestRustChangeMs: null,
-    allowMissing: false,
-  });
-  assert.equal(verdict.ok, true);
-});
-
-test('--since is mandatory and the library path is positional', () => {
-  assert.throws(() => parseArgs(['core.so']), /usage/);
-  assert.throws(() => parseArgs(['--since', 'HEAD']), /usage|needs/);
-  assert.throws(() => parseArgs(['--since']), /needs a git ref/);
-  assert.deepEqual(parseArgs(['core.so', '--since', 'v1.0.87']), {
-    soPath: 'core.so',
-    sinceRef: 'v1.0.87',
-    allowMissing: false,
-    expectSha256: null,
-  });
-  assert.deepEqual(parseArgs(['--allow-missing', 'core.so', '--since', 'main']), {
-    soPath: 'core.so',
-    sinceRef: 'main',
-    allowMissing: true,
-    expectSha256: null,
-  });
+  assert.throws(
+    () => parseArgs(['--stage-android', '--host-library']),
+    /cannot be combined/,
+  );
 });
 
 test('unknown options are refused instead of silently ignored', () => {
-  assert.throws(() => parseArgs(['core.so', '--since', 'HEAD', '--force']), /unknown option/);
+  assert.throws(() => parseArgs(['--force']), /unknown option/);
 });
 
-test('--expect-sha256 parses, normalizes, and rejects a malformed digest', () => {
-  const digest = 'AB'.repeat(32);
-  assert.equal(parseArgs(['core.so', '--since', 'HEAD', '--expect-sha256', digest]).expectSha256, digest.toLowerCase());
-  assert.throws(() => parseArgs(['core.so', '--since', 'HEAD', '--expect-sha256', 'xyz']), /64-digit hex/);
-  assert.throws(() => parseArgs(['core.so', '--since', 'HEAD', '--expect-sha256']), /needs a SHA-256/);
-});
+test('the App version is required to select filenames', () =>
+  fixture(({ root }) => {
+    fs.writeFileSync(path.join(root, 'pubspec.yaml'), 'name: fqapp\n');
+    assert.throws(() => resolveCore(root), /missing App version/);
+  }));
 
-test('content-hash comparison accepts a matching hash and rejects a mismatch', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'freshness-hash-'));
-  const file = path.join(dir, 'lib.so');
-  fs.writeFileSync(file, 'fake core bytes');
-  const actual = sha256File(file);
-  assert.equal(checkHash({ actualSha256: actual, expectSha256: actual }).ok, true);
-  assert.equal(checkHash({ actualSha256: actual, expectSha256: '00'.repeat(32) }).ok, false);
-  assert.equal(checkHash({ actualSha256: null, expectSha256: actual }).ok, false);
-  assert.equal(checkHash({ actualSha256: null, expectSha256: null }).ok, true);
-  fs.rmSync(dir, { recursive: true, force: true });
-});
+test('Android staging and host selection use only their platform binaries', () =>
+  fixture(({ root, directory, core }) => {
+    for (const artifact of core.artifacts.slice(2))
+      fs.unlinkSync(path.join(directory, artifact.file));
+    stageAndroid(root, core);
+    for (const [platform, abi] of [
+      ['android-arm64', 'arm64-v8a'],
+      ['android-armv7', 'armeabi-v7a'],
+    ]) {
+      assert.equal(
+        fs.readFileSync(
+          path.join(
+            root,
+            'android/app/src/main/jniLibs',
+            abi,
+            'libfqapi_core.so',
+          ),
+          'utf8',
+        ),
+        platform,
+      );
+    }
+    for (const [platform, arch, name] of [
+      ['win32', 'x64', 'windows-x64.dll'],
+      ['linux', 'x64', 'linux-x86_64.so'],
+      ['darwin', 'arm64', 'macos-arm64.dylib'],
+      ['darwin', 'x64', 'macos-x86_64.dylib'],
+    ]) {
+      assert.ok(hostLibrary(core, platform, arch).endsWith(name));
+    }
+    assert.throws(
+      () => hostLibrary(core, 'linux', 'arm64'),
+      /no checked-in core/,
+    );
+  }));

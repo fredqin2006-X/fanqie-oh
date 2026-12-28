@@ -308,6 +308,22 @@ class ContentAnchorKeeper {
       visibleInset: _inset(context, style),
     );
     if (anchor == null) return;
+    _beginRestore(context, anchor);
+  }
+
+  /// Reveal a row even if the lazy sliver has not built it yet.
+  void revealRow(BuildContext context, String id) {
+    if (!controller.hasClients || !context.mounted) return;
+    final index = indexOf?.call(id);
+    if (index == null) return;
+    _beginRestore(
+      context,
+      ContentAnchor(id: id, index: index, offset: 0, pixels: controller.offset),
+    );
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
+
+  void _beginRestore(BuildContext context, ContentAnchor anchor) {
     _pending = anchor;
     _attempts = 0;
     _snaps = 0;

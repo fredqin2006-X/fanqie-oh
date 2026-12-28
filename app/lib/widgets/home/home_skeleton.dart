@@ -4,19 +4,28 @@ import 'home_archive.dart';
 import 'home_design.dart';
 import 'home_shelf.dart';
 
-/// First-load skeleton, shaped like the shelf it is standing in for.
-///
-/// 首页改成「继续阅读一行字 / 榜单 / 书籍网格」之后，旧版照 `cmc.xml` 画的
-/// 「白色区块 + 四行榜单」已经对不上真实版式：骨架屏价值在于让真卡片落位
-/// 时不跳，形状错了反而更跳。这里只留一行字条、一个分区头、两行三列的书封。
-class HomeSkeleton extends StatefulWidget {
-  const HomeSkeleton({super.key});
+/// Shared pulsing skeleton shell reused by both archive and classic home views.
+class HomeSkeletonFrame extends StatefulWidget {
+  const HomeSkeletonFrame({
+    super.key,
+    required this.loadingStatus,
+    this.showLoadingStatus = false,
+    required this.continueRow,
+    required this.sectionHeader,
+    required this.card,
+  });
+
+  final String loadingStatus;
+  final bool showLoadingStatus;
+  final Widget continueRow;
+  final Widget sectionHeader;
+  final Widget card;
 
   @override
-  State<HomeSkeleton> createState() => _HomeSkeletonState();
+  State<HomeSkeletonFrame> createState() => _HomeSkeletonFrameState();
 }
 
-class _HomeSkeletonState extends State<HomeSkeleton>
+class _HomeSkeletonFrameState extends State<HomeSkeletonFrame>
     with SingleTickerProviderStateMixin {
   late final AnimationController _pulse;
 
@@ -26,7 +35,18 @@ class _HomeSkeletonState extends State<HomeSkeleton>
     _pulse = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 900),
-    )..repeat(reverse: true);
+    );
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final disableAnimations = MediaQuery.disableAnimationsOf(context);
+    if (disableAnimations) {
+      if (_pulse.isAnimating) _pulse.stop();
+    } else if (!_pulse.isAnimating) {
+      _pulse.repeat(reverse: true);
+    }
   }
 
   @override
@@ -37,38 +57,73 @@ class _HomeSkeletonState extends State<HomeSkeleton>
 
   @override
   Widget build(BuildContext context) {
-    // Respect the OS "remove animations" setting: no pulse, just the shapes.
+    final palette = HomePalette.of(context);
     final animate = !MediaQuery.disableAnimationsOf(context);
-    final body = const Padding(
-      padding: EdgeInsets.only(top: 8),
+    final body = Padding(
+      padding: const EdgeInsets.only(top: 8),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          _ContinueSkeleton(),
+          if (widget.showLoadingStatus)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(homeGutter, 8, homeGutter, 4),
+              child: Semantics(
+                key: const ValueKey('home-loading-status'),
+                liveRegion: true,
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: palette.accentText,
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Text(
+                      widget.loadingStatus,
+                      style: TextStyle(fontSize: 13, color: palette.muted),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          widget.continueRow,
           Padding(
-            padding: EdgeInsets.fromLTRB(
+            padding: const EdgeInsets.fromLTRB(
               homeGutter,
               homeSectionGap,
               homeGutter,
               homeHeaderGap,
             ),
-            // 分区头：编号细条 + 粗标题，和 HomeSectionLabel 同形。
+            child: widget.sectionHeader,
+          ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: homeGutter),
             child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                _Bar(width: 68, height: 8, radius: 2),
-                SizedBox(height: 7),
-                _Bar(width: 112, height: 20, radius: 3),
+                for (var row = 0; row < 2; row++) ...[
+                  if (row > 0) const SizedBox(height: 20),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      for (var column = 0; column < 3; column++) ...[
+                        if (column > 0) const SizedBox(width: homeGridGap),
+                        Expanded(child: widget.card),
+                      ],
+                    ],
+                  ),
+                ],
               ],
             ),
           ),
-          _GridSkeleton(),
         ],
       ),
     );
     if (!animate) return body;
     return FadeTransition(
-      // 0.6 -> 1.0：官方 SkeletonLayout 的呼吸透明度。
       opacity: Tween<double>(
         begin: 0.6,
         end: 1,
@@ -78,7 +133,54 @@ class _HomeSkeletonState extends State<HomeSkeleton>
   }
 }
 
-/// 「继续阅读」那一块：外框与真实面板同形，内部是动作 + 书名两条。
+class HomeSkeletonBar extends StatelessWidget {
+  const HomeSkeletonBar({super.key, this.height, this.width, this.radius = 3});
+
+  final double? height;
+  final double? width;
+  final double radius;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = HomePalette.of(context);
+    return Container(
+      width: width,
+      height: height,
+      decoration: BoxDecoration(
+        color: palette.soft,
+        borderRadius: BorderRadius.circular(radius),
+      ),
+    );
+  }
+}
+
+class HomeSkeleton extends StatelessWidget {
+  const HomeSkeleton({
+    super.key,
+    this.loadingStatus = '正在加载内容…',
+    this.showLoadingStatus = false,
+  });
+
+  final String loadingStatus;
+  final bool showLoadingStatus;
+
+  @override
+  Widget build(BuildContext context) => HomeSkeletonFrame(
+    loadingStatus: loadingStatus,
+    showLoadingStatus: showLoadingStatus,
+    continueRow: _ContinueSkeleton(),
+    sectionHeader: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        HomeSkeletonBar(width: 68, height: 8, radius: 2),
+        SizedBox(height: 7),
+        HomeSkeletonBar(width: 112, height: 20, radius: 3),
+      ],
+    ),
+    card: _CardSkeleton(),
+  );
+}
+
 class _ContinueSkeleton extends StatelessWidget {
   const _ContinueSkeleton();
 
@@ -95,39 +197,11 @@ class _ContinueSkeleton extends StatelessWidget {
         ),
         child: const Row(
           children: [
-            _Bar(width: 52, height: 11, radius: 2),
+            HomeSkeletonBar(width: 52, height: 11, radius: 2),
             SizedBox(width: 8),
-            Expanded(child: _Bar(height: 12, radius: 2)),
+            Expanded(child: HomeSkeletonBar(height: 12, radius: 2)),
           ],
         ),
-      ),
-    );
-  }
-}
-
-/// 两行三列的书封，与真网格的 5:7 比例、12dp 列距一致。
-class _GridSkeleton extends StatelessWidget {
-  const _GridSkeleton();
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: homeGutter),
-      child: Column(
-        children: [
-          for (var row = 0; row < 2; row++) ...[
-            if (row > 0) const SizedBox(height: 20),
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                for (var column = 0; column < 3; column++) ...[
-                  if (column > 0) const SizedBox(width: homeGridGap),
-                  const Expanded(child: _CardSkeleton()),
-                ],
-              ],
-            ),
-          ],
-        ],
       ),
     );
   }
@@ -138,52 +212,28 @@ class _CardSkeleton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    // 行高与 HomeMediaCard 的标题 / 编号 / 元信息三行对齐。
     return const Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         AspectRatio(
           aspectRatio: 5 / 7,
-          child: _Bar(radius: homeCoverRadius),
+          child: HomeSkeletonBar(radius: homeCoverRadius),
         ),
         SizedBox(height: 8),
-        _Bar(height: homeCardTitleSize, radius: 2),
+        HomeSkeletonBar(height: homeCardTitleSize, radius: 2),
         SizedBox(height: 5),
         FractionallySizedBox(
           widthFactor: 0.36,
           alignment: Alignment.centerLeft,
-          child: _Bar(height: 8, radius: 1.5),
+          child: HomeSkeletonBar(height: 8, radius: 1.5),
         ),
         SizedBox(height: 4),
         FractionallySizedBox(
           widthFactor: 0.5,
           alignment: Alignment.centerLeft,
-          child: _Bar(height: homeCardMetaSize, radius: 2),
+          child: HomeSkeletonBar(height: homeCardMetaSize, radius: 2),
         ),
       ],
-    );
-  }
-}
-
-/// One placeholder bar. Colour comes from the palette so the skeleton sits on
-/// the canvas and on OLED the same way the real cards do.
-class _Bar extends StatelessWidget {
-  const _Bar({this.height, this.width, this.radius = 3});
-
-  final double? height;
-  final double? width;
-  final double radius;
-
-  @override
-  Widget build(BuildContext context) {
-    final palette = HomePalette.of(context);
-    return Container(
-      width: width,
-      height: height,
-      decoration: BoxDecoration(
-        color: palette.soft,
-        borderRadius: BorderRadius.circular(radius),
-      ),
     );
   }
 }

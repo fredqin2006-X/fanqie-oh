@@ -12,11 +12,13 @@ import '../home/home_shelf.dart';
 class ClassicMineHeatmap extends StatefulWidget {
   final ReadingStats stats;
   final DateTime today;
+  final bool inPanel;
 
   const ClassicMineHeatmap({
     super.key,
     required this.stats,
     required this.today,
+    this.inPanel = false,
   });
 
   @override
@@ -50,6 +52,7 @@ class _ClassicMineHeatmapState extends State<ClassicMineHeatmap> {
     final today = DateUtils.dateOnly(widget.today);
     final dates = readingHeatmapDates(today);
     final shown = _picked ?? today;
+    final integrated = widget.inPanel;
     final labelHeight = MediaQuery.textScalerOf(context).scale(10) * 1.2;
     final rowHeight = labelHeight > 14 ? labelHeight : 14.0;
     final labelStyle = TextStyle(
@@ -60,25 +63,35 @@ class _ClassicMineHeatmapState extends State<ClassicMineHeatmap> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const HomeSectionHeader(title: '阅读热力图'),
+        if (integrated)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(homeGutter, 16, homeGutter, 10),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '阅读热力图',
+                  style: TextStyle(
+                    color: palette.ink,
+                    fontSize: 16,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  '最近 16 周',
+                  style: TextStyle(color: palette.muted, fontSize: 12),
+                ),
+              ],
+            ),
+          )
+        else
+          const HomeSectionHeader(title: '阅读热力图'),
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: homeGutter),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Row(
-                children: [
-                  for (final date in [dates.first, dates[56], dates.last])
-                    Expanded(
-                      child: Text(
-                        '${date.month}月',
-                        textAlign: TextAlign.center,
-                        style: labelStyle.copyWith(fontSize: 11),
-                      ),
-                    ),
-                ],
-              ),
-              const SizedBox(height: 8),
               Semantics(
                 container: true,
                 label: '最近16周阅读热力图，可用前一天和后一天按钮查看每日阅读时长',
@@ -95,6 +108,7 @@ class _ClassicMineHeatmapState extends State<ClassicMineHeatmap> {
               ),
               const SizedBox(height: 6),
               _dayInspector(palette, dates, today, shown),
+              if (integrated) const SizedBox(height: 4),
               if (!DateUtils.isSameDay(shown, today))
                 Align(
                   alignment: Alignment.centerLeft,
@@ -132,57 +146,53 @@ class _ClassicMineHeatmapState extends State<ClassicMineHeatmap> {
     final label =
         '${shown.year}年${shown.month}月${shown.day}日，'
         '${_dayLabel(shown, today)}，$duration';
-    return Column(
+    return Row(
       children: [
-        Semantics(
-          container: true,
-          liveRegion: true,
-          label: '阅读日期，$label',
-          excludeSemantics: true,
-          child: Text(
-            '${shown.year}年${shown.month}月${shown.day}日'
-            '${DateUtils.isSameDay(shown, today) ? ' · 今天' : ''}',
-            key: const ValueKey('reading-heatmap-full-day'),
-            textAlign: TextAlign.center,
-            style: TextStyle(
-              color: palette.ink,
-              fontSize: 12,
-              height: 1.3,
-              fontWeight: FontWeight.w600,
+        IconButton(
+          key: const ValueKey('reading-heatmap-previous-day'),
+          tooltip: '前一天',
+          onPressed: canGoPrevious ? () => _selectDay(previous, today) : null,
+          icon: const Icon(LucideIcons.chevron_left, size: 18),
+        ),
+        Expanded(
+          child: Semantics(
+            container: true,
+            liveRegion: true,
+            label: '阅读日期，$label',
+            excludeSemantics: true,
+            child: Wrap(
+              alignment: WrapAlignment.center,
+              spacing: 10,
+              children: [
+                Text(
+                  '${shown.year}年${shown.month}月${shown.day}日',
+                  key: const ValueKey('reading-heatmap-full-day'),
+                  style: TextStyle(color: palette.muted, fontSize: 12),
+                ),
+                Text(
+                  DateUtils.isSameDay(shown, today) ||
+                          DateUtils.isSameDay(
+                            shown,
+                            DateTime(today.year, today.month, today.day - 1),
+                          )
+                      ? '${_dayLabel(shown, today)} · $duration'
+                      : duration,
+                  key: const ValueKey('reading-heatmap-day'),
+                  style: TextStyle(
+                    color: palette.ink,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ],
             ),
           ),
         ),
-        Row(
-          children: [
-            IconButton(
-              key: const ValueKey('reading-heatmap-previous-day'),
-              tooltip: '前一天',
-              onPressed: canGoPrevious
-                  ? () => _selectDay(previous, today)
-                  : null,
-              icon: const Icon(LucideIcons.chevron_left, size: 20),
-            ),
-            Expanded(
-              child: ExcludeSemantics(
-                child: Text(
-                  '${_dayLabel(shown, today)} · $duration',
-                  key: const ValueKey('reading-heatmap-day'),
-                  textAlign: TextAlign.center,
-                  style: TextStyle(
-                    fontSize: 12,
-                    height: 1.3,
-                    color: palette.muted,
-                  ),
-                ),
-              ),
-            ),
-            IconButton(
-              key: const ValueKey('reading-heatmap-next-day'),
-              tooltip: '后一天',
-              onPressed: canGoNext ? () => _selectDay(next, today) : null,
-              icon: const Icon(LucideIcons.chevron_right, size: 20),
-            ),
-          ],
+        IconButton(
+          key: const ValueKey('reading-heatmap-next-day'),
+          tooltip: '后一天',
+          onPressed: canGoNext ? () => _selectDay(next, today) : null,
+          icon: const Icon(LucideIcons.chevron_right, size: 18),
         ),
       ],
     );
@@ -196,11 +206,18 @@ class _ClassicMineHeatmapState extends State<ClassicMineHeatmap> {
     double rowHeight,
     TextStyle labelStyle,
   ) {
+    final monthHeight = rowHeight + 6;
+    // 周四所在月覆盖该周的多数天。按实际周数分配宽度，跨年时也不重复月份。
+    final weeks = <int, int>{};
+    for (var day = 3; day < dates.length; day += 7) {
+      weeks.update(dates[day].month, (count) => count + 1, ifAbsent: () => 1);
+    }
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Column(
           children: [
+            SizedBox(height: monthHeight),
             for (var row = 0; row < 7; row++) ...[
               if (row > 0) const SizedBox(height: _gap),
               SizedBox(
@@ -216,15 +233,33 @@ class _ClassicMineHeatmapState extends State<ClassicMineHeatmap> {
         Expanded(
           child: Column(
             children: [
+              SizedBox(
+                height: monthHeight,
+                child: Row(
+                  children: [
+                    for (final month in weeks.entries)
+                      Expanded(
+                        flex: month.value,
+                        child: Text(
+                          month.value == 1 ? '' : '${month.key}月',
+                          maxLines: 1,
+                          softWrap: false,
+                          style: labelStyle,
+                        ),
+                      ),
+                  ],
+                ),
+              ),
               for (var row = 0; row < 7; row++) ...[
                 if (row > 0) const SizedBox(height: _gap),
                 SizedBox(
                   height: rowHeight,
                   child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
                       for (var col = 0; col < 16; col++) ...[
                         if (col > 0) const SizedBox(width: _gap),
-                        Flexible(
+                        Expanded(
                           child: _cell(
                             palette,
                             dates,
@@ -257,13 +292,18 @@ class _ClassicMineHeatmapState extends State<ClassicMineHeatmap> {
     final level = future ? 0 : readingHeatLevel(widget.stats.minutesOn(date));
     // 墨水屏的 line 是纯黑，空格子若照用会比读过的格子还深：改成白底黑边，
     // 读过的格子用黑色深浅分级。
-    final heat = palette.eink ? Colors.black : HomePalette.accent;
+    final heat = palette.eink ? Colors.black : HomePalette.accentOf(context);
     final color = switch (level) {
       1 => heat.withValues(alpha: 0.18),
       2 => heat.withValues(alpha: 0.4),
       3 => heat.withValues(alpha: 0.65),
       4 => heat,
-      _ => future || palette.eink ? Colors.transparent : palette.line,
+      _ =>
+        future || palette.eink
+            ? Colors.transparent
+            : widget.inPanel
+            ? heat.withValues(alpha: .08)
+            : palette.line,
     };
     final selected = !future && date == shown;
     final outline = palette.eink && level == 0 && !future;
@@ -272,21 +312,15 @@ class _ClassicMineHeatmapState extends State<ClassicMineHeatmap> {
       behavior: HitTestBehavior.opaque,
       excludeFromSemantics: true,
       onTap: future ? null : () => _selectDay(date, today),
-      child: SizedBox(
-        width: 14,
-        child: AspectRatio(
-          aspectRatio: 1,
-          child: DecoratedBox(
-            decoration: BoxDecoration(
-              color: color,
-              borderRadius: BorderRadius.circular(3),
-              border: selected
-                  ? Border.all(color: palette.ink, width: 1.2)
-                  : outline
-                  ? Border.all(color: Colors.black, width: 0.6)
-                  : null,
-            ),
-          ),
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: color,
+          borderRadius: BorderRadius.circular(3),
+          border: selected
+              ? Border.all(color: palette.ink, width: 1.2)
+              : outline
+              ? Border.all(color: Colors.black, width: 0.6)
+              : null,
         ),
       ),
     );

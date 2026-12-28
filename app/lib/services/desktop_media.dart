@@ -2,9 +2,11 @@ import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
 import 'dart:isolate';
+
 import 'package:ffi/ffi.dart';
 
 import 'app_log.dart';
+import 'core_library_manager.dart';
 
 typedef _OpenNative = Pointer<Utf8> Function(Pointer<Utf8>);
 typedef _Open = Pointer<Utf8> Function(Pointer<Utf8>);
@@ -13,29 +15,55 @@ typedef _Free = void Function(Pointer<Utf8>);
 
 String desktopCoreLibraryPath() {
   if (Platform.isMacOS) {
-    return "${File(Platform.resolvedExecutable).parent.parent.path}/Frameworks/libfqapi_core.dylib";
+    return CoreLibraryManager.instance.resolveDesktopLibraryPath(
+      "${File(Platform.resolvedExecutable).parent.parent.path}/Frameworks/libfqapi_core.dylib",
+    );
   }
   if (Platform.isLinux) {
-    return '${File(Platform.resolvedExecutable).parent.path}/lib/libfqapi_core.so';
+    return CoreLibraryManager.instance.resolveDesktopLibraryPath(
+      '${File(Platform.resolvedExecutable).parent.path}/lib/libfqapi_core.so',
+    );
   }
   final bundled = File(
     '${File(Platform.resolvedExecutable).parent.path}/fqapi_core.dll',
   );
-  if (bundled.existsSync()) return bundled.path;
-  return File('rust/target/release/fqapi_core.dll').absolute.path;
+  if (bundled.existsSync()) {
+    return CoreLibraryManager.instance.resolveDesktopLibraryPath(bundled.path);
+  }
+  final version = RegExp(
+    r'^version:\s*(\S+)\s*$',
+    multiLine: true,
+  ).firstMatch(File('pubspec.yaml').readAsStringSync())!.group(1)!;
+  return CoreLibraryManager.instance.resolveDesktopLibraryPath(
+    File('prebuilt/core/fqapi_core-$version-windows-x64.dll').absolute.path,
+  );
 }
+
+/// The core library media FFI should open, or `null` on iOS.
+///
+/// iOS links the Rust core into the app binary (`-force_load` in
+/// `ios/Flutter/Debug.xcconfig`), so there is no library file to open. Resolve
+/// the desktop path only on platforms that actually ship one: on Windows the
+/// fallback reads `pubspec.yaml`, which does not exist inside an iOS app
+/// bundle.
+///
+/// [onIOS] exists so the platform decision is testable on desktop hosts.
+String? desktopMediaLibraryPath({bool? onIOS}) =>
+    (onIOS ?? Platform.isIOS) ? null : desktopCoreLibraryPath();
 
 /// 打开 Rust 核心所在的动态库。
 ///
 /// iOS 上 Rust 核心是静态库(`-force_load` 链进主二进制,见
-/// `ios/Flutter/Debug.xcconfig`),`desktopCoreLibraryPath()` 返回的 `.dll`
-/// 路径必然打不开,短剧/听书这类 `encrypt_info` 媒体会在
-/// [DesktopMedia.open] 直接抛错。这里改走进程自身导出符号
+/// `ios/Flutter/Debug.xcconfig`),没有可 `DynamicLibrary.open()` 的文件,短剧/
+/// 听书这类 `encrypt_info` 媒体必须从进程自身导出符号里查入口
 /// (`-Wl,-export_dynamic` + `DEAD_CODE_STRIPPING=NO` 保证存在),与
 /// `rust_bootstrap_io.dart` 的 FRB 初始化走同一条路。
-DynamicLibrary _coreLibrary() {
-  if (Platform.isIOS) return DynamicLibrary.process();
-  return DynamicLibrary.open(desktopCoreLibraryPath());
+DynamicLibrary _coreLibrary(String? path) {
+  if (path == null) {
+    assert(Platform.isIOS, 'desktop media core library path is missing');
+    return DynamicLibrary.process();
+  }
+  return DynamicLibrary.open(path);
 }
 
 /// A failed media session open. [message] is a fixed user-facing string from
@@ -92,9 +120,10 @@ class DesktopMedia {
   bool _closed = false;
 
   static Future<DesktopMedia> open(String url, String key) async {
+    final libraryPath = desktopMediaLibraryPath();
     // Metadata probing performs synchronous native I/O, away from the UI isolate.
     final result = await Isolate.run(() {
-      final lib = _coreLibrary();
+      final lib = _coreLibrary(libraryPath);
       final open = lib.lookupFunction<_OpenNative, _Open>(
         'fq_desktop_media_open',
       );
@@ -127,7 +156,7 @@ class DesktopMedia {
   void close() {
     if (_closed) return;
     _closed = true;
-    final lib = _coreLibrary();
+    final lib = _coreLibrary(desktopMediaLibraryPath());
     final close = lib.lookupFunction<_FreeNative, _Free>(
       'fq_desktop_media_close',
     );

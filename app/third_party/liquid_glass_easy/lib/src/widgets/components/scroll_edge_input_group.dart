@@ -129,6 +129,12 @@ class _EdgeInput {
   Set<_EdgeRender> _pair = {};
   void invalidate() => _scene = null;
   BackdropKey? keyFor(_EdgeRender render, ui.SceneBuilder scene) {
+    if (members.length < 2) return null;
+    if (members.length == 2 &&
+        (members.first.bottom == members.last.bottom ||
+            members.first.filter == members.last.filter)) {
+      return null;
+    }
     if (!identical(_scene, scene)) {
       _scene = scene;
       _pair = {};
@@ -161,6 +167,7 @@ class _EdgeInput {
         // Separation includes the Gaussian input halo, not just visible bands.
         final halo = 3 * member.sigma * transform.getMaxScaleOnAxis() + 1;
         visible[member] = rect.inflate(halo);
+        if (visible.length > 2) break;
       }
       // A nested page owns a fresh group. Ambiguous additional edges, a compact
       // overlapping viewport or a fading route use the original isolated path.

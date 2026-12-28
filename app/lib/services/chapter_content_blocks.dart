@@ -7,6 +7,33 @@ import 'package:flutter/foundation.dart' show immutable;
 
 sealed class ChapterBlock {
   const ChapterBlock();
+
+  String get readerText => switch (this) {
+    ChapterParagraph(:final text) => text,
+    ChapterCodeBlock(:final text) => text,
+    ChapterImage() => '\uFFFC',
+    ChapterTableBlock(:final rows) =>
+      rows.map((row) => row.join('\t')).join('\n'),
+  };
+}
+
+/// Preformatted source, after HTML entity decoding, without prose trimming.
+class ChapterCodeBlock extends ChapterBlock {
+  const ChapterCodeBlock(this.text);
+
+  final String text;
+}
+
+/// Rectangular cell text; headers identify rows containing `<th>` cells.
+class ChapterTableBlock extends ChapterBlock {
+  ChapterTableBlock(List<List<String>> rows, {Set<int> headerRows = const {}})
+    : rows = List.unmodifiable(
+        rows.map((row) => List<String>.unmodifiable(row)),
+      ),
+      headerRows = Set.unmodifiable(headerRows);
+
+  final List<List<String>> rows;
+  final Set<int> headerRows;
 }
 
 class ChapterParagraph extends ChapterBlock {

@@ -93,29 +93,29 @@ void main() {
       );
       expect(next.hitTestable(), findsOneWidget);
       await tester.tap(next);
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(resolved, ['c1:10001']);
       expect(find.text('c1 的章末评论'), findsOneWidget);
       await tester.tap(find.byKey(const Key('reader-ideas-close')));
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       for (final index in [0, 7]) {
         state.jumpToChapterOffset(
           index,
           state.chapterAt(index)?.layout.contentHeight ?? 0,
         );
-        await tester.pumpAndSettle();
+        await pumpReaderAndSettle(tester);
         // The final chapter is loaded by walking through the joined window.
         if (index == 0) {
           await tester.tap(
             find.byKey(ValueKey('reader-joined-chapter-comments-$index')),
           );
-          await tester.pumpAndSettle();
+          await pumpReaderAndSettle(tester);
           expect(resolved.last, 'c0:10000');
           await tester.tap(find.byKey(const Key('reader-ideas-close')));
-          await tester.pumpAndSettle();
+          await pumpReaderAndSettle(tester);
           for (var i = 1; i < 8; i++) {
             state.jumpToChapterOffset(i, 0);
-            await tester.pumpAndSettle();
+            await pumpReaderAndSettle(tester);
           }
         } else {
           final footer = find.byKey(
@@ -123,7 +123,7 @@ void main() {
           );
           await tester.ensureVisible(footer);
           await tester.tap(footer);
-          await tester.pumpAndSettle();
+          await pumpReaderAndSettle(tester);
           expect(resolved.last, 'c7:10007');
           expect(find.text('c7 的章末评论'), findsOneWidget);
         }
@@ -141,14 +141,14 @@ void main() {
     );
     final controller = state.widget.controller;
     controller.jumpTo(state.chapterStart(1) - 50);
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     (controller.position as ScrollPositionWithSingleContext).goBallistic(1600);
     for (var frame = 0; frame < 8; frame++) {
       await tester.pump(const Duration(milliseconds: 16));
     }
     expect(state.position?.index, 1);
     expect(controller.position.isScrollingNotifier.value, isTrue);
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
   });
 
   testWidgets(
@@ -172,6 +172,7 @@ void main() {
           requests.update(id, (value) => value + 1, ifAbsent: () => 1);
           return id == 'c1' ? nextIdeas.future : ideas;
         },
+        settle: false,
       );
       final state = tester.state<ReaderJoinedScrollState>(
         find.byType(ReaderJoinedScroll),
@@ -180,11 +181,11 @@ void main() {
       final outgoing = state.chapterAt(0)!.layout;
       expect(outgoing.blocks[1].bubbleCount, 12);
       nextIdeas.complete(ideas);
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       final incoming = state.chapterAt(1)!.layout;
       expect(incoming.blocks[1].bubbleCount, 12);
       state.jumpToChapterOffset(1, 120);
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(state.chapterAt(0)!.layout, same(outgoing));
       expect(state.chapterAt(1)!.layout, same(incoming));
       expect(state.chapterAt(1)!.ideas, same(ideas));
@@ -200,31 +201,31 @@ void main() {
       await tester.tapAt(
         tester.getCenter(find.byKey(const ValueKey('reader-page-surface'))),
       );
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       tester.widget<ReaderControls>(find.byType(ReaderControls)).onAppearance();
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       final sheet = tester.widget<ReaderAppearanceSheet>(
         find.byType(ReaderAppearanceSheet),
       );
       sheet.onChanged(
         sheet.initialValue.copyWith(pageMode: ReaderPageMode.paged),
       );
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       final pager = tester.widget<ReaderPagedView>(
         find.byType(ReaderPagedView),
       );
       final beforeTurn = store.entry!['textOffset'];
       pager.onPageChanged(2);
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       // Animated paging defers storage until the turn has settled.
       expect(store.entry!['textOffset'], beforeTurn);
       await tester.pump(const Duration(milliseconds: 250));
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       final anchor = store.entry!['textOffset'];
       sheet.onChanged(
         sheet.initialValue.copyWith(pageMode: ReaderPageMode.scroll),
       );
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       final joined = tester.state<ReaderJoinedScrollState>(
         find.byType(ReaderJoinedScroll),
       );
@@ -248,14 +249,14 @@ void main() {
       expect(state.chapterAt(1), isNotNull);
       final start = state.chapterStart(1);
       state.widget.controller.jumpTo(start - 100);
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(
         find.byKey(const ValueKey('reader-chapter-divider-0')),
         findsOneWidget,
       );
       expect(find.text('章 1', findRichText: true), findsOneWidget);
       state.jumpToChapterOffset(1, 240);
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       await tester.pump(const Duration(milliseconds: 600));
       expect(store.entry?['chapterId'], 'c1');
       expect(store.entry?['episode'], 1);
@@ -263,9 +264,9 @@ void main() {
       expect(textOffset, greaterThan(0));
       expect((store.entry!['position'] as num).toDouble(), closeTo(240, 2));
       await tester.pumpWidget(const SizedBox.shrink());
-      await tester.pumpAndSettle();
-      await tester.pumpWidget(_readerApp(store, start: 1));
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
+      await pumpReaderWidget(tester, _readerApp(store, start: 1));
+      await pumpReaderAndSettle(tester);
       state = tester.state<ReaderJoinedScrollState>(
         find.byType(ReaderJoinedScroll),
       );
@@ -273,7 +274,7 @@ void main() {
       expect(store.entry?['chapterId'], 'c1');
       expect(store.entry?['textOffset'], textOffset);
       state.jumpToChapterOffset(0, 160);
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       await tester.pump(const Duration(milliseconds: 600));
       expect(store.entry?['chapterId'], 'c0');
       expect(store.entry?['episode'], 0);
@@ -300,12 +301,12 @@ void main() {
     state.widget.controller.jumpTo(
       state.widget.controller.position.maxScrollExtent,
     );
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     expect(find.text('章节加载失败，点击重试'), findsOneWidget);
     expect(store.entry?['chapterId'], 'c0');
     fail = false;
     await tester.tap(find.text('章节加载失败，点击重试'));
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     expect(state.chapterAt(1), isNotNull);
     expect(tester.takeException(), isNull);
   });
@@ -321,7 +322,7 @@ void main() {
       for (var i = 1; i <= 6; i++) {
         expect(state.chapterAt(i), isNotNull);
         state.jumpToChapterOffset(i, 400);
-        await tester.pumpAndSettle();
+        await pumpReaderAndSettle(tester);
         expect(state.position?.index, i);
         expect(store.entry?['chapterId'], 'c$i');
       }
@@ -335,7 +336,7 @@ void main() {
       );
       final offset = store.entry?['textOffset'];
       await tester.binding.setSurfaceSize(const Size(560, 400));
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(state.position?.index, 6);
       expect(store.entry?['chapterId'], 'c6');
       final layout = state.chapterAt(6)!.layout;
@@ -348,7 +349,7 @@ void main() {
       // A wider line starts earlier; the old anchor must still be on that line.
       expect(store.entry?['textOffset'], block.start + line.start);
       state.jumpToChapterOffset(5, 120);
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(store.entry?['chapterId'], 'c5');
       expect(tester.takeException(), isNull);
     },
@@ -360,7 +361,8 @@ void main() {
       await tester.binding.setSurfaceSize(const Size(280, 600));
       addTearDown(() => tester.binding.setSurfaceSize(null));
       var mode = ReaderScrollChapterMode.replace;
-      await tester.pumpWidget(
+      await pumpReaderWidget(
+        tester,
         MaterialApp(
           theme: ThemeData(splashFactory: NoSplash.splashFactory),
           home: MediaQuery(
@@ -377,7 +379,7 @@ void main() {
       await tester.tap(
         find.byKey(const ValueKey('reader-cross-chapter-joined')),
       );
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(mode, ReaderScrollChapterMode.joined);
       expect(tester.takeException(), isNull);
     },
@@ -400,7 +402,7 @@ void main() {
     state.widget.controller.jumpTo(
       state.widget.controller.position.maxScrollExtent,
     );
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     expect(state.position!.index, greaterThan(0));
     expect(tester.takeException(), isNull);
   });
@@ -412,15 +414,17 @@ Future<void> _mountReader(
   ChapterTextLoader? loader,
   ChapterIdeasLoader? ideasLoader,
   ParagraphCommentResolver? commentResolver,
+  bool settle = true,
 }) async {
   tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
   await tester.binding.setSurfaceSize(const Size(400, 600));
   addTearDown(() async {
     await tester.pumpWidget(const SizedBox.shrink());
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     await tester.binding.setSurfaceSize(null);
   });
-  await tester.pumpWidget(
+  await pumpReaderWidget(
+    tester,
     _readerApp(
       store,
       loader: loader,
@@ -428,7 +432,17 @@ Future<void> _mountReader(
       commentResolver: commentResolver,
     ),
   );
-  await tester.pumpAndSettle();
+  if (settle) {
+    await pumpReaderAndSettle(tester);
+  } else {
+    // The neighbour's ideas are intentionally pending. Its loading indicator
+    // keeps scheduling frames until the test completes that request. The
+    // foreground chapter is measured in slices, so let it finish first.
+    for (var pump = 0; pump < 40; pump++) {
+      await tester.pump(const Duration(milliseconds: 100));
+      if (find.byType(ReaderJoinedScroll).evaluate().isNotEmpty) break;
+    }
+  }
 }
 
 String _text(Chapter chapter) => List.generate(

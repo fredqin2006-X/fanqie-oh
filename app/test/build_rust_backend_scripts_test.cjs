@@ -1,10 +1,4 @@
-// Guards for the Rust core build scripts.
-//
-// Replaces the retired test/build_backend_scripts_test.cjs: the checks that are
-// still valuable (one canonical build entry point per platform, pinned
-// toolchain, a deterministic output path) are kept, and the Go-specific
-// assertions are replaced by Rust/FRB ones.
-//
+// Guards for the precompiled core integration and retained shell build gates.
 // Run with: node --test test/build_rust_backend_scripts_test.cjs
 
 'use strict';
@@ -22,127 +16,110 @@ function readScript(name) {
   return fs.readFileSync(path.join(scriptsDir, name), 'utf8');
 }
 
-test('exactly one Rust build entry point exists per platform', () => {
-  for (const name of ['build_rust_backend.ps1', 'build_rust_backend.sh']) {
+test('source-core build entry points are retired on every platform', () => {
+  for (const name of [
+    'build_rust_backend.ps1',
+    'build_rust_backend.sh',
+    'build_rust_ios.sh',
+    'build_backend.ps1',
+    'build_backend.sh',
+  ]) {
     assert.ok(
-      fs.existsSync(path.join(scriptsDir, name)),
-      `${name} must exist`,
+      !fs.existsSync(path.join(scriptsDir, name)),
+      `${name} must remain retired`,
     );
   }
-  for (const retired of ['build_backend.ps1', 'build_backend.sh']) {
-    assert.ok(
-      !fs.existsSync(path.join(scriptsDir, retired)),
-      `${retired} must be removed: the Go build chain is gone`,
-    );
-  }
+  assert.ok(fs.existsSync(path.join(scriptsDir, 'prepare_core.cjs')));
 });
 
-test('the build scripts pin the same flutter_rust_bridge version as the crate', () => {
-  const crate = fs.readFileSync(
-    path.join(appDir, 'rust', 'Cargo.toml'),
-    'utf8',
-  );
-  const crateVersion = /flutter_rust_bridge\s*=\s*"=([0-9.]+)"/.exec(crate);
-  assert.ok(crateVersion, 'rust/Cargo.toml must pin an exact FRB version');
-
-  for (const name of ['build_rust_backend.ps1', 'build_rust_backend.sh']) {
-    const source = readScript(name);
-    assert.ok(
-      source.includes(crateVersion[1]),
-      `${name} must reference FRB ${crateVersion[1]}`,
-    );
-  }
-
-  const yaml = fs.readFileSync(
-    path.join(appDir, 'flutter_rust_bridge.yaml'),
-    'utf8',
-  );
-  assert.match(yaml, /rust_input:\s*crate::api/);
-  assert.match(yaml, /dart_output:\s*lib\/src\/rust/);
-  assert.match(yaml, /web:\s*false/);
-});
-
-test('the build scripts target Android ARM64 + ARMv7 with the project NDK and 16 KiB pages', () => {
-  for (const name of ['build_rust_backend.ps1', 'build_rust_backend.sh']) {
-    const source = readScript(name);
-    assert.ok(source.includes('aarch64-linux-android'), name);
-    assert.ok(source.includes('armv7-linux-androideabi'), `${name} must build the 32-bit ARM target`);
-    assert.ok(source.includes('28.2.13676358'), `${name} must pin the project NDK`);
-    assert.ok(
-      source.includes('libfqapi_core.so'),
-      `${name} must produce libfqapi_core.so`,
-    );
-    assert.ok(
-      source.includes('jniLibs') && source.includes('arm64-v8a') && source.includes('armeabi-v7a'),
-      `${name} must install into jniLibs/arm64-v8a and jniLibs/armeabi-v7a`,
-    );
-  }
-
-  const cargoConfig = fs.readFileSync(
-    path.join(appDir, '.cargo', 'config.toml'),
-    'utf8',
-  );
-  assert.match(
-    cargoConfig,
-    /\[target\.armv7-linux-androideabi\][\s\S]*?max-page-size=16384/,
-    'the 32-bit Android target must link with 16 KiB page alignment',
-  );
-  assert.match(
-    cargoConfig,
-    /\[target\.aarch64-linux-android\][\s\S]*?max-page-size=16384/,
-    'the 64-bit Android target must link with 16 KiB page alignment',
-  );
-});
-
-test('the APK workflow builds and verifies both ABIs', () => {
-  const workflow = fs.readFileSync(
-    path.join(appDir, '.github', 'workflows', 'android-apk.yml'),
-    'utf8',
-  );
-  assert.ok(
-    workflow.includes('armv7-linux-androideabi'),
-    'the APK workflow must install the 32-bit Rust target',
-  );
-  assert.ok(
-    workflow.includes('--split-per-abi'),
-    'the APK workflow must split the APK per ABI instead of shipping one arm64-only package',
-  );
-  assert.ok(
-    workflow.includes('app-$abi-release.apk') || workflow.includes('app-armeabi-v7a-release.apk'),
-    'the APK workflow must verify the 32-bit APK',
-  );
-  assert.ok(
-    workflow.includes('fqapp-armv7-'),
-    'the APK workflow must upload a separate 32-bit artifact',
-  );
-});
-
-test('the product build no longer depends on Go or the private backend', () => {
-  const workflow = fs.readFileSync(
-    path.join(appDir, '.github', 'workflows', 'android-apk.yml'),
-    'utf8',
-  );
-  assert.ok(
-    !/setup-go|golang|build_backend/.test(workflow),
-    'the APK workflow must not install Go or build the Go backend',
-  );
-  assert.ok(
-    workflow.includes('build_rust_backend.sh'),
-    'the APK workflow must build the Rust core',
-  );
-  assert.ok(
-    workflow.includes('flutter_rust_bridge_codegen generate'),
-    'the APK workflow must regenerate and verify the bridge bindings',
-  );
-
-  assert.ok(
-    !fs.existsSync(path.join(appDir, 'assets', 'bin')),
-    'the removed assets/bin directory must not come back',
-  );
+test('the App dependency and generated Dart bridge pin the same FRB version', () => {
   const pubspec = fs.readFileSync(path.join(appDir, 'pubspec.yaml'), 'utf8');
+  const dependency = /^\s+flutter_rust_bridge:\s*([0-9.]+)\s*$/m.exec(pubspec);
+  assert.ok(dependency, 'pubspec must pin the exact FRB runtime version');
+  const generated = fs.readFileSync(
+    path.join(appDir, 'lib/src/rust/frb_generated.dart'),
+    'utf8',
+  );
   assert.ok(
-    !pubspec.includes('assets/bin/'),
-    'pubspec must not declare the removed assets/bin directory',
+    generated.includes(`String get codegenVersion => '${dependency[1]}'`),
+  );
+});
+
+test('Android staging retains both ABIs and the 16 KiB alignment gate', () => {
+  const guard = readScript('prepare_core.cjs');
+  for (const token of [
+    'android-arm64',
+    'android-armv7',
+    'libfqapi_core.so',
+    'jniLibs',
+    'arm64-v8a',
+    'armeabi-v7a',
+  ])
+    assert.ok(guard.includes(token), token);
+  const workflow = fs.readFileSync(
+    path.join(appDir, '.github/workflows/android-apk.yml'),
+    'utf8',
+  );
+  assert.ok(workflow.includes("NDK_VERSION: '28.2.13676358'"));
+  assert.ok(workflow.includes('node scripts/check_native_alignment.cjs "$so"'));
+  assert.ok(
+    workflow.indexOf('prepare_core.cjs --stage-android') <
+      workflow.indexOf('node scripts/check_native_alignment.cjs "$so"'),
+  );
+});
+
+test('the APK workflow stages and verifies both ABIs', () => {
+  const workflow = fs.readFileSync(
+    path.join(appDir, '.github/workflows/android-apk.yml'),
+    'utf8',
+  );
+  assert.ok(workflow.includes('node scripts/prepare_core.cjs --stage-android'));
+  assert.ok(workflow.includes('for abi in arm64-v8a armeabi-v7a; do'));
+  assert.ok(workflow.includes('--split-per-abi'));
+  assert.ok(workflow.includes('app-$abi-release.apk'));
+  assert.ok(workflow.includes('novel-sound-armv7-'));
+});
+
+test('public platform workflows consume checked-in binaries without private access or Rust', () => {
+  for (const name of [
+    'android-apk.yml',
+    'windows.yml',
+    'linux.yml',
+    'macos.yml',
+    'ios.yml',
+  ]) {
+    const workflow = fs.readFileSync(
+      path.join(appDir, '.github/workflows', name),
+      'utf8',
+    );
+    assert.ok(
+      workflow.includes('prebuilt/core/**'),
+      `${name}: prebuilt changes must trigger CI`,
+    );
+    assert.ok(
+      !/prebuilt\/core\/(?:manifest\.json|SHA256SUMS)|Verify all checked-in core release artifacts/.test(
+        workflow,
+      ),
+      `${name}: no core sidecar verification`,
+    );
+    assert.ok(
+      !/dtolnay\/|Swatinem\/|cargo (?:build|test|fetch|install|clippy)|rustc --|scripts\/build_rust_backend|flutter_rust_bridge_codegen/.test(
+        workflow,
+      ),
+      name,
+    );
+    assert.ok(
+      !/repository:\s*ch6vip\/novel-core|gh release download|GH_TOKEN|CORE_TOKEN/.test(
+        workflow,
+      ),
+      `${name}: no private credentials`,
+    );
+  }
+  assert.ok(!fs.existsSync(path.join(appDir, 'assets/bin')));
+  assert.ok(
+    !fs
+      .readFileSync(path.join(appDir, 'pubspec.yaml'), 'utf8')
+      .includes('assets/bin/'),
   );
 });
 
@@ -157,52 +134,47 @@ test('the APK verifier expects the Rust core library for both ABIs', () => {
 
 test('APK unsigned classification accepts Gradle output and rejects damaged signatures', () => {
   const python = process.platform === 'win32' ? 'python' : 'python3';
-  const result = spawnSync(python, ['-m', 'unittest', 'discover', '-s', 'test',
-    '-p', 'verify_android_apk_test.py', '-v'], {
-    cwd: appDir, encoding: 'utf8', timeout: 30000,
-  });
+  const result = spawnSync(
+    python,
+    [
+      '-m',
+      'unittest',
+      'discover',
+      '-s',
+      'test',
+      '-p',
+      'verify_android_apk_test.py',
+      '-v',
+    ],
+    {
+      cwd: appDir,
+      encoding: 'utf8',
+      timeout: 30000,
+    },
+  );
   assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
 });
 
-test('the Rust build script survives cargo writing progress to stderr', () => {
-  // CRIT-012: $ErrorActionPreference = 'Stop' turns cargo's stderr progress into
-  // a NativeCommandError that aborts the script before the copy step, so a
-  // successful compile looks like a failed build. Native calls must go through
-  // the wrapper that downgrades the preference and judges on $LASTEXITCODE.
-  const source = readScript('build_rust_backend.ps1');
-  assert.ok(
-    source.includes('function Invoke-NativeCommand'),
-    'the script must define a native-command wrapper',
+test('PowerShell host verification checks native failures before loading the release', () => {
+  const source = readScript('run_rust_host_tests.ps1');
+  assert.match(
+    source,
+    /prepare_core\.cjs'[\s\S]*?--host-library[\s\S]*?\$LASTEXITCODE -ne 0/,
   );
-  assert.ok(
-    /function Invoke-NativeCommand[\s\S]*?\$ErrorActionPreference = 'Continue'[\s\S]*?\$LASTEXITCODE/.test(
-      source,
-    ),
-    'the wrapper must downgrade the preference and check the exit code',
+  assert.ok(source.includes('$env:FQAPP_RUST_HOST_LIB = $Library'));
+  assert.match(
+    source,
+    /flutter test --no-pub test\/rust_host_integration_test\.dart[\s\S]*?\$LASTEXITCODE -ne 0/,
   );
-  assert.ok(
-    source.includes("Invoke-NativeCommand -Exe 'flutter_rust_bridge_codegen'"),
-    'the codegen call must go through the wrapper',
-  );
-  assert.ok(
-    !/^\s*cargo build /m.test(source),
-    'no bare cargo invocation may remain: it would abort on stderr progress',
-  );
+  assert.ok(!/cargo|SkipBuild|SkipCodegen/.test(source));
 });
 
-test('a stale Android Rust core can be detected before packaging', () => {
-  // CRIT-011: Gradle only checks that the core exists, so the freshness guard is
-  // the only thing standing between a backfill release and a silently stale APK.
-  const guard = fs.readFileSync(
-    path.join(scriptsDir, 'check_so_freshness.cjs'),
-    'utf8',
-  );
-  assert.ok(guard.includes("'rust/'"), 'the guard must scope git log to rust/');
-  assert.ok(guard.includes('--since'), 'the guard must take the archive ref');
-  assert.ok(
-    guard.includes('module.exports'),
-    'the guard must export its decision step for tests',
-  );
+test('Android preparation directly copies checked-in libraries without a manifest gate', () => {
+  const guard = readScript('prepare_core.cjs');
+  assert.ok(guard.includes('fs.copyFileSync('));
+  assert.ok(guard.includes('pubspec.yaml'));
+  assert.ok(!/SHA256SUMS|manifest\.json|sha256|createHash/.test(guard));
+  assert.ok(!/git log|mtimeMs|allowMissing|sinceRef/.test(guard));
 });
 
 test('the APK workflow fetches tags before the version-monotonicity gate', () => {
@@ -236,7 +208,7 @@ test('the APK workflow fetches tags before the version-monotonicity gate', () =>
 
 test('the APK workflow shares the Dart gate with a parallel job', () => {
   // flutter test is the single largest step of the run. It needs only the
-  // Flutter SDK, so serialising it behind the NDK/Gradle/Rust setup wasted
+  // Flutter SDK, so serialising it behind the NDK/Gradle setup wasted
   // wall-clock time. It must stay a FULL run, not a reduced suite.
   const workflow = fs.readFileSync(
     path.join(appDir, '.github', 'workflows', 'android-apk.yml'),
@@ -322,7 +294,11 @@ test('workflow path filters are defined once and referenced by anchor', () => {
     );
     // 用 split 数出现次数而不是正则：模板字符串里写 \b 会变成退格符。
     const definitions = workflow.split(`paths: &${anchor}`).length - 1;
-    assert.equal(definitions, 1, `${file} must define paths once as &${anchor}`);
+    assert.equal(
+      definitions,
+      1,
+      `${file} must define paths once as &${anchor}`,
+    );
     const references = workflow.split(`paths: *${anchor}`).length - 1;
     assert.equal(
       references,
@@ -372,75 +348,49 @@ test('the size budget gate runs in the Dart gate, not the Windows build', () => 
   );
 });
 
-test('the shell build script keeps the cargo profile arguments in scope for --host-lib', () => {
-  // 函数里的 local 变量在函数返回后就不存在了，而 --host-lib 分支在脚本
-  // 作用域；set -u 下引用未定义变量会直接退出。macOS 自带的 bash 3.2 在
-  // set -u 下展开空数组同样会报未绑定变量，所以展开还要带 +"..." 保护。
-  const source = readScript('build_rust_backend.sh');
-  assert.match(source, /^PROFILE_ARGS=\(\)$/m,
-    'PROFILE_ARGS must be assigned at script scope, not inside the function');
-  assert.ok(!/\blocal\s+profile_args\b/.test(source),
-    'a function-local profile_args cannot be seen by the --host-lib branch');
-
-  const references = (source.match(/\$\{PROFILE_ARGS\[@\]/g) || []).length;
-  const guarded = (source.match(
-    /\$\{PROFILE_ARGS\[@\]\+"\$\{PROFILE_ARGS\[@\]\}"/g,
-  ) || []).length;
-  assert.ok(guarded > 0, 'cargo build must receive the profile flags');
-  assert.equal(references, guarded * 2,
-    'every PROFILE_ARGS expansion must use the bash 3.2-safe ${a[@]+"${a[@]}"} form');
+test('the shell host entry point resolves the library before all real FFI checks', () => {
+  const source = readScript('run_rust_host_tests.sh');
+  assert.ok(source.includes('set -euo pipefail'));
+  assert.ok(source.includes('prepare_core.cjs" --host-library'));
+  assert.ok(source.includes('export FQAPP_RUST_HOST_LIB'));
+  assert.ok(
+    source.includes(
+      'flutter test --no-pub test/rust_host_integration_test.dart',
+    ),
+  );
+  assert.ok(source.indexOf('--host-library') < source.indexOf('flutter test'));
+  assert.ok(!/cargo|skip-build|skip-codegen|PROFILE_ARGS/.test(source));
 });
 
-test('the PowerShell build script keeps the profile arguments in scope for -HostLib', () => {
-  // PowerShell 函数内的赋值是局部作用域：脚本层的 -HostLib 分支读不到
-  // $ProfileArgs / $ProfileDir，会让宿主库静默按 debug 构建。
-  const source = readScript('build_rust_backend.ps1');
-  const functionStart = source.indexOf('function Build-AndroidTarget');
-  assert.ok(functionStart > 0, 'Build-AndroidTarget must exist');
-  for (const variable of ['$ProfileArgs =', '$ProfileDir =']) {
-    const assignment = source.indexOf(variable);
-    assert.ok(
-      assignment > 0 && assignment < functionStart,
-      `${variable} must be assigned at script scope before Build-AndroidTarget`,
-    );
-  }
-  const hostLib = source.indexOf('if ($HostLib)');
-  assert.ok(hostLib > functionStart, 'the -HostLib branch must exist');
+test('all eleven host FFI cases fail rather than skip a missing release', () => {
+  const source = fs.readFileSync(
+    path.join(appDir, 'test/rust_host_integration_test.dart'),
+    'utf8',
+  );
+  assert.equal((source.match(/^\s*test\(/gm) || []).length, 11);
+  assert.ok(!/skipReason|skip:|rust\/target/.test(source));
+  assert.ok(source.includes("File('pubspec.yaml')"));
+  assert.ok(!source.includes('prebuilt/core/manifest.json'));
   assert.ok(
-    source.slice(hostLib).includes('$ProfileArgs'),
-    'the -HostLib branch must pass the profile flags to cargo',
+    source.includes("reason: 'Missing checked-in host core: $libraryPath'"),
+  );
+  assert.ok(
+    source.includes(
+      'await RustLib.init(externalLibrary: ExternalLibrary.open(libraryPath))',
+    ),
   );
 });
 
-test('the Rust build and host-test scripts always honor Cargo.lock', () => {
-  const invocations = (source) => source.split('\n').filter((line) => {
-    const trimmed = line.trimStart();
-    return /cargo build --/.test(line) && !trimmed.startsWith('echo') &&
-      !trimmed.startsWith('#');
-  });
-
-  for (const name of ['build_rust_backend.sh', 'run_rust_host_tests.sh']) {
-    const lines = invocations(readScript(name));
-    assert.ok(lines.length > 0, `${name} must invoke cargo build`);
-    for (const line of lines) {
-      assert.ok(line.includes('--locked'),
-        `${name}: cargo build must use --locked: ${line.trim()}`);
-    }
-  }
-
-  const psBuild = readScript('build_rust_backend.ps1');
-  const psInvocations = psBuild.split('\n').filter((line) => line.includes("@('build'"));
-  assert.equal(psInvocations.length, 2,
-    'build_rust_backend.ps1 must build the Android targets and -HostLib');
-  for (const line of psInvocations) {
-    assert.ok(line.includes("'--locked'"),
-      `build_rust_backend.ps1: cargo build must use --locked: ${line.trim()}`);
-  }
-  const psHostTests = readScript('run_rust_host_tests.ps1');
-  const hostLine = psHostTests.split('\n').find((line) => /cargo build --/.test(line));
-  assert.ok(hostLine, 'run_rust_host_tests.ps1 must invoke cargo build');
-  assert.ok(hostLine.includes('--locked'),
-    `run_rust_host_tests.ps1: cargo build must use --locked: ${hostLine.trim()}`);
+test('public formatting no longer installs or invokes the Rust toolchain', () => {
+  const format = readScript('format_all.cjs');
+  assert.ok(format.includes("const languages = ['dart', 'javascript']"));
+  assert.ok(!/groups\.rust|cargo|rustfmt|all\|dart\|rust/.test(format));
+  const workflow = fs.readFileSync(
+    path.join(appDir, '.github/workflows/format.yml'),
+    'utf8',
+  );
+  assert.ok(workflow.includes('format_all.sh --check --language javascript'));
+  assert.ok(!/dtolnay\/|rustfmt|--language rust/.test(workflow));
 });
 
 test('the Windows workflow resolves dependencies against the lockfile', () => {

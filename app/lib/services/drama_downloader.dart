@@ -21,6 +21,9 @@ class DramaDownloadTask {
     required this.title,
     required this.index,
     required this.status,
+    this.seriesTitle = '',
+    this.cover = '',
+    this.kind = 'video',
     this.received = 0,
     this.total,
     this.error,
@@ -31,6 +34,9 @@ class DramaDownloadTask {
   });
 
   final String seriesId;
+  final String seriesTitle;
+  final String cover;
+  final String kind;
   final String itemId;
   final String title;
   final int index;
@@ -69,6 +75,9 @@ class DramaDownloadTask {
     bool? retryPending,
   }) => DramaDownloadTask(
     seriesId: seriesId,
+    seriesTitle: seriesTitle,
+    cover: cover,
+    kind: kind,
     itemId: itemId,
     title: title,
     index: index,
@@ -122,11 +131,14 @@ class DramaDownloader extends ValueNotifier<List<DramaDownloadTask>> {
   final Map<String, _MutableTask> _tasks = {};
   final Map<String, _DramaRun> _runs = {};
   final Map<String, _DramaRun> _active = {};
+  final Set<_Preparation> _preparing = {};
+  final Set<String> _deletingSeries = {};
+  bool _clearingAll = false;
   bool _pumping = false;
 
   void updateConnectivity({required bool online, bool metered = false}) {
     if (online && !metered) return;
-    pauseAll(reason: online ? null : '网络已断开，下载已暂停');
+    pauseAll(reason: online ? '已切换至计费网络，下载已暂停' : '网络已断开，下载已暂停');
   }
 
   Future<void> enqueue({
@@ -137,20 +149,46 @@ class DramaDownloader extends ValueNotifier<List<DramaDownloadTask>> {
   }) async {
     if (episodes.isEmpty) return;
     if (drama.id.isEmpty) throw ArgumentError('Empty series id');
+    if (_clearingAll || _deletingSeries.contains(drama.id)) {
+      throw StateError('该剧集缓存正在清理');
+    }
     for (final episode in episodes) {
       DownloadKey(DownloadKind.drama, episode.itemId);
     }
+    final prepared = _Preparation(drama.id, auto);
+    _preparing.add(prepared);
+    try {
+      await _prepareBatch(drama, episodes, prepared, maxHeight);
+    } finally {
+      _preparing.remove(prepared);
+      prepared.done.complete();
+    }
+  }
+
+  Future<void> _prepareBatch(
+    CachedDrama drama,
+    List<Chapter> episodes,
+    _Preparation preparation,
+    int? maxHeight,
+  ) async {
+    final auto = preparation.auto;
     final pending = <(String, _MutableTask)>[];
     final positions = <String, int>{
       for (final (index, episode) in drama.episodes.indexed)
         episode.itemId: index,
     };
     for (final (index, chapter) in episodes.indexed) {
+      if (preparation.cancelled) break;
       final downloadKey = DownloadKey(DownloadKind.drama, chapter.itemId);
       final key = downloadKey.itemId;
       var task = _tasks[key];
       if (task == null) {
         final cached = await _store.episode(chapter.itemId);
+        if (preparation.cancelled ||
+            _clearingAll ||
+            _deletingSeries.contains(drama.id)) {
+          break;
+        }
         if (cached != null) {
           if (!auto && cached.auto) {
             try {
@@ -176,9 +214,15 @@ class DramaDownloader extends ValueNotifier<List<DramaDownloadTask>> {
           }
           continue;
         }
+        task = _tasks[key];
+      }
+      if (task == null) {
         task = _MutableTask(
           DramaDownloadTask(
             seriesId: drama.id,
+            seriesTitle: drama.title,
+            cover: drama.cover,
+            kind: drama.kind ?? 'video',
             itemId: chapter.itemId,
 
             title: chapter.title,
@@ -207,7 +251,11 @@ class DramaDownloader extends ValueNotifier<List<DramaDownloadTask>> {
       if (pending.any((entry) => identical(_tasks[entry.$1], entry.$2))) {
         await _store.ensureCatalogue(drama);
         for (final (key, task) in pending) {
-          if (identical(_tasks[key], task)) task.prepared = true;
+          if (!identical(_tasks[key], task)) continue;
+          task.prepared = true;
+          // A failed cancellation keeps its file reservation even when the
+          // old task is gone. A fresh enqueue must retry it just like resume.
+          if (_runs[key]?.settled == true) unawaited(_retryBlocked(key));
         }
       }
     } catch (error) {
@@ -322,6 +370,66 @@ class DramaDownloader extends ValueNotifier<List<DramaDownloadTask>> {
     );
   }
 
+  Future<bool> cancelPending(String itemId) async {
+    final task = _tasks[itemId];
+    if (task == null ||
+        task.snapshot.status == DramaDownloadStatus.completed ||
+        _runs[itemId]?.stage == DownloadRunStage.committing ||
+        await _store.isDownloaded(itemId) ||
+        !identical(task, _tasks[itemId]) ||
+        task.snapshot.status == DramaDownloadStatus.completed ||
+        _runs[itemId]?.stage == DownloadRunStage.committing) {
+      return false;
+    }
+    await discardAndWait(itemId);
+    return true;
+  }
+
+  // Withdraw the entire batch before any I/O or listener can pump another
+  // item. Completed and already-committing files belong to the cache.
+  Future<void> cancelPendingSeries(String seriesId) async {
+    for (final batch in _preparing) {
+      if (!batch.auto && batch.seriesId == seriesId) batch.cancelled = true;
+    }
+    final cleanup = <Future<void>>[];
+    for (final entry in _tasks.entries.toList(growable: false)) {
+      final task = entry.value.snapshot;
+      if (task.auto || task.seriesId != seriesId) continue;
+      final key = entry.key;
+      if (task.status == DramaDownloadStatus.completed ||
+          _runs[key]?.stage == DownloadRunStage.committing) {
+        _tasks.remove(key);
+        continue;
+      }
+      _reserveDiscard(
+        key,
+        DownloadKey(DownloadKind.drama, task.itemId),
+        pendingOnly: true,
+      );
+      cleanup.add(_waitDeletion(key));
+    }
+    _publish();
+    await Future.wait(cleanup);
+  }
+
+  /// Removes finished or failed task records from memory without deleting
+  /// cached episode files on disk.
+  void dismissFinished({String? seriesId}) {
+    var removed = false;
+    for (final key in _tasks.keys.toList(growable: false)) {
+      final task = _tasks[key]!;
+      if (seriesId != null && task.snapshot.seriesId != seriesId) continue;
+      if (_runs.containsKey(key)) continue;
+      final status = task.snapshot.status;
+      if (status == DramaDownloadStatus.completed ||
+          status == DramaDownloadStatus.failed) {
+        _tasks.remove(key);
+        removed = true;
+      }
+    }
+    if (removed) _publish();
+  }
+
   // Install the deletion reservation before the first await. The run alone
   // writes its journal; discard waits for all submitted writes and cleanup.
   Future<void> discard(String itemId) {
@@ -332,22 +440,146 @@ class DramaDownloader extends ValueNotifier<List<DramaDownloadTask>> {
       return Future<void>.error(error, stack);
     }
     final key = itemId;
+    _reserveDiscard(key, downloadKey);
+    _publish();
+    return Future<void>.value();
+  }
+
+  void _reserveDiscard(
+    String key,
+    DownloadKey downloadKey, {
+    bool pendingOnly = false,
+  }) {
     final task = _tasks.remove(key);
     final existing = _runs[key];
     final run = existing ?? _DramaRun(downloadKey, task);
     _runs[key] = run;
-    run.discard();
-    _publish();
+    run.discard(pendingOnly: pendingOnly);
     if (existing == null) {
       unawaited(_deleteIdle(key, run));
     } else if (run.settled) {
       unawaited(_retryCleanup(key, run));
     }
-    // The deletion reservation is installed synchronously. Cleanup continues
-    // in the background; _pump keeps a re-enqueued task waiting until the
-    // reservation is gone.
-    return Future<void>.value();
   }
+
+  /// Discards one episode and waits until its owned files/record are settled.
+  /// Cache inventory deletion uses this before removing the parent series.
+  Future<void> discardAndWait(String itemId) async {
+    await discard(itemId);
+    await _waitDeletion(itemId);
+  }
+
+  Future<void> _withDeletion(
+    Set<String>? seriesIds,
+    Future<void> Function() remove,
+  ) async {
+    if (_clearingAll ||
+        (seriesIds == null
+            ? _deletingSeries.isNotEmpty
+            : seriesIds.any(_deletingSeries.contains))) {
+      throw StateError('短剧缓存正在清理');
+    }
+    if (seriesIds == null) {
+      _clearingAll = true;
+    } else {
+      _deletingSeries.addAll(seriesIds);
+    }
+    try {
+      await Future.wait([
+        for (final batch in _preparing)
+          if (seriesIds == null || seriesIds.contains(batch.seriesId))
+            batch.done.future,
+      ]);
+      await remove();
+    } finally {
+      if (seriesIds == null) {
+        _clearingAll = false;
+      } else {
+        _deletingSeries.removeAll(seriesIds);
+      }
+      unawaited(_pump());
+    }
+  }
+
+  Future<void> removeEpisodeAndWait(CachedEpisode episode) =>
+      _withDeletion({episode.seriesId}, () async {
+        final itemId = episode.itemId;
+        if (_runs.containsKey(itemId) ||
+            _tasks[itemId] != null &&
+                _tasks[itemId]!.snapshot.status !=
+                    DramaDownloadStatus.completed) {
+          await discardAndWait(itemId);
+        }
+        await _store.removeEpisode(itemId);
+        if (!await _store.hasCatalogue(episode.seriesId)) {
+          for (final task in _tasks.values) {
+            if (task.snapshot.seriesId == episode.seriesId &&
+                task.snapshot.itemId != itemId) {
+              await _store.ensureCatalogue(task.catalogue);
+              break;
+            }
+          }
+        }
+      });
+
+  /// Fences new tasks for one series until its existing runs and owned files
+  /// have settled and [removeStore] has removed the saved cache.
+  Future<void> removeSeriesAndWait({
+    required Map<String, Iterable<String>> itemIdsBySeries,
+    required Future<void> Function() removeStore,
+  }) => _withDeletion(itemIdsBySeries.keys.toSet(), () async {
+    for (final seriesId in itemIdsBySeries.keys) {
+      final itemIds = <String>{
+        for (final task in tasksFor(seriesId))
+          if (task.status != DramaDownloadStatus.completed) task.itemId,
+        for (final entry in _runs.entries)
+          if (entry.value.task?.snapshot.seriesId == seriesId) entry.key,
+      };
+      for (final itemId in itemIds) {
+        await discardAndWait(itemId);
+      }
+    }
+    await removeStore();
+  });
+
+  /// Clears one media category, including queued/in-flight work whose series
+  /// does not yet have a saved catalogue entry.
+  Future<void> clearKindAndWait({
+    required bool Function(CachedDrama drama) matches,
+    required Map<String, Iterable<String>> itemIdsBySeries,
+    required Future<void> Function() removeStore,
+  }) async {
+    final ids = <String, Set<String>>{
+      for (final entry in itemIdsBySeries.entries)
+        entry.key: entry.value.toSet(),
+    };
+    // A series with only its first episode committing may be absent from
+    // both the cache index and the visible tasks after cancellation.
+    for (final task in _tasks.values.followedBy(
+      _runs.values.map((run) => run.task).whereType<_MutableTask>(),
+    )) {
+      if (matches(task.catalogue)) {
+        (ids[task.snapshot.seriesId] ??= {}).add(task.snapshot.itemId);
+      }
+    }
+    await removeSeriesAndWait(itemIdsBySeries: ids, removeStore: removeStore);
+  }
+
+  /// Reserves the downloader while the complete video owner is cleared.
+  Future<void> clearAllAndWait({
+    required Future<void> Function() removeStore,
+  }) => _withDeletion(null, () async {
+    final ids = <String>{
+      ..._runs.keys,
+      for (final task in _tasks.values)
+        if (task.snapshot.status != DramaDownloadStatus.completed)
+          task.snapshot.itemId,
+    };
+    for (final itemId in ids) {
+      await discardAndWait(itemId);
+    }
+    await removeStore();
+  });
 
   Future<void> _deleteIdle(String key, _DramaRun run) async {
     try {
@@ -371,6 +603,7 @@ class DramaDownloader extends ValueNotifier<List<DramaDownloadTask>> {
           await _cleanup(run);
         }
         run.cleanupError = null;
+        if (identical(_runs[key], run)) _runs.remove(key);
         final task = _tasks[key];
         if (task != null && task.cleanupBlocked) {
           task.cleanupBlocked = false;
@@ -380,8 +613,12 @@ class DramaDownloader extends ValueNotifier<List<DramaDownloadTask>> {
                 : null,
             clearError: true,
           );
+          // The first cleanup attempt may have invalidated a replacement
+          // task that was already prepared while the old run was closing.
+          if (task.snapshot.status == DramaDownloadStatus.waiting) {
+            unawaited(_prepareForResume(key, task));
+          }
         }
-        if (identical(_runs[key], run)) _runs.remove(key);
       } catch (error) {
         run.cleanupError = error;
         rethrow;
@@ -465,11 +702,12 @@ class DramaDownloader extends ValueNotifier<List<DramaDownloadTask>> {
     if (_pumping) return;
     _pumping = true;
     try {
-      while (_active.length < concurrency) {
+      while (!_clearingAll && _active.length < concurrency) {
         _MutableTask? next;
         for (final entry in _tasks.entries) {
           final task = entry.value;
           if (!task.prepared ||
+              _deletingSeries.contains(task.snapshot.seriesId) ||
               task.snapshot.status != DramaDownloadStatus.waiting ||
               _runs.containsKey(entry.key)) {
             continue;
@@ -535,11 +773,13 @@ class DramaDownloader extends ValueNotifier<List<DramaDownloadTask>> {
         while (true) {
           _check(key, run);
           try {
-            final source = await _resolve(
-              Chapter(
-                itemId: run.key.itemId,
-                title: task.snapshot.title,
-                volumeName: '',
+            final source = await run.resolve(
+              () => _resolve(
+                Chapter(
+                  itemId: run.key.itemId,
+                  title: task.snapshot.title,
+                  volumeName: '',
+                ),
               ),
             );
             _check(key, run);
@@ -551,7 +791,7 @@ class DramaDownloader extends ValueNotifier<List<DramaDownloadTask>> {
             if (uri == null ||
                 (uri.scheme != 'https' && uri.scheme != 'http') ||
                 uri.host.isEmpty) {
-              throw const DownloadTransferFailure('该集没有可下载的播放地址');
+              throw const DownloadTransferFailure.permanent('该集没有可下载的播放地址');
             }
             await transferDownload(
               run: run,
@@ -591,18 +831,20 @@ class DramaDownloader extends ValueNotifier<List<DramaDownloadTask>> {
               rethrow;
             }
             _check(key, run);
-            final reason = error is Exception
-                ? audioDownloadFailureReason(error)
-                : '$error';
+            final failure = DownloadTransferFailure.fromError(
+              error,
+              statusCode: error is ApiException ? error.statusCode : null,
+            );
+            // Every attempt re-resolves the source, so an expired address needs
+            // no separate refresh path.
             if (retries >= maxRetries ||
-                (reason != 'stale-url' &&
-                    !isRetryableAudioDownloadFailure(reason))) {
-              throw DownloadTransferFailure(reason);
+                failure.disposition == DownloadFailureDisposition.stop) {
+              throw failure;
             }
             task.snapshot = task.snapshot.copyWith(
               retryCount: ++retries,
               retryPending: true,
-              error: reason,
+              error: failure.reason,
             );
             _publish();
             // Keep the run's file reservation while waiting. Pause/discard
@@ -676,7 +918,7 @@ class DramaDownloader extends ValueNotifier<List<DramaDownloadTask>> {
     }
     if (run.cleanupError != null) _markCleanupBlocked(key, run.cleanupError!);
     run.settle();
-    _publish();
+    if (_tasks.containsKey(key)) _publish();
     if (_tasks[key]?.snapshot.status == DramaDownloadStatus.completed &&
         !_runs.containsKey(key)) {
       unawaited(_forgetRemovedDownloads(onlyKey: key));
@@ -707,7 +949,7 @@ class DramaDownloader extends ValueNotifier<List<DramaDownloadTask>> {
             finalLength != cached.bytes ||
             cached.bytes <= 0 ||
             partLength != null) {
-          throw const DownloadTransferFailure('已下载记录与文件冲突');
+          throw const DownloadTransferFailure.permanent('已下载记录与文件冲突');
         }
         run.completedBytes = cached.bytes;
         run.existingCached = cached;
@@ -716,25 +958,25 @@ class DramaDownloader extends ValueNotifier<List<DramaDownloadTask>> {
         return true;
       }
       if (finalLength != null) {
-        throw const DownloadTransferFailure('未登记的终稿文件冲突');
+        throw const DownloadTransferFailure.permanent('未登记的终稿文件冲突');
       }
       return false;
     }
     final identity = entry.identity!;
     if (identity.containerId != run.task!.snapshot.seriesId) {
-      throw const DownloadTransferFailure('断点记录与目录不匹配');
+      throw const DownloadTransferFailure.permanent('断点记录与目录不匹配');
     }
     final full = entry.stage != DownloadResumeStage.receiving;
     if (!full) {
       if (cached != null || finalLength != null) {
-        throw const DownloadTransferFailure('断点记录与已下载文件冲突');
+        throw const DownloadTransferFailure.permanent('断点记录与已下载文件冲突');
       }
       return false;
     }
     if ((partLength == null) == (finalLength == null) ||
         (partLength ?? finalLength) != identity.total ||
         (cached != null && !entry.matchesDrama(cached, files.finalFile.path))) {
-      throw const DownloadTransferFailure('断点恢复文件或记录冲突');
+      throw const DownloadTransferFailure.permanent('断点恢复文件或记录冲突');
     }
     run.ownsFinal = finalLength != null;
     if (cached != null && finalLength != null) {
@@ -744,7 +986,9 @@ class DramaDownloader extends ValueNotifier<List<DramaDownloadTask>> {
       await _journal.remove(run.key);
       return true;
     }
-    if (cached != null) throw const DownloadTransferFailure('已登记记录缺少终稿');
+    if (cached != null) {
+      throw const DownloadTransferFailure.permanent('已登记记录缺少终稿');
+    }
     await _commit(key, run);
     return true;
   }
@@ -773,7 +1017,7 @@ class DramaDownloader extends ValueNotifier<List<DramaDownloadTask>> {
       run.ownsFinal = true;
     }
     if (await files.length(files.finalFile) != ready.identity!.total) {
-      throw const DownloadTransferFailure('提交终稿文件长度冲突');
+      throw const DownloadTransferFailure.permanent('提交终稿文件长度冲突');
     }
     final promoted = ready.at(DownloadResumeStage.promoted);
     await _journal.write(promoted);
@@ -781,7 +1025,7 @@ class DramaDownloader extends ValueNotifier<List<DramaDownloadTask>> {
     final existing = await _store.episode(run.key.itemId);
     if (existing != null &&
         !promoted.matchesDrama(existing, files.finalFile.path)) {
-      throw const DownloadTransferFailure('提交遇到其他下载记录，已保留');
+      throw const DownloadTransferFailure.permanent('提交遇到其他下载记录，已保留');
     }
     await _store.saveEpisode(promoted.dramaEpisode(files.finalFile.path));
     run.completedBytes = promoted.identity!.total;
@@ -791,6 +1035,13 @@ class DramaDownloader extends ValueNotifier<List<DramaDownloadTask>> {
   Future<void> _cleanup(_DramaRun run) async {
     run.stage = DownloadRunStage.cleaning;
     run.entry ??= await _journal.read(run.key);
+    if (run.preserveCached) {
+      final skip =
+          await _store.isDownloaded(run.key.itemId) ||
+          !await run.hasPartialDownload(_store.directory);
+      // A concurrent explicit deletion can supersede cancellation.
+      if (skip && run.preserveCached) return;
+    }
     var entry =
         run.entry ??
         DownloadResumeEntry(run.key, DownloadResumeStage.discarding);
@@ -827,7 +1078,7 @@ class DramaDownloader extends ValueNotifier<List<DramaDownloadTask>> {
     if (marker.record != null &&
         cached != null &&
         !marker.matchesDrama(cached, files.finalFile.path)) {
-      throw const DownloadTransferFailure('放弃清理遇到其他下载记录，已保留');
+      throw const DownloadTransferFailure.permanent('放弃清理遇到其他下载记录，已保留');
     }
     if ((finalOwned &&
             finalLength != null &&
@@ -835,15 +1086,17 @@ class DramaDownloader extends ValueNotifier<List<DramaDownloadTask>> {
         (partLength != null &&
             finalLength != null &&
             marker.identity != null)) {
-      throw const DownloadTransferFailure('放弃清理遇到冲突文件，已保留');
+      throw const DownloadTransferFailure.permanent('放弃清理遇到冲突文件，已保留');
     }
     if (!finalOwned && finalLength != null && marker.identity != null) {
-      throw const DownloadTransferFailure('放弃清理遇到不属于本轮的终稿，已保留');
+      throw const DownloadTransferFailure.permanent('放弃清理遇到不属于本轮的终稿，已保留');
     }
     if (marker.record != null || cached == null) {
       await _store.removeEpisode(run.key.itemId);
       final remaining = await _store.episode(run.key.itemId);
-      if (remaining != null) throw const DownloadTransferFailure('下载记录未清除');
+      if (remaining != null) {
+        throw const DownloadTransferFailure.permanent('下载记录未清除');
+      }
     }
     if (finalOwned) await files.delete(files.finalFile);
     await files.delete(files.part);
@@ -959,6 +1212,14 @@ class DramaDownloader extends ValueNotifier<List<DramaDownloadTask>> {
   }
 }
 
+class _Preparation {
+  _Preparation(this.seriesId, this.auto);
+  final String seriesId;
+  final bool auto;
+  final done = Completer<void>();
+  bool cancelled = false;
+}
+
 class _MutableTask {
   _MutableTask(this.snapshot, this.catalogue);
   DramaDownloadTask snapshot;
@@ -1007,8 +1268,8 @@ class _DramaRun extends DownloadRun {
   }
 
   @override
-  void discard() {
-    super.discard();
+  void discard({bool pendingOnly = false}) {
+    super.discard(pendingOnly: pendingOnly);
     _cancelRetryWait();
   }
 }

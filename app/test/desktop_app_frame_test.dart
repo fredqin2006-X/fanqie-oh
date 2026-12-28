@@ -1,5 +1,4 @@
 import 'package:flutter/foundation.dart';
-import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter/material.dart';
 
 import 'package:fqapp/services/app_theme.dart';
@@ -7,7 +6,9 @@ import 'package:fqapp/services/app_theme_style.dart';
 import 'package:fqapp/services/desktop_platform.dart';
 import 'package:fqapp/widgets/desktop_app_frame.dart';
 import 'package:fqapp/widgets/desktop_shell_scope.dart';
+
 import 'support/app_ui_host.dart';
+import 'support/flutter_test_compat.dart';
 
 void main() {
   setUp(() {
@@ -125,6 +126,39 @@ void main() {
       await tester.binding.setSurfaceSize(null);
       debugDefaultTargetPlatformOverride = null;
     }
+  });
+
+  testWidgets('Hongguo floating navigation yields to utility routes', (
+    tester,
+  ) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    await tester.binding.setSurfaceSize(const Size(1280, 800));
+    addTearDown(() async {
+      desktopTab.value = 0;
+      DesktopShellState.reset();
+      debugDefaultTargetPlatformOverride = null;
+      await tester.binding.setSurfaceSize(null);
+    });
+    await tester.pumpWidget(
+      const MaterialApp(home: DesktopAppFrame(child: SizedBox.expand())),
+    );
+    desktopTab.value = 1;
+    await tester.pumpAndSettle();
+    expect(tester.getSize(find.byKey(const Key('desktop-nav-pane'))).width, 88);
+    expect(find.byKey(const Key('desktop-sidebar-toggle')), findsNothing);
+
+    DesktopShellState.enterWindowsAuxiliaryRoute();
+    await tester.pumpAndSettle();
+    expect(
+      tester.getSize(find.byKey(const Key('desktop-nav-pane'))).width,
+      200,
+    );
+    expect(find.byKey(const Key('desktop-sidebar-toggle')), findsOneWidget);
+
+    DesktopShellState.exitWindowsAuxiliaryRoute();
+    await tester.pumpAndSettle();
+    expect(tester.getSize(find.byKey(const Key('desktop-nav-pane'))).width, 88);
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 
   testWidgets('shell hides search bar when active route is SearchPage', (

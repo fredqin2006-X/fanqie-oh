@@ -23,6 +23,7 @@ class DesktopDetailDirectory extends StatefulWidget {
     required this.onSelected,
     required this.onOpenAll,
     this.currentIndex,
+    this.kind = 'book',
     this.error,
     this.onRetry,
     this.retrying = false,
@@ -45,6 +46,9 @@ class DesktopDetailDirectory extends StatefulWidget {
 
   /// Index of the saved chapter in [chapters]; null when unread.
   final int? currentIndex;
+
+  /// Media kind for row verb labels (`book` / `audio` / `manga` / `video` / `manju`).
+  final String kind;
 
   /// Directory load failure; null on success. [onRetry] drives the retry.
   final String? error;
@@ -258,6 +262,7 @@ class _DesktopDetailDirectoryState extends State<DesktopDetailDirectory> {
             chapter: widget.chapters[indexes[row]],
             current: indexes[row] == currentIndex,
             read: currentIndex != null && indexes[row] < currentIndex,
+            kind: widget.kind,
             divider: row < indexes.length - 1,
             onTap: () => widget.onSelected(indexes[row]),
           ),

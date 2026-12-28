@@ -8,6 +8,16 @@ import 'package:flutter/material.dart';
 /// a drawable; `apktool/assets/emoji_config.json` holds the 53 tokens).
 final RegExp commentEmojiPattern = RegExp(r'\[[A-Z一-龥]+\]');
 
+/// Upstream `@昵称` mentions inside a comment body.
+///
+/// The official client renders these in the publish config's `mentionColor`
+/// (`KmpParaCommentPublishInReaderThemeConfig.getMentionColor`, :52). The rule
+/// here is deliberately narrow — `@` plus a run of non-space characters, capped
+/// at 24 — so a stray address in a comment is not repainted as a mention.
+final RegExp commentMentionPattern = RegExp(r'@[^\s@\[]{1,24}');
+
+bool hasCommentMention(String text) => commentMentionPattern.hasMatch(text);
+
 /// Token to bundled asset, extracted from the official client.
 ///
 /// The asset numbers follow `emoji_config.json`; the images are the official
@@ -76,30 +86,55 @@ bool hasCommentEmoji(String text) => commentEmojiPattern.hasMatch(text);
 /// Unknown bracket tokens stay literal; only the official set is replaced.
 /// [fontSize] is the surrounding text size; the image matches the official
 /// 1.4x ratio (`is4/i.java` sizes it at `sp(16) * 1.4`).
-List<InlineSpan> commentEmojiSpans(String text, {required double fontSize}) {
+List<InlineSpan> commentEmojiSpans(
+  String text, {
+  required double fontSize,
+  Color? mentionColor,
+}) {
   final size = fontSize * 1.4;
   final spans = <InlineSpan>[];
+  // Emoji and mentions are scanned separately so an `@昵称` that happens to sit
+  // next to a token still yields both spans, in source order.
+  final matches = <RegExpMatch>[
+    ...commentEmojiPattern.allMatches(text),
+    if (mentionColor != null) ...commentMentionPattern.allMatches(text),
+  ]..sort((a, b) => a.start.compareTo(b.start));
   var start = 0;
-  for (final match in commentEmojiPattern.allMatches(text)) {
+  for (final match in matches) {
+    // The two patterns cannot overlap by construction; a match that starts
+    // before the cursor would mean one did, and drawing it twice is worse than
+    // dropping it.
+    if (match.start < start) continue;
     if (match.start > start) {
       spans.add(TextSpan(text: text.substring(start, match.start)));
     }
     final token = match.group(0)!;
     final asset = commentEmojiAssets[token];
-    spans.add(
-      asset == null
-          ? TextSpan(text: token)
-          : WidgetSpan(
-              alignment: PlaceholderAlignment.middle,
-              child: Image.asset(
-                asset,
-                width: size,
-                height: size,
-                semanticLabel: token,
-                filterQuality: FilterQuality.medium,
-              ),
-            ),
-    );
+    if (asset != null) {
+      spans.add(
+        WidgetSpan(
+          alignment: PlaceholderAlignment.middle,
+          child: Image.asset(
+            asset,
+            width: size,
+            height: size,
+            semanticLabel: token,
+            filterQuality: FilterQuality.medium,
+          ),
+        ),
+      );
+    } else {
+      spans.add(
+        TextSpan(
+          text: token,
+          // Only real mentions take the theme colour; an unknown bracket token
+          // must keep rendering like plain text.
+          style: mentionColor != null && token.startsWith('@')
+              ? TextStyle(color: mentionColor)
+              : null,
+        ),
+      );
+    }
     start = match.end;
   }
   if (start < text.length) spans.add(TextSpan(text: text.substring(start)));
@@ -118,6 +153,7 @@ class CommentEmojiText extends StatelessWidget {
     this.maxLines,
     this.overflow,
     this.textAlign,
+    this.mentionColor,
   });
 
   final String text;
@@ -126,9 +162,16 @@ class CommentEmojiText extends StatelessWidget {
   final TextOverflow? overflow;
   final TextAlign? textAlign;
 
+  /// Theme colour for `@昵称` runs (official `mentionColor`); null keeps
+  /// mentions plain.
+  final Color? mentionColor;
+
   @override
   Widget build(BuildContext context) {
-    if (!hasCommentEmoji(text)) {
+    final decorated =
+        hasCommentEmoji(text) ||
+        (mentionColor != null && hasCommentMention(text));
+    if (!decorated) {
       return Text(
         text,
         style: style,
@@ -140,7 +183,11 @@ class CommentEmojiText extends StatelessWidget {
     return Text.rich(
       TextSpan(
         style: style,
-        children: commentEmojiSpans(text, fontSize: style.fontSize ?? 16),
+        children: commentEmojiSpans(
+          text,
+          fontSize: style.fontSize ?? 16,
+          mentionColor: mentionColor,
+        ),
       ),
       maxLines: maxLines,
       overflow: overflow,

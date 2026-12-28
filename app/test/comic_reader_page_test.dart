@@ -4,13 +4,19 @@ import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/models/chapter_media.dart';
+import 'package:fqapp/models/comic_reading_mode.dart';
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/pages/comic_reader_page.dart';
 import 'package:fqapp/services/comic_page_layout.dart';
+import 'package:fqapp/services/comic_download_store.dart';
+import 'package:fqapp/services/comic_downloads.dart';
 import 'package:fqapp/services/library_store.dart';
+import 'package:fqapp/services/reader_menu_settings.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'support/fakes.dart';
 
@@ -28,6 +34,7 @@ void main() {
     landscape.dispose();
   });
   setUp(() {
+    SharedPreferences.setMockInitialValues({});
     TestWidgetsFlutterBinding.instance.handleAppLifecycleStateChanged(
       AppLifecycleState.resumed,
     );
@@ -86,6 +93,91 @@ void main() {
             as ResizeImage;
     expect((noHeaders.imageProvider as NetworkImage).headers, isNull);
   });
+
+  testWidgets(
+    'offline reader opens saved chapter images without calling network',
+    (tester) async {
+      final root = await tester.runAsync(
+        () => Directory.systemTemp.createTemp('comic-offline-reader-'),
+      );
+      expect(root, isNotNull);
+      final localItem = MediaItem(
+        id: 'offline-comic',
+        title: '已下载漫画',
+        cover: '',
+        author: '',
+        badge: '',
+        ep: '',
+        kind: 'manga',
+        source: 'plugin-offline',
+      );
+      final chapter = Chapter(
+        itemId: 'offline-chapter',
+        title: '已下载章节',
+        volumeName: '',
+      );
+      final writer = ComicDownloadStore(directoryResolver: () async => root!);
+      await tester.runAsync(() async {
+        await writer.saveCatalogue(localItem, [chapter]);
+        final pages = await writer.chapter(localItem, chapter.itemId);
+        await pages.prepare(1, chapter.version);
+        await pages.put(0, _onePixelPng);
+      });
+      final downloads = ComicDownloads(
+        store: ComicDownloadStore(directoryResolver: () async => root!),
+        imageLoader: (_, _, _) async =>
+            throw StateError('network must not run'),
+      );
+
+      var networkCalls = 0;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ComicReaderPage(
+            bookId: localItem.id,
+            title: localItem.title,
+            chapters: [chapter],
+            startIndex: 0,
+            readerStore: _ComicStore(),
+            cache: MemoryChapterCache(),
+            shelfItem: localItem,
+            downloads: downloads,
+            offlineOnly: true,
+            chapterLoader: (_) async {
+              networkCalls++;
+              throw StateError('network must not run');
+            },
+            imageProviderFactory: _providerFor(portrait),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 100)),
+      );
+      await tester.pump();
+
+      expect(networkCalls, 0);
+      expect(
+        find.byKey(const ValueKey('comic_reader_download_button')),
+        findsOneWidget,
+      );
+      expect(find.text('已下载章节'), findsOneWidget);
+      expect(find.text('离线缓存不可用或本章尚未下载'), findsNothing);
+      expect(tester.takeException(), isNull);
+      await _leave(tester);
+      PaintingBinding.instance.imageCache.clear();
+      PaintingBinding.instance.imageCache.clearLiveImages();
+      await tester.runAsync(() async {
+        for (var attempt = 0; attempt < 8 && await root!.exists(); attempt++) {
+          try {
+            await root.delete(recursive: true);
+          } on FileSystemException {
+            await Future<void>.delayed(const Duration(milliseconds: 100));
+          }
+        }
+      });
+    },
+  );
 
   testWidgets('default provider fetches capability URLs and displays them', (
     tester,
@@ -159,6 +251,36 @@ void main() {
     await _leave(tester);
   });
 
+  testWidgets('short pages at the start do not limit the strip extent', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      _app(
+        store: _ComicStore(),
+        loader: (chapter) async => [
+          for (var index = 0; index < 10; index++)
+            ComicImage(
+              url: 'https://images.test/${chapter.itemId}/wide/$index.png',
+              width: 400,
+              height: 40,
+            ),
+          ..._images(chapter, count: 20),
+        ],
+        provider: (image) => _TestImageProvider(
+          Future.value(image.url.contains('/wide/') ? landscape : portrait),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final strip = find.byKey(const ValueKey('comic-reader-pages'));
+    final pageHeights = 10 * 96 + 20 * 1600;
+    expect(
+      _scroll(tester).position.maxScrollExtent,
+      closeTo(pageHeights - tester.getSize(strip).height, .01),
+    );
+    await _leave(tester);
+  });
+
   testWidgets(
     'resuming a page waits for images and preserves its fractional position',
     (tester) async {
@@ -213,6 +335,66 @@ void main() {
     await _leave(tester);
   });
 
+  for (final fling in [false, true]) {
+    testWidgets('late strip image sizes preserve scrolling (fling: $fling)', (
+      tester,
+    ) async {
+      final firstImage = Completer<ui.Image>();
+      final providers = <String, ImageProvider<Object>>{};
+      await tester.pumpWidget(
+        _app(
+          store: _ComicStore(),
+          loader: (chapter) async => _images(chapter, dimensions: false),
+          provider: (image) => providers.putIfAbsent(
+            image.url,
+            () => _TestImageProvider(
+              image.url.endsWith('/0.png')
+                  ? firstImage.future
+                  : Future.value(portrait),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump();
+      final scroll = _scroll(tester);
+      TestGesture? drag;
+      if (fling) {
+        await tester.flingFrom(
+          const Offset(100, 450),
+          const Offset(0, -180),
+          1600,
+        );
+      } else {
+        drag = await tester.startGesture(const Offset(100, 450));
+        await drag.moveBy(const Offset(0, -100));
+        await drag.moveBy(const Offset(0, -150));
+      }
+      await tester.pump();
+      expect(scroll.offset, greaterThan(0));
+      expect(scroll.position.isScrollingNotifier.value, isTrue);
+      final beforeResize = scroll.offset;
+
+      firstImage.complete(portrait);
+      await tester.pump();
+      await tester.pump();
+      expect(scroll.position.isScrollingNotifier.value, isTrue);
+      if (drag != null) {
+        // The actual page is 1600 px high, up from the 1200 px placeholder.
+        expect(scroll.offset, closeTo(beforeResize * 4 / 3, .01));
+      }
+
+      final afterResize = scroll.offset;
+      await drag?.moveBy(const Offset(0, -120));
+      await tester.pump(const Duration(milliseconds: 16));
+      await tester.pump(const Duration(milliseconds: 16));
+      expect(scroll.offset, greaterThan(afterResize));
+      await drag?.up();
+      await tester.pumpAndSettle();
+      await _leave(tester);
+    });
+  }
+
   testWidgets(
     'a pending exit write completes before a reopened reader restores',
     (tester) async {
@@ -239,13 +421,14 @@ void main() {
   testWidgets('paged mode restores the saved page and saves page progress', (
     tester,
   ) async {
+    SharedPreferences.setMockInitialValues({
+      'comic_reader_mode.comic-test': ComicReadingMode.pageLeftToRight.name,
+    });
     final store = _ComicStore()
       ..records['manga:comic-test'] = _saved(position: 2.3);
     await tester.pumpWidget(
       _app(store: store, provider: _providerFor(portrait)),
     );
-    await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('切换为翻页模式'));
     await tester.pumpAndSettle();
     expect(
       tester
@@ -276,7 +459,7 @@ void main() {
       _app(store: store, provider: _providerFor(portrait)),
     );
     await tester.pumpAndSettle();
-    expect(_scroll(tester).offset, closeTo(4800, 1));
+    expect(_pageView(tester).controller!.page, 3);
     expect(find.text('第 4 / 6 页'), findsOneWidget);
     await _leave(tester);
   });
@@ -292,8 +475,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('第 2 / 6 页'), findsOneWidget);
 
-    await tester.tap(find.byTooltip('切换为翻页模式'));
-    await tester.pumpAndSettle();
+    await _pickComicMode(tester, ComicReadingMode.pageLeftToRight);
     expect(
       tester
           .widget<PageView>(
@@ -305,12 +487,164 @@ void main() {
     );
     expect(find.text('第 2 / 6 页'), findsOneWidget);
 
-    await tester.tap(find.byTooltip('切换为条漫模式'));
-    await tester.pumpAndSettle();
+    await _pickComicMode(tester, ComicReadingMode.strip);
     expect(find.byKey(const ValueKey('comic-reader-pages')), findsOneWidget);
     expect(_scroll(tester).offset, closeTo(1600, 1));
     expect(find.text('第 2 / 6 页'), findsOneWidget);
     expect(tester.takeException(), isNull);
+    await _leave(tester);
+  });
+
+  testWidgets('strip gaps add space only between pages and preserve progress', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      _app(
+        store: _ComicStore(),
+        provider: _providerFor(portrait),
+        chapters: [_chapters.first],
+      ),
+    );
+    await tester.pumpAndSettle();
+    final strip = find.byKey(const ValueKey('comic-reader-pages'));
+    final scroll = _scroll(tester);
+    scroll.jumpTo(scroll.position.maxScrollExtent);
+    await tester.pumpAndSettle();
+    final originalExtent = scroll.position.maxScrollExtent;
+    _scroll(tester).jumpTo(2400);
+    await tester.pumpAndSettle();
+
+    await _pickComicMode(tester, ComicReadingMode.stripWithGaps);
+    expect(_scroll(tester).offset, closeTo(2412, 1));
+    expect(find.text('第 2 / 6 页'), findsOneWidget);
+    _scroll(tester).jumpTo(1600);
+    await tester.pumpAndSettle();
+    final secondImage = find.byKey(const ValueKey('comic-image-1-1'));
+    expect(
+      tester.getTopLeft(secondImage).dy - tester.getTopLeft(strip).dy,
+      closeTo(8, .01),
+    );
+    scroll.jumpTo(scroll.position.maxScrollExtent);
+    await tester.pumpAndSettle();
+    expect(
+      scroll.position.maxScrollExtent,
+      closeTo(originalExtent + 5 * 8, .01),
+    );
+    await _leave(tester);
+  });
+
+  testWidgets(
+    'Android comic settings share the novel orientation without changing bars',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({
+        ReaderMenuSettings.preferenceKey: jsonEncode({
+          'screenOrientation': '1',
+        }),
+      });
+      const channel = MethodChannel('fqapp/reader');
+      final messenger = tester.binding.defaultBinaryMessenger;
+      final calls = <MethodCall>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call);
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      Iterable<int?> orientations() => calls
+          .where((call) => call.method == 'setReaderOrientation')
+          .map((call) => call.arguments['orientation'] as int?);
+
+      await tester.pumpWidget(
+        _app(store: _ComicStore(), provider: _providerFor(portrait)),
+      );
+      await tester.pumpAndSettle();
+      expect(orientations(), [1]);
+      final navigator = Navigator.of(
+        tester.element(find.byType(ComicReaderPage)),
+      );
+      navigator.push(MaterialPageRoute<void>(builder: (_) => const Scaffold()));
+      await tester.pumpAndSettle();
+      expect(orientations().last, isNull);
+      await const ReaderMenuSettings().withAutoRotate(true).save();
+      navigator.pop();
+      await tester.pump();
+      expect(orientations().last, isNull);
+      await tester.pumpAndSettle();
+      expect(orientations().last, 0);
+
+      await tester.tap(find.byTooltip('阅读设置'));
+      await tester.pumpAndSettle();
+      final toggle = find.byKey(const ValueKey('reader-auto-rotate'));
+      expect(find.text('自动旋转'), findsOneWidget);
+      expect(tester.widget<SwitchListTile>(toggle).value, isTrue);
+      expect(orientations().last, 0);
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      expect(tester.widget<SwitchListTile>(toggle).value, isFalse);
+      expect(orientations().last, 1);
+      expect((await ReaderMenuSettings.load()).text('screenOrientation'), '1');
+      navigator.pop();
+      await tester.pumpAndSettle();
+      expect(orientations().last, 1);
+      await _leave(tester);
+      expect(
+        calls.last.method == 'stop' || orientations().last == null,
+        isTrue,
+      );
+      expect(calls.map((call) => call.method), isNot(contains('setImmersive')));
+      expect(calls.first.arguments['session'], isNotEmpty);
+      expect(
+        calls.map((call) => call.arguments['session']).toSet(),
+        hasLength(1),
+      );
+    },
+    variant: TargetPlatformVariant({TargetPlatform.android}),
+  );
+
+  testWidgets('comics inherit the global mode until they save an override', (
+    tester,
+  ) async {
+    final store = _ComicStore();
+    final provider = _providerFor(portrait);
+    final paged = find.byKey(const ValueKey('comic-reader-paged-view'));
+    await tester.pumpWidget(_app(store: store, provider: provider));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('comic-reader-pages')), findsOneWidget);
+
+    await _pickGlobalMode(tester, ComicReadingMode.pageRightToLeft);
+    expect(_pageView(tester).reverse, isTrue);
+    expect(_pageView(tester).scrollDirection, Axis.horizontal);
+    await tester.drag(paged, const Offset(500, 0));
+    await tester.pumpAndSettle();
+    expect(_pageView(tester).controller!.page, 1);
+
+    await _pickComicMode(tester, ComicReadingMode.pageVertical);
+    expect(_pageView(tester).scrollDirection, Axis.vertical);
+    expect(_pageView(tester).controller!.page, 1);
+    await tester.drag(paged, const Offset(0, -350));
+    await tester.pumpAndSettle();
+    expect(_pageView(tester).controller!.page, 2);
+    await _leave(tester);
+
+    await tester.pumpWidget(
+      _app(store: store, provider: provider, bookId: 'other-comic'),
+    );
+    await tester.pumpAndSettle();
+    expect(_pageView(tester).reverse, isTrue);
+    await _leave(tester);
+
+    await tester.pumpWidget(_app(store: store, provider: provider));
+    await tester.pumpAndSettle();
+    expect(_pageView(tester).scrollDirection, Axis.vertical);
+    expect(_pageView(tester).controller!.page, 2);
+    await _pickGlobalMode(tester, ComicReadingMode.stripWithGaps);
+    expect(_pageView(tester).scrollDirection, Axis.vertical);
+    await _pickComicMode(tester, ComicReadingMode.inherit);
+    expect(_scroll(tester).offset, closeTo(2 * 1608, 1));
+    await _leave(tester);
+
+    await tester.pumpWidget(_app(store: store, provider: provider));
+    await tester.pumpAndSettle();
+    expect(_scroll(tester).offset, closeTo(2 * 1608, 1));
     await _leave(tester);
   });
 
@@ -322,8 +656,7 @@ void main() {
       _app(store: store, provider: _providerFor(portrait)),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('切换为翻页模式'));
-    await tester.pumpAndSettle();
+    await _pickComicMode(tester, ComicReadingMode.pageLeftToRight);
     await tester.tap(find.byTooltip('下一章'));
     await tester.pumpAndSettle();
     expect(find.text('第二章'), findsOneWidget);
@@ -338,6 +671,214 @@ void main() {
     expect(store.records['manga:comic-test']!['chapterId'], 'chapter-2');
     expect(tester.takeException(), isNull);
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await _leave(tester);
+  });
+
+  for (final mode in [ComicReadingMode.strip, ComicReadingMode.stripWithGaps]) {
+    testWidgets('${mode.name} joins chapters and resumes by chapter page', (
+      tester,
+    ) async {
+      SharedPreferences.setMockInitialValues({
+        'comic_reader_default_reading_mode': mode.name,
+      });
+      final store = _ComicStore();
+      final requested = <String>[];
+      final next = Completer<List<ComicImage>>();
+      final provider = _providerFor(portrait);
+      final pageExtent = 1600 + mode.pageGap;
+      Future<List<ComicImage>> load(Chapter chapter) async {
+        requested.add(chapter.itemId);
+        return chapter.itemId == 'chapter-2'
+            ? next.future
+            : _images(chapter, count: 3);
+      }
+
+      await tester.pumpWidget(
+        _app(store: store, provider: provider, loader: load),
+      );
+      await tester.pumpAndSettle();
+      expect(requested, ['chapter-1']);
+
+      final scroll = _scroll(tester);
+      scroll.jumpTo(2 * pageExtent);
+      await tester.pumpAndSettle();
+      expect(requested, ['chapter-1', 'chapter-2']);
+      scroll.jumpTo(scroll.position.maxScrollExtent);
+      await tester.pumpAndSettle();
+      expect(find.text('正在加载下一章…'), findsOneWidget);
+      expect(find.text('第一章'), findsOneWidget);
+      final beforeAppend = scroll.offset;
+
+      next.complete(_images(_chapters[1], count: 3));
+      await tester.pumpAndSettle();
+      expect(scroll.offset, closeTo(beforeAppend, 1));
+      expect(requested, ['chapter-1', 'chapter-2']);
+
+      scroll.jumpTo(3.2 * pageExtent);
+      await tester.pumpAndSettle();
+      expect(find.text('第二章'), findsOneWidget);
+      expect(find.text('第 1 / 3 页'), findsOneWidget);
+      final record = store.records['manga:comic-test']!;
+      expect(record['chapterId'], 'chapter-2');
+      expect(record['position'], closeTo(.2, .001));
+      expect(record['maxScroll'], 3);
+      await _leave(tester);
+
+      await tester.pumpWidget(
+        _app(
+          store: store,
+          provider: provider,
+          loader: load,
+          startIndex: record['episode'] as int,
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(_scroll(tester).offset, closeTo(.2 * pageExtent, 1));
+
+      _scroll(tester).jumpTo(2 * pageExtent);
+      await tester.pumpAndSettle();
+      expect(requested, ['chapter-1', 'chapter-2', 'chapter-2', 'chapter-3']);
+      _scroll(tester).jumpTo(3 * pageExtent);
+      await tester.pumpAndSettle();
+      expect(find.text('第三章'), findsOneWidget);
+      expect(find.text('第 1 / 3 页'), findsOneWidget);
+      await _leave(tester);
+    });
+  }
+
+  testWidgets('a single-page chapter can be scrolled into the next chapter', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      _app(
+        store: _ComicStore(),
+        chapters: _chapters.take(2).toList(),
+        loader: (chapter) async => _images(chapter, count: 1),
+        provider: _providerFor(portrait),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final scroll = _scroll(tester);
+    expect(scroll.offset, 0);
+    expect(find.text('第一章'), findsOneWidget);
+    scroll.jumpTo(1600);
+    await tester.pumpAndSettle();
+    expect(find.text('第二章'), findsOneWidget);
+    expect(find.text('第 1 / 1 页'), findsOneWidget);
+    expect(find.text('正在加载下一章…'), findsNothing);
+    await _leave(tester);
+  });
+
+  for (final (mode, swipe) in [
+    (ComicReadingMode.pageLeftToRight, const Offset(-500, 0)),
+    (ComicReadingMode.pageRightToLeft, const Offset(500, 0)),
+    (ComicReadingMode.pageVertical, const Offset(0, -350)),
+  ]) {
+    testWidgets('a forward swipe joins chapters in ${mode.name}', (
+      tester,
+    ) async {
+      final store = _ComicStore();
+      final next = Completer<List<ComicImage>>();
+      await tester.pumpWidget(
+        _app(
+          store: store,
+          chapters: _chapters.take(2).toList(),
+          provider: _providerFor(portrait),
+          loader: (chapter) async => chapter.itemId == 'chapter-2'
+              ? next.future
+              : _images(chapter, count: 3),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await _pickComicMode(tester, mode);
+      final viewport = find.byKey(const ValueKey('comic-reader-paged-view'));
+      _pageView(tester).controller!.jumpToPage(2);
+      await tester.pumpAndSettle();
+      await tester.drag(viewport, swipe);
+      await tester.pumpAndSettle();
+      expect(_pageView(tester).controller!.page, 3);
+      expect(find.text('正在加载下一章…'), findsOneWidget);
+      expect(store.records['manga:comic-test']!['chapterId'], 'chapter-1');
+
+      next.complete(_images(_chapters[1], count: 3));
+      await tester.pumpAndSettle();
+      expect(_pageView(tester).controller!.page, 3);
+      expect(find.text('第二章'), findsOneWidget);
+      expect(find.text('第 1 / 3 页'), findsOneWidget);
+      final record = store.records['manga:comic-test']!;
+      expect(record['chapterId'], 'chapter-2');
+      expect(record['position'], 0);
+      expect(_pageView(tester).childrenDelegate.estimatedChildCount, 6);
+      await _leave(tester);
+    });
+  }
+
+  testWidgets('an automatic chapter load can be retried inline', (
+    tester,
+  ) async {
+    final store = _ComicStore();
+    var attempts = 0;
+    await tester.pumpWidget(
+      _app(
+        store: store,
+        provider: _providerFor(portrait),
+        loader: (chapter) async {
+          if (chapter.itemId == 'chapter-2' && ++attempts == 1) {
+            throw StateError('offline');
+          }
+          return _images(chapter, count: 3);
+        },
+      ),
+    );
+    await tester.pumpAndSettle();
+    final scroll = _scroll(tester);
+    scroll.jumpTo(3200);
+    await tester.pumpAndSettle();
+    scroll.jumpTo(scroll.position.maxScrollExtent);
+    await tester.pumpAndSettle();
+    expect(find.text('下一章加载失败'), findsOneWidget);
+    expect(find.text('重新加载本章'), findsNothing);
+    expect(store.records['manga:comic-test']!['chapterId'], 'chapter-1');
+    await tester.tap(find.text('重试下一章'));
+    await tester.pumpAndSettle();
+    expect(attempts, 2);
+    expect(find.text('下一章加载失败'), findsNothing);
+    expect(scroll.position.maxScrollExtent, greaterThan(4800));
+    await _leave(tester);
+  });
+
+  testWidgets('a directory jump ignores an earlier automatic chapter load', (
+    tester,
+  ) async {
+    final store = _ComicStore();
+    final next = Completer<List<ComicImage>>();
+    final requested = <String>[];
+    await tester.pumpWidget(
+      _app(
+        store: store,
+        provider: _providerFor(portrait),
+        loader: (chapter) async {
+          requested.add(chapter.itemId);
+          return chapter.itemId == 'chapter-2'
+              ? next.future
+              : _images(chapter, count: 3);
+        },
+      ),
+    );
+    await tester.pumpAndSettle();
+    _scroll(tester).jumpTo(3200);
+    await tester.pumpAndSettle();
+    expect(requested, ['chapter-1', 'chapter-2']);
+    await tester.tap(find.byTooltip('目录'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('第三章'));
+    await tester.pumpAndSettle();
+    next.complete(_images(_chapters[1], count: 3));
+    await tester.pumpAndSettle();
+    expect(requested, ['chapter-1', 'chapter-2', 'chapter-3']);
+    expect(find.text('第三章'), findsOneWidget);
+    expect(find.text('第 1 / 3 页'), findsOneWidget);
+    expect(store.records['manga:comic-test']!['chapterId'], 'chapter-3');
     await _leave(tester);
   });
 
@@ -493,6 +1034,7 @@ void main() {
         _app(
           store: _ComicStore(),
           scale: 2.3,
+          chapters: [_chapters.first],
           loader: (_) async => const [
             ComicImage(
               url: 'https://images.test/wide.png',
@@ -657,6 +1199,7 @@ Widget _app({
   required ComicImageProviderFactory provider,
   ComicChapterLoader? loader,
   List<Chapter>? chapters,
+  String bookId = 'comic-test',
   int startIndex = 0,
   double scale = 1,
 }) => MaterialApp(
@@ -665,7 +1208,7 @@ Widget _app({
     child: child!,
   ),
   home: ComicReaderPage(
-    bookId: 'comic-test',
+    bookId: bookId,
     title: '漫画',
     chapters: chapters ?? _chapters,
     startIndex: startIndex,
@@ -678,8 +1221,33 @@ Widget _app({
 );
 
 ScrollController _scroll(WidgetTester tester) => tester
-    .widget<ListView>(find.byKey(const ValueKey('comic-reader-pages')))
+    .widget<CustomScrollView>(find.byKey(const ValueKey('comic-reader-pages')))
     .controller!;
+
+PageView _pageView(WidgetTester tester) => tester.widget<PageView>(
+  find.byKey(const ValueKey('comic-reader-paged-view')),
+);
+
+Future<void> _pickComicMode(WidgetTester tester, ComicReadingMode mode) async {
+  await tester.tap(find.byTooltip('阅读模式'));
+  await tester.pumpAndSettle();
+  await _tapMode(tester, mode);
+}
+
+Future<void> _pickGlobalMode(WidgetTester tester, ComicReadingMode mode) async {
+  await tester.tap(find.byTooltip('阅读设置'));
+  await tester.pumpAndSettle();
+  await tester.tap(find.text('默认阅读模式'));
+  await tester.pumpAndSettle();
+  await _tapMode(tester, mode);
+}
+
+Future<void> _tapMode(WidgetTester tester, ComicReadingMode mode) async {
+  final option = find.text(mode.label);
+  await tester.ensureVisible(option);
+  await tester.tap(option);
+  await tester.pumpAndSettle();
+}
 
 Future<void> _leave(WidgetTester tester) async {
   await tester.pumpWidget(const SizedBox.shrink());

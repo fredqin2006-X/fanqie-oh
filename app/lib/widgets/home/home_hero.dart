@@ -8,8 +8,9 @@ import 'home_design.dart';
 
 /// 官方书城顶栏（`res/layout/alx.xml` 的 `fua` 搜索行）。
 ///
-/// 2026-10-26 首页重做后不再逐像素对齐官方：搜索框从 36dp / 6dp 圆角改成
-/// 40dp / 20dp 的胶囊，右端「分类」入口同高同圆角。下面是官方的原尺寸，
+/// 2026-12 首页重做后不再逐像素对齐官方：默认书源时只保留搜索与分类两个
+/// 独立表面，外部书源激活时才在左侧显示当前书源入口；三者统一 44dp 高、
+/// 16dp 圆角，搜索框用强调色放大镜作为视觉主入口。下面是官方的原尺寸，
 /// 留作对照（文案与热搜轮换仍与官方一致）。
 ///
 /// 官方在这一层是一条 51dp 的搜索行：`SearchWordDisplayView`（`h21`）占
@@ -24,8 +25,9 @@ import 'home_design.dart';
 /// 热搜词驱动（`SearchWordDisplayView` + `VerticalFlipper`，间隔取响应的
 /// `rotate_interval_ms`）；没有词时回退静态提示语 `@string/duw`。
 class HomeHero extends StatefulWidget {
-  static const double searchBarHeight = 40;
-  static const double searchBarRadius = 20;
+  static const double searchBarHeight = 44;
+  static const double searchBarRadius = 16;
+  static const searchBarVerticalInsets = EdgeInsets.only(top: 10, bottom: 8);
 
   /// 搜索行在宽屏上的最大宽度。手机与平板永远吃不满这一档，只有桌面需要
   /// 它兜住：没有上限时窗口多宽、那条空胶囊就多宽，「分类」被挤到最右。
@@ -33,11 +35,13 @@ class HomeHero extends StatefulWidget {
   /// 左端与网格、分区头同一条 16dp 竖线。
   static const double maxToolbarWidth = 1120;
 
-  /// 官方 `@string/duw`：`SearchWordDisplayView` 的默认文案。
   static const String searchHint = '请输入书名或作者名';
 
   /// 官方 `@string/gl`。
   static const String categoryLabel = '分类';
+
+  /// 左上角入口（如书源切换胶囊）。null 时不占位。
+  final Widget? leading;
 
   final VoidCallback onSearch;
 
@@ -50,6 +54,7 @@ class HomeHero extends StatefulWidget {
 
   const HomeHero({
     super.key,
+    this.leading,
     required this.onSearch,
     this.onCategory,
     this.cueLoader,
@@ -105,10 +110,12 @@ class _HomeHeroState extends State<HomeHero> {
   @override
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
+    const barHeight = HomeHero.searchBarHeight;
+    const barRadius = HomeHero.searchBarRadius;
+    final barBorder = Border.all(color: palette.line, width: 0.8);
     final animate = !MediaQuery.disableAnimationsOf(context);
     return Padding(
-      // 官方 fua：paddingTop 6dp / paddingBottom 9dp，左右 16dp。
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 10),
+      padding: HomeHero.searchBarVerticalInsets.copyWith(left: 16, right: 16),
       // 桌面宽窗里不再把搜索行拉满整条：2560 的窗口下一枚 2528 宽的空胶囊
       // 只剩一条灰带，「分类」还被推到窗口最右端。工具栏收到
       // [HomeHero.maxToolbarWidth]——约等于 6 张卡片的宽度，左端仍与网格、
@@ -119,42 +126,79 @@ class _HomeHeroState extends State<HomeHero> {
         alignment: Alignment.centerLeft,
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: HomeHero.maxToolbarWidth),
-          child: Row(
-            children: [
-              Expanded(
-                child: HomePressable(
-                  key: const Key('home_search_button'),
-                  onTap: widget.onSearch,
-                  borderRadius: BorderRadius.circular(HomeHero.searchBarRadius),
-                  semanticLabel: HomeHero.searchHint,
-                  child: Container(
-                    height: HomeHero.searchBarHeight,
-                    padding: const EdgeInsets.only(left: 16, right: 14),
-                    decoration: BoxDecoration(
-                      color: palette.searchBar,
-                      borderRadius: BorderRadius.circular(
-                        HomeHero.searchBarRadius,
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final maxLeadingWidth = (constraints.maxWidth - 184).clamp(
+                104.0,
+                112.0,
+              );
+              return Row(
+                children: [
+                  if (widget.leading != null) ...[
+                    ConstrainedBox(
+                      constraints: BoxConstraints(maxWidth: maxLeadingWidth),
+                      child: widget.leading!,
+                    ),
+                    const SizedBox(width: 8),
+                  ],
+                  Expanded(
+                    child: HomePressable(
+                      key: const Key('home_search_button'),
+                      onTap: widget.onSearch,
+                      borderRadius: BorderRadius.circular(barRadius),
+                      semanticLabel: HomeHero.searchHint,
+                      child: Container(
+                        height: barHeight,
+                        padding: const EdgeInsets.symmetric(horizontal: 12),
+                        decoration: BoxDecoration(
+                          color: palette.searchBar,
+                          borderRadius: BorderRadius.circular(barRadius),
+                          border: barBorder,
+                        ),
+                        child: Row(
+                          children: [
+                            Icon(
+                              LucideIcons.search,
+                              size: 18,
+                              color: HomePalette.accentOf(context),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(child: _cueText(palette, animate)),
+                          ],
+                        ),
                       ),
                     ),
-                    child: Row(
-                      children: [
-                        Icon(
-                          LucideIcons.search,
-                          size: 15,
-                          color: palette.muted,
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(child: _cueText(palette, animate)),
-                      ],
-                    ),
                   ),
-                ),
-              ),
-              if (widget.onCategory != null) ...[
-                const SizedBox(width: 16),
-                _categoryPill(palette),
-              ],
-            ],
+                  if (widget.onCategory != null) ...[
+                    const SizedBox(width: 8),
+                    Tooltip(
+                      message: HomeHero.categoryLabel,
+                      excludeFromSemantics: true,
+                      child: HomePressable(
+                        key: const Key('home_category_button'),
+                        onTap: widget.onCategory!,
+                        borderRadius: BorderRadius.circular(barRadius),
+                        semanticLabel: HomeHero.categoryLabel,
+                        child: Container(
+                          width: barHeight,
+                          height: barHeight,
+                          decoration: BoxDecoration(
+                            color: palette.searchBar,
+                            borderRadius: BorderRadius.circular(barRadius),
+                            border: barBorder,
+                          ),
+                          child: Icon(
+                            LucideIcons.layout_grid,
+                            size: 18,
+                            color: palette.ink,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
+              );
+            },
           ),
         ),
       ),
@@ -181,33 +225,6 @@ class _HomeHeroState extends State<HomeHero> {
         children: [...previousChildren, ?currentChild],
       ),
       child: word,
-    );
-  }
-
-  /// 搜索行右端的「分类」入口：与搜索框同高同圆角的 40dp 胶囊。
-  Widget _categoryPill(HomePalette palette) {
-    return GestureDetector(
-      key: const Key('home_category_button'),
-      behavior: HitTestBehavior.opaque,
-      onTap: widget.onCategory,
-      child: Container(
-        height: HomeHero.searchBarHeight,
-        padding: const EdgeInsets.symmetric(horizontal: 10),
-        decoration: BoxDecoration(
-          color: palette.searchBar,
-          borderRadius: BorderRadius.circular(HomeHero.searchBarRadius),
-        ),
-        child: Row(
-          children: [
-            Icon(LucideIcons.layout_grid, size: 15, color: palette.ink),
-            const SizedBox(width: 5),
-            Text(
-              HomeHero.categoryLabel,
-              style: TextStyle(fontSize: 13, color: palette.ink),
-            ),
-          ],
-        ),
-      ),
     );
   }
 }

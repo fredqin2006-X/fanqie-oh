@@ -1,3 +1,4 @@
+import '../widgets/tablet_layout.dart';
 import 'dart:async';
 import 'dart:math' as math;
 
@@ -19,19 +20,25 @@ import '../services/search_filters.dart';
 import '../services/search_history_store.dart';
 import '../services/user_facing_error.dart';
 import '../widgets/app_ui/app_ui_scope.dart';
+import '../widgets/book_source_switcher.dart';
 import '../widgets/desktop_shell_scope.dart';
 import '../widgets/home/home_design.dart';
+import '../widgets/home/home_hero.dart';
 import '../widgets/home/home_media_card.dart';
 import '../widgets/home/home_shelf.dart';
 import '../widgets/search/classic_search_content_toolbar.dart';
 import '../widgets/search/classic_search_discovery.dart';
 import '../widgets/search/classic_search_result_row.dart';
 import '../widgets/search/classic_search_scope_bar.dart';
+import '../widgets/search/search_author_tile.dart';
 import '../widgets/search/search_discovery.dart';
 import '../widgets/search/search_media_tile.dart';
 import '../widgets/search/search_score_filter.dart';
+import '../widgets/theme_backdrop.dart';
 import '../widgets/wenku/wenku_ui.dart';
+import 'author_page.dart';
 import 'detail_page.dart';
+import 'plugin_source_pages.dart';
 import 'search_shuqi.dart';
 
 typedef SearchPageLoader =
@@ -170,6 +177,7 @@ class SearchPage extends StatefulWidget {
   final String? initialTag;
   final SearchPageLoader? searchLoader;
   final Future<MediaItem?> Function(String id)? idSearchLoader;
+  final AuthorLoader? authorLoader;
   final SearchHistoryRepository? historyStore;
 
   /// 打开时选中的分类页签。分区入口把语境带进来：短剧分区从漫剧频道进
@@ -191,6 +199,7 @@ class SearchPage extends StatefulWidget {
     this.initialTag,
     this.searchLoader,
     this.idSearchLoader,
+    this.authorLoader,
     this.historyStore,
     this.suggestLoader,
     this.hotSearchLoader,
@@ -204,13 +213,13 @@ class SearchPage extends StatefulWidget {
 
 class _SearchPageState extends State<SearchPage> {
   static const _paginationThreshold = 480.0;
-  late final _showDrama = DramaFeaturePreferences.instance.enabled.value;
-  late final _categories = [
+  late List<SearchCategory> _categories = _visibleCategories();
+
+  static List<SearchCategory> _visibleCategories() => [
     for (final category in SearchCategory.values)
-      if (_showDrama || !_isDramaKind(category.kind)) category,
+      if (DramaFeaturePreferences.allowsKind(category.kind)) category,
   ];
 
-  static bool _isDramaKind(String? kind) => kind == 'video' || kind == 'manju';
   static const _listViewPreference = 'search_list_view';
   static const _minimumScorePreference = 'search_minimum_score';
 
@@ -245,9 +254,12 @@ class _SearchPageState extends State<SearchPage> {
   /// 状态 / 字数 / 分类词的二次筛选,只作用于番茄关键词结果。
   SearchFilters _filters = const SearchFilters();
 
-  /// Upstream search results are always `NovelRow` lists; the cover grid is
-  /// an opt-in that fqapp persists.
-  bool _listView = true;
+  /// 经典搜索页的合并筛选面板是否展开；默认收起，避免初始页堆叠。
+  bool _filtersExpanded = false;
+
+  /// Default to the cover grid; the compact list is an opt-in toggle that
+  /// fqapp persists across visits.
+  bool _listView = false;
 
   /// 搜索来源：false = 番茄（默认），true = 书旗。
   ///
@@ -263,7 +275,7 @@ class _SearchPageState extends State<SearchPage> {
 
   bool _layoutChosen = false;
 
-  /// 本地存档里的版式；null 表示用户从没手动选过，保持上游默认列表。
+  /// 本地存档里的版式；null 表示用户从没手动选过，保持默认封面宫格。
   bool? _savedLayout;
   Future<void> _layoutWrite = Future<void>.value();
 
@@ -322,6 +334,7 @@ class _SearchPageState extends State<SearchPage> {
   @override
   void initState() {
     super.initState();
+    DramaFeaturePreferences.visibility.addListener(_onDramaChanged);
     if (isWindowsDesktop) DesktopShellState.enterSearch();
     // 首帧就停在该页签：分区入口（短剧/漫剧）进来的搜索不该先闪「综合」。
     _tabIndex = _categories
@@ -445,7 +458,12 @@ class _SearchPageState extends State<SearchPage> {
 
   /// 当前结果视口的完整过滤:评分 + 只对番茄关键词结果生效的二次筛选。
   bool _matchesFilters(MediaItem item) =>
-      _matchesScore(item) && (!_filtersEnabled || _filters.matches(item));
+      DramaFeaturePreferences.allowsKind(item.kind) &&
+      _matchesScore(item) &&
+      (!_filtersEnabled || _filters.matches(item));
+
+  int _visibleResultCount(_SearchFeed feed) =>
+      feed.authors.length + feed.items.where(_matchesFilters).length;
 
   /// 应用一组新的二次筛选,并在需要时补一次分页检查。
   ///
@@ -768,6 +786,7 @@ class _SearchPageState extends State<SearchPage> {
       _query = query;
       _draft = query;
       _suggestions = const [];
+      _filtersExpanded = false;
       // 书旗 id 是另一套命名空间，按 id 直查不适用。
       _idQuery = (_shuqiSource || asKeyword) ? null : mediaIdFromSearch(query);
       _feeds = [for (final _ in _categories) _SearchFeed()];
@@ -785,7 +804,10 @@ class _SearchPageState extends State<SearchPage> {
   void _selectSource(bool shuqi) {
     if (shuqi == _shuqiSource) return;
     setState(() {
-      if (shuqi) _fanqieTab = _tabIndex;
+      if (shuqi) {
+        _fanqieTab = _tabIndex;
+        _filtersExpanded = false;
+      }
       _shuqiSource = shuqi;
       _tabIndex = shuqi ? 0 : _fanqieTab;
       // 书旗 id 是另一套命名空间，切来源后 ID 提示与 ID 结果都失效。
@@ -801,6 +823,17 @@ class _SearchPageState extends State<SearchPage> {
     if (_query.isEmpty) return;
     unawaited(
       shuqi ? _searchShuqi(_query, _requestGeneration) : _loadTab(_tabIndex),
+    );
+  }
+
+  void _handleBookSourceChanged() {
+    if (!mounted || usingDefaultBookSource) return;
+    unawaited(
+      openBookSourceSearch(
+        context,
+        initialQuery: _ctrl.text.trim(),
+        replace: true,
+      ),
     );
   }
 
@@ -947,9 +980,7 @@ class _SearchPageState extends State<SearchPage> {
         for (var index = 0; index < _categories.length; index++) {
           final feed = _feeds[index];
           final kind = _categories[index].kind;
-          if (item != null &&
-              (_showDrama || !_isDramaKind(item.kind)) &&
-              (kind == null || kind == item.kind)) {
+          if (item != null && (kind == null || kind == item.kind)) {
             feed.items.add(item);
           }
           feed.initialized = true;
@@ -1009,11 +1040,14 @@ class _SearchPageState extends State<SearchPage> {
                 tab.title == category.sourceTitle),
         orElse: () => SearchTab(title: category.title, items: []),
       );
-      final before = feed.items.where(_matchesFilters).length;
+      final before = _visibleResultCount(feed);
       setState(() {
+        for (final author in page.authors) {
+          if (author.id.isEmpty) continue;
+          if (feed.authorSeen.add(author.id)) feed.authors.add(author);
+        }
         for (final item in page.items) {
           if (item.id.isEmpty ||
-              (!_showDrama && _isDramaKind(item.kind)) ||
               (category.kind != null && item.kind != category.kind)) {
             continue;
           }
@@ -1027,7 +1061,7 @@ class _SearchPageState extends State<SearchPage> {
       });
       // A filtered-empty or duplicate page can still advance. Leave a manual
       // continuation instead of chaining requests without new visible results.
-      if (feed.items.where(_matchesFilters).length > before) {
+      if (_visibleResultCount(feed) > before) {
         _scheduleLoadMoreIfNeeded(index, generation);
       }
     } catch (e) {
@@ -1060,8 +1094,43 @@ class _SearchPageState extends State<SearchPage> {
     });
   }
 
+  void _onDramaChanged() {
+    final selected = _categories[_tabIndex];
+    final saved = _categories[_fanqieTab];
+    final oldCategories = _categories;
+    final feeds = Map<SearchCategory, _SearchFeed>.fromIterables(
+      oldCategories,
+      _feeds,
+    );
+    ++_requestGeneration;
+    _activeRequest?.cancel();
+    setState(() {
+      _categories = _visibleCategories();
+      _tabIndex = _categories
+          .indexOf(selected)
+          .clamp(0, _categories.length - 1);
+      _fanqieTab = _categories.indexOf(saved).clamp(0, _categories.length - 1);
+      _feeds = [
+        for (final category in _categories)
+          if (feeds[category] case final feed? when !feed.loading)
+            feed
+          else
+            _SearchFeed(),
+      ];
+    });
+    if (_query.isEmpty) return;
+    if (_shuqiSource) {
+      if (!_feeds.first.initialized) {
+        unawaited(_searchShuqi(_query, _requestGeneration));
+      }
+    } else if (!_feeds[_tabIndex].initialized) {
+      unawaited(_loadMore());
+    }
+  }
+
   @override
   void dispose() {
+    DramaFeaturePreferences.visibility.removeListener(_onDramaChanged);
     if (isWindowsDesktop) DesktopShellState.exitSearch();
     ++_requestGeneration;
     ++_suggestGeneration;
@@ -1087,7 +1156,7 @@ class _SearchPageState extends State<SearchPage> {
     _presentedStyle = style;
     // 经典/档案只决定展示树；输入、来源、已加载结果与请求代次都留在同一
     // State 里，换样式不会重发请求，也不会清掉输入框。
-    if (style == AppThemeStyle.classic) {
+    if (style != AppThemeStyle.archive) {
       return _classicPage(context, feed);
     }
     return Builder(
@@ -1098,18 +1167,24 @@ class _SearchPageState extends State<SearchPage> {
           child: Builder(builder: (context) => _header(context)),
         ),
         child: Builder(
-          builder: (context) => Align(
-            alignment: Alignment.topCenter,
-            child: ConstrainedBox(
-              constraints: BoxConstraints(
-                maxWidth: isWindowsDesktop ? 1180 : 840,
-              ),
-              // Upstream pads the whole search plane by the tab height, so
-              // the scroll viewport starts below the search capsule and rows
-              // only pass under the segmented tabs.
-              child: Padding(
-                padding: EdgeInsets.only(top: _tabsHeight(context)),
-                child: _content(context, feed),
+          builder: (context) => ThemeContainerSurface(
+            slot: 'search',
+            surfaceColor: Theme.of(context).scaffoldBackgroundColor,
+            child: Align(
+              alignment: Alignment.topCenter,
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxWidth: isWindowsDesktop || TabletLayout.activeOf(context)
+                      ? 1180
+                      : 840,
+                ),
+                // Upstream pads the whole search plane by the tab height, so
+                // the scroll viewport starts below the search capsule and rows
+                // only pass under the segmented tabs.
+                child: Padding(
+                  padding: EdgeInsets.only(top: _tabsHeight(context)),
+                  child: _content(context, feed),
+                ),
               ),
             ),
           ),
@@ -1130,7 +1205,11 @@ class _SearchPageState extends State<SearchPage> {
   Widget _header(BuildContext context) => Align(
     alignment: Alignment.topCenter,
     child: ConstrainedBox(
-      constraints: BoxConstraints(maxWidth: isWindowsDesktop ? 1180 : 840),
+      constraints: BoxConstraints(
+        maxWidth: isWindowsDesktop || TabletLayout.activeOf(context)
+            ? 1180
+            : 840,
+      ),
       child: Column(
         children: [
           SizedBox(
@@ -1287,8 +1366,9 @@ class _SearchPageState extends State<SearchPage> {
         ),
       );
     }
+    final authors = feed.authors;
     final items = feed.items.where(_matchesFilters).toList(growable: false);
-    if (items.isEmpty) {
+    if (items.isEmpty && authors.isEmpty) {
       final secondaryActive = _filtersEnabled && _filters.isActive;
       final ratingActive = _filtersEnabled && _minimumScore > 0;
       final filtered = secondaryActive || ratingActive;
@@ -1339,7 +1419,7 @@ class _SearchPageState extends State<SearchPage> {
         ),
       );
     }
-    return _resultItems(context, feed, items);
+    return _resultItems(context, feed, items, authors);
   }
 
   Widget _notice(BuildContext context, Widget notice) => Padding(
@@ -1366,6 +1446,7 @@ class _SearchPageState extends State<SearchPage> {
     BuildContext context,
     _SearchFeed feed,
     List<MediaItem> items,
+    List<SearchAuthor> authors,
   ) => BookCollectionView.builder(
     controller: _scrollController,
     key: PageStorageKey((
@@ -1376,7 +1457,7 @@ class _SearchPageState extends State<SearchPage> {
       _minimumScore,
       _listView,
     )),
-    leadingCount: 1,
+    leadingCount: authors.length + 1,
     trailingCount: 1,
     grid: !_listView,
     physics: const AlwaysScrollableScrollPhysics(),
@@ -1388,21 +1469,34 @@ class _SearchPageState extends State<SearchPage> {
       // `InlineSearchResults`).
       MediaQuery.paddingOf(context).bottom + 24,
     ),
-    itemCount: items.length + 2,
+    itemCount: authors.length + items.length + 2,
     itemBuilder: (context, index) {
       if (index == 0) {
         return LoadedContentItem(
           index: 0,
-          child: _resultsHeading(context, items.length),
+          child: _resultsHeading(context, authors.length + items.length),
+        );
+      }
+      if (index <= authors.length) {
+        final author = authors[index - 1];
+        return LoadedContentItem(
+          key: ValueKey(('search-author', author.id)),
+          index: index,
+          placeholder: const BookRowSkeleton(),
+          child: SearchAuthorTile(
+            key: ValueKey(('search-author-card', author.id)),
+            author: author,
+            onTap: () => _openAuthor(author),
+          ),
         );
       }
       // ID lookups have no pages, so they get no end marker.
-      if (index == items.length + 1) {
+      if (index == authors.length + items.length + 1) {
         return _idQuery == null
             ? _footer(context, feed)
             : const SizedBox(height: 20);
       }
-      final item = items[index - 1];
+      final item = items[index - authors.length - 1];
       return LoadedContentItem(
         key: ValueKey((item.kind, item.id)),
         index: index,
@@ -1710,7 +1804,7 @@ class _SearchPageState extends State<SearchPage> {
     );
   }
 
-  /// 经典搜索页：AppBar 里的实色搜索框 + 范围条 + 内容区。
+  /// 经典搜索页：AppBar 里的书源入口与实色搜索框 + 范围条 + 内容区。
   ///
   /// 数据仍然来自 [_SearchPageState]；这里只重排展示，不新建第二套请求、
   /// 分页或来源逻辑。
@@ -1720,94 +1814,152 @@ class _SearchPageState extends State<SearchPage> {
       backgroundColor: palette.canvas,
       appBar: AppBar(
         titleSpacing: 0,
+        toolbarHeight:
+            HomeHero.searchBarHeight +
+            HomeHero.searchBarVerticalInsets.vertical,
         backgroundColor: palette.canvas,
         elevation: 0,
         scrolledUnderElevation: 0,
-        title: _classicSearchField(palette),
-      ),
-      body: Column(
-        children: [
-          ClassicSearchScopeBar(
-            categories: [for (final category in _categories) category.title],
-            selectedIndex: _tabIndex,
-            shuqi: _shuqiSource,
-            onSelectCategory: _selectTab,
-            onSelectSource: _selectSource,
-          ),
-          Expanded(
-            child: Align(
-              alignment: Alignment.topCenter,
-              // 与首页同一个阅读宽度：非 Windows 压到 840dp 并居中。
-              child: ConstrainedBox(
-                constraints: BoxConstraints(
-                  maxWidth: isWindowsDesktop ? 1180 : 840,
-                ),
-                child: _classicContent(context, feed),
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  /// 旧版搜索框：40 高、圆角 20、浅灰底；右侧清空 + 搜索两个按钮。
-  ///
-  /// 输入仍然走同一个 [_ctrl] 与 [_onQueryChanged]：IME 组合输入、联想
-  /// 防抖、清空回发现区都与档案主题一致。
-  Widget _classicSearchField(HomePalette palette) => Container(
-    constraints: const BoxConstraints(minHeight: 40),
-    margin: const EdgeInsets.only(right: homeGutter),
-    decoration: BoxDecoration(
-      color: palette.searchBar,
-      borderRadius: BorderRadius.circular(20),
-    ),
-    child: TextField(
-      key: const Key('search-input'),
-      controller: _ctrl,
-      focusNode: _searchFocus,
-      textInputAction: TextInputAction.search,
-      style: TextStyle(fontSize: 14, color: palette.ink),
-      decoration: InputDecoration(
-        isDense: true,
-        hintText: _shuqiSource ? '搜索书旗书名或作者' : '搜索名称或作品 ID',
-        hintStyle: TextStyle(fontSize: 13.5, color: palette.muted),
-        contentPadding: const EdgeInsets.symmetric(
-          horizontal: 16,
-          vertical: 10,
+        title: Padding(
+          padding: HomeHero.searchBarVerticalInsets,
+          child: _classicSearchField(palette),
         ),
-        border: InputBorder.none,
-        enabledBorder: InputBorder.none,
-        focusedBorder: InputBorder.none,
-        suffixIconConstraints: const BoxConstraints(minWidth: 48),
-        suffixIcon: ValueListenableBuilder<TextEditingValue>(
-          valueListenable: _ctrl,
-          builder: (context, value, _) => Row(
-            mainAxisSize: MainAxisSize.min,
+      ),
+      body: ThemeBackdrop(
+        child: ThemeContainerSurface(
+          slot: 'search',
+          surfaceColor: palette.canvas,
+          child: Column(
             children: [
-              if (value.text.isNotEmpty)
-                IconButton(
-                  tooltip: '清空',
-                  icon: Icon(LucideIcons.x, size: 16, color: palette.muted),
-                  onPressed: _clearSearchInput,
+              ClassicSearchScopeBar(
+                categories: [
+                  for (final category in _categories) category.title,
+                ],
+                selectedIndex: _tabIndex,
+                shuqi: _shuqiSource,
+                onSelectCategory: _selectTab,
+                onSelectSource: _selectSource,
+              ),
+              Expanded(
+                child: Align(
+                  alignment: Alignment.topCenter,
+                  // 与首页同一个阅读宽度：非 Windows 压到 840dp 并居中。
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(
+                      maxWidth:
+                          isWindowsDesktop || TabletLayout.activeOf(context)
+                          ? 1180
+                          : 840,
+                    ),
+                    child: _classicContent(context, feed),
+                  ),
                 ),
-              IconButton(
-                tooltip: '搜索',
-                icon: const Icon(
-                  LucideIcons.search,
-                  size: 17,
-                  color: HomePalette.accent,
-                ),
-                onPressed: () => _search(_ctrl.text),
               ),
             ],
           ),
         ),
       ),
-      onChanged: _onQueryChanged,
-      onSubmitted: _search,
-    ),
-  );
+    );
+  }
+
+  /// 沿用首页搜索框的尺寸：左侧内嵌书源入口与发丝分隔线，右侧保留清空和搜索按钮。
+  ///
+  /// 书源切换与输入合体在同一枚胶囊内，避免顶栏出现两枚并排边框胶囊；输入
+  /// 仍然走同一个 [_ctrl] 与 [_onQueryChanged]，IME 组合输入、联想防抖、
+  /// 清空回发现区都与档案主题一致。
+  Widget _classicSearchField(HomePalette palette) {
+    final minimal = palette.isMinimal;
+    final height = minimal ? 44.0 : HomeHero.searchBarHeight;
+    final radius = minimal ? 16.0 : HomeHero.searchBarRadius;
+    return Container(
+      key: const ValueKey('expanded-search-bar'),
+      height: height,
+      margin: const EdgeInsetsDirectional.only(end: homeGutter),
+      decoration: BoxDecoration(
+        color: palette.searchBar,
+        borderRadius: BorderRadius.circular(radius),
+        border: Border.all(color: palette.line, width: palette.eink ? 1 : 0.8),
+      ),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final maxSourceWidth = (constraints.maxWidth - 158).clamp(
+            80.0,
+            112.0,
+          );
+          return Row(
+            children: [
+              ConstrainedBox(
+                constraints: BoxConstraints(maxWidth: maxSourceWidth),
+                child: BookSourceSwitcherChip(
+                  embedded: true,
+                  inline: true,
+                  onChanged: _handleBookSourceChanged,
+                ),
+              ),
+              Container(width: 1, height: 18, color: palette.line),
+              Expanded(
+                child: TextField(
+                  key: const Key('search-input'),
+                  controller: _ctrl,
+                  focusNode: _searchFocus,
+                  textInputAction: TextInputAction.search,
+                  textAlignVertical: TextAlignVertical.center,
+                  style: TextStyle(fontSize: 14, color: palette.ink),
+                  decoration: InputDecoration(
+                    isDense: true,
+                    hintText: _shuqiSource ? '搜索书旗书名或作者' : '搜索名称或作品 ID',
+                    hintStyle: TextStyle(fontSize: 13.5, color: palette.muted),
+                    contentPadding: const EdgeInsetsDirectional.only(
+                      start: 12,
+                      end: 4,
+                    ),
+                    border: InputBorder.none,
+                    enabledBorder: InputBorder.none,
+                    focusedBorder: InputBorder.none,
+                    suffixIconConstraints: BoxConstraints(
+                      minWidth: height,
+                      maxHeight: height,
+                    ),
+                    suffixIcon: ValueListenableBuilder<TextEditingValue>(
+                      valueListenable: _ctrl,
+                      builder: (context, value, _) => Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (value.text.isNotEmpty)
+                            IconButton(
+                              tooltip: '清空',
+                              icon: Icon(
+                                LucideIcons.x,
+                                size: 16,
+                                color: palette.muted,
+                              ),
+                              onPressed: _clearSearchInput,
+                            ),
+                          IconButton(
+                            tooltip: '搜索',
+                            icon: Icon(
+                              LucideIcons.search,
+                              size: 17,
+                              color: minimal
+                                  ? palette.muted
+                                  : HomePalette.accentOf(context),
+                            ),
+                            onPressed: () => _search(_ctrl.text),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  onChanged: _onQueryChanged,
+                  onSubmitted: _search,
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
 
   Widget _classicContent(BuildContext context, _SearchFeed feed) {
     if (_showSuggestions) {
@@ -1829,13 +1981,22 @@ class _SearchPageState extends State<SearchPage> {
 
   Widget _classicToolbar(BuildContext context) => ClassicSearchContentToolbar(
     shuqi: _shuqiSource,
-    scoreEnabled: _idQuery == null,
+    filtersEnabled: _filtersEnabled,
     minimumScore: _minimumScore,
     onMinimumScore: _selectMinimumScore,
+    filters: _filters,
+    onFiltersChanged: _setFilters,
+    onResetFilters: _clearLoadedFilters,
+    expanded: _filtersExpanded,
+    onToggleExpanded: () =>
+        setState(() => _filtersExpanded = !_filtersExpanded),
     listView: _listView,
     onToggleLayout: _toggleLayout,
-    showRatingHint: _idQuery == null && !_shuqiSource && _minimumScore > 0,
-    filters: _idQuery == null && !_shuqiSource ? _filterBar(context) : null,
+    showRatingHint:
+        _query.isNotEmpty &&
+        _idQuery == null &&
+        !_shuqiSource &&
+        _minimumScore > 0,
   );
 
   Widget _classicIdHint(BuildContext context) => ClassicSearchIdLookupHint(
@@ -1886,8 +2047,9 @@ class _SearchPageState extends State<SearchPage> {
         ),
       );
     }
+    final authors = feed.authors;
     final items = feed.items.where(_matchesFilters).toList(growable: false);
-    if (items.isEmpty) {
+    if (items.isEmpty && authors.isEmpty) {
       final secondaryActive = _filtersEnabled && _filters.isActive;
       final ratingActive = _filtersEnabled && _minimumScore > 0;
       return _classicResultsShell(
@@ -1909,7 +2071,7 @@ class _SearchPageState extends State<SearchPage> {
         ),
       );
     }
-    return _classicResultItems(context, feed, items);
+    return _classicResultItems(context, feed, items, authors);
   }
 
   /// 结果态的外壳：工具条是内容区第一行，ID 提示行只在结果态出现。
@@ -1939,6 +2101,7 @@ class _SearchPageState extends State<SearchPage> {
     BuildContext context,
     _SearchFeed feed,
     List<MediaItem> items,
+    List<SearchAuthor> authors,
   ) {
     // 与档案主题共用同一个 PageStorageKey：切换样式后回到同样的已加载
     // 内容位置，而不是回到顶部。
@@ -1962,41 +2125,71 @@ class _SearchPageState extends State<SearchPage> {
             SliverToBoxAdapter(child: _classicToolbar(context)),
             if (_idQuery != null)
               SliverToBoxAdapter(child: _classicIdHint(context)),
-            SliverPadding(
-              padding: const EdgeInsets.fromLTRB(homeGutter, 12, homeGutter, 0),
-              sliver: _listView
-                  ? SliverList.builder(
-                      itemCount: items.length,
-                      itemBuilder: (context, index) {
-                        final item = items[index];
-                        return KeyedSubtree(
-                          key: _resultKey(item),
-                          child: ClassicSearchResultRow(
-                            key: ValueKey(('search-row', item.kind, item.id)),
-                            item: item,
-                            onTap: () => _openItem(item),
-                          ),
-                        );
-                      },
-                    )
-                  : SliverGrid(
-                      gridDelegate: homeShelfDelegate(context, width),
-                      delegate: SliverChildBuilderDelegate((context, index) {
-                        final item = items[index];
-                        return KeyedSubtree(
-                          key: _resultKey(item),
-                          child: HomeMediaCard(
-                            key: ValueKey(('search-grid', item.kind, item.id)),
-                            item: item,
-                            coverWidth: homeShelfCardWidth(context, width),
-                            showLength: true,
-                            titleSize: 15,
-                            onTap: () => _openItem(item),
-                          ),
-                        );
-                      }, childCount: items.length),
-                    ),
-            ),
+            if (authors.isNotEmpty)
+              SliverPadding(
+                padding: const EdgeInsets.fromLTRB(
+                  homeGutter,
+                  12,
+                  homeGutter,
+                  0,
+                ),
+                sliver: SliverList.builder(
+                  itemCount: authors.length,
+                  itemBuilder: (context, index) {
+                    final author = authors[index];
+                    return SearchAuthorTile(
+                      key: ValueKey(('search-author-card', author.id)),
+                      author: author,
+                      onTap: () => _openAuthor(author),
+                    );
+                  },
+                ),
+              ),
+            if (items.isNotEmpty)
+              SliverPadding(
+                padding: EdgeInsets.fromLTRB(
+                  homeGutter,
+                  authors.isEmpty ? 12 : 4,
+                  homeGutter,
+                  0,
+                ),
+                sliver: _listView
+                    ? SliverList.builder(
+                        itemCount: items.length,
+                        itemBuilder: (context, index) {
+                          final item = items[index];
+                          return KeyedSubtree(
+                            key: _resultKey(item),
+                            child: ClassicSearchResultRow(
+                              key: ValueKey(('search-row', item.kind, item.id)),
+                              item: item,
+                              onTap: () => _openItem(item),
+                            ),
+                          );
+                        },
+                      )
+                    : SliverGrid(
+                        gridDelegate: homeShelfDelegate(context, width),
+                        delegate: SliverChildBuilderDelegate((context, index) {
+                          final item = items[index];
+                          return KeyedSubtree(
+                            key: _resultKey(item),
+                            child: HomeMediaCard(
+                              key: ValueKey((
+                                'search-grid',
+                                item.kind,
+                                item.id,
+                              )),
+                              item: item,
+                              coverWidth: homeShelfCardWidth(context, width),
+                              showLength: true,
+                              titleSize: 15,
+                              onTap: () => _openItem(item),
+                            ),
+                          );
+                        }, childCount: items.length),
+                      ),
+              ),
             if (_idQuery == null)
               SliverToBoxAdapter(
                 child: _classicPaginationFooter(context, feed),
@@ -2080,7 +2273,12 @@ class _SearchPageState extends State<SearchPage> {
   }
 
   void _selectTab(int index) {
-    if (_shuqiSource || index == _tabIndex) return;
+    if (_shuqiSource ||
+        index == _tabIndex ||
+        index < 0 ||
+        index >= _categories.length) {
+      return;
+    }
     setState(() => _tabIndex = index);
     if (_query.isEmpty) return;
     final feed = _feeds[index];
@@ -2093,6 +2291,18 @@ class _SearchPageState extends State<SearchPage> {
 
   void _openItem(MediaItem item) {
     openBookDetail(context, item);
+  }
+
+  void _openAuthor(SearchAuthor author) {
+    Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => AuthorPage(
+          authorId: author.id,
+          fallbackName: author.name,
+          loader: widget.authorLoader,
+        ),
+      ),
+    );
   }
 }
 
@@ -2137,7 +2347,9 @@ class _SearchResultAnchor {
 
 class _SearchFeed {
   final items = <MediaItem>[];
+  final authors = <SearchAuthor>[];
   final seen = <String>{};
+  final authorSeen = <String>{};
   bool initialized = false;
   bool loading = false;
   bool hasMore = false;

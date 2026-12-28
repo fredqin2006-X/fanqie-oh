@@ -21,10 +21,13 @@ import 'dart:async';
 
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_lucide/flutter_lucide.dart';
 
 import '../../services/app_style_tokens.dart';
 import '../settings/classic_settings_icons.dart';
 import '../settings/settings_widgets.dart';
+import '../settings/settings_presentation.dart';
+import '../home/home_design.dart';
 
 import 'src/app_text.dart';
 import 'wenku_archive.dart';
@@ -69,6 +72,7 @@ class _GlassSettingMenuState<T> extends State<GlassSettingMenu<T>> {
     if (_saving) return;
     final source = _anchor.currentContext;
     if (source == null) return;
+    final polished = SettingsPresentation.of(context);
     final selected = await showGlassMenu<T>(
       context: source,
       reduceMotion: widget.reduceMotion,
@@ -84,6 +88,10 @@ class _GlassSettingMenuState<T> extends State<GlassSettingMenu<T>> {
                 order: index,
                 label: entry.value,
                 selected: entry.key == widget.value,
+                selectedIcon: polished
+                    ? LucideIcons.check
+                    : CupertinoIcons.check_mark,
+                selectedIconSize: polished ? 20 : 17,
                 onPressed: () => Navigator.pop(menu, entry.key),
               ),
           ],
@@ -103,24 +111,36 @@ class _GlassSettingMenuState<T> extends State<GlassSettingMenu<T>> {
   Future<void> _openClassic() async {
     if (_saving) return;
     final scheme = Theme.of(context).colorScheme;
+    final polished = SettingsPresentation.of(context);
+    ModalRoute<T>? chooser;
     final selected = await showDialog<T>(
       context: context,
-      builder: (dialogContext) => SimpleDialog(
-        // The fill comes from `dialogTheme`; the row style matches
-        // `showAiChoiceDialog` so both classic pickers read as one control.
-        title: Text(widget.label),
-        children: [
-          for (final option in widget.options.entries)
-            ListTile(
-              title: Text(option.value),
-              trailing: option.key == widget.value
-                  ? Icon(Icons.check, size: 18, color: scheme.onSurface)
-                  : null,
-              onTap: () => Navigator.pop(dialogContext, option.key),
-            ),
-        ],
-      ),
+      builder: (dialogContext) {
+        chooser = ModalRoute.of<T>(dialogContext);
+        return SimpleDialog(
+          // The fill comes from `dialogTheme`; the row style matches
+          // `showAiChoiceDialog` so both classic pickers read as one control.
+          title: Text(widget.label),
+          children: [
+            for (final option in widget.options.entries)
+              ListTile(
+                title: Text(option.value),
+                trailing: option.key == widget.value
+                    ? Icon(
+                        polished ? LucideIcons.check : Icons.check,
+                        size: polished ? 20 : 18,
+                        color: scheme.onSurface,
+                      )
+                    : null,
+                onTap: () => Navigator.pop(dialogContext, option.key),
+              ),
+          ],
+        );
+      },
     );
+    // Popping resolves before the reverse transition; a theme snapshot must
+    // capture the page after the chooser and its barrier have left the overlay.
+    await chooser?.completed;
     if (!mounted || selected == null || selected == widget.value) return;
     setState(() => _saving = true);
     try {
@@ -139,6 +159,77 @@ class _GlassSettingMenuState<T> extends State<GlassSettingMenu<T>> {
         title: widget.label,
         value: widget.valueLabel ?? widget.options[widget.value] ?? '',
         onTap: _saving ? null : _openClassic,
+      );
+    }
+    if (SettingsPresentation.of(context)) {
+      final palette = HomePalette.of(context);
+      return JellyTapSurface(
+        onTap: _saving ? null : _open,
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final scale = MediaQuery.textScalerOf(context).scale(14) / 14;
+            final stacked = constraints.maxWidth < 160 * scale + 70;
+            final selector = ConstrainedBox(
+              constraints: BoxConstraints(
+                maxWidth: stacked
+                    ? constraints.maxWidth - 32
+                    : constraints.maxWidth * .55,
+              ),
+              child: GlassMenuAnchor(
+                child: Builder(
+                  key: _anchor,
+                  builder: (context) => Semantics(
+                    label: widget.semanticLabel ?? '选择${widget.label}',
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Flexible(
+                          child: Text(
+                            widget.valueLabel ??
+                                widget.options[widget.value] ??
+                                '',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 13,
+                              color: palette.muted,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Icon(
+                          LucideIcons.chevron_down,
+                          size: 20,
+                          color: palette.muted,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            );
+            final row = SettingsRow(
+              icon: settingsPresentationIcon(widget.label, widget.icon),
+              title: widget.label,
+              showChevron: false,
+              trailing: stacked ? null : selector,
+            );
+            if (!stacked) return row;
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                row,
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                  child: Align(
+                    alignment: Alignment.centerRight,
+                    child: selector,
+                  ),
+                ),
+              ],
+            );
+          },
+        ),
       );
     }
     final label = ArchivePart(

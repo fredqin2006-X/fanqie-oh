@@ -22,13 +22,23 @@ void main() {
     );
     expect(
       source,
-      contains('localizationsDelegates: GlobalMaterialLocalizations.delegates'),
-      reason: '缺少 localizationsDelegates，Material 文案会回退英文',
+      contains('AppLocalizations.delegate'),
+      reason: '缺少 AppLocalizations.delegate',
     );
     expect(
       source,
-      contains("locale: const Locale('zh', 'CN')"),
-      reason: '界面文案全是中文，语言必须显式钉成中文',
+      contains('...GlobalMaterialLocalizations.delegates'),
+      reason: '缺少 GlobalMaterialLocalizations.delegates，Material 文案会回退英文',
+    );
+    expect(
+      source,
+      contains('supportedLocales: AppLocalizations.supportedLocales'),
+      reason: '缺少 supportedLocales，无法解析中文与英文界面资源',
+    );
+    expect(
+      source,
+      contains('locale: AppLocaleService.instance.materialLocale'),
+      reason: '缺少 locale 绑定（默认简体中文，并支持切换英语/跟随系统）',
     );
   });
 

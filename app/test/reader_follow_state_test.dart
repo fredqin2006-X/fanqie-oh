@@ -73,7 +73,7 @@ void main() {
     // 点中间展开工具条（单击会被双击识别器推迟到超时之后）。
     await tester.tapAt(tester.getRect(_surface).center);
     await tester.pump(const Duration(milliseconds: 400));
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     expect(find.byType(ReaderControls), findsOneWidget, reason: '工具条应已展开');
 
     // 播放位置前进到后面几页；工具条还开着，跟随必须让位。
@@ -210,7 +210,7 @@ void main() {
     await tester.tapAt(Offset(rect.left + rect.width * .9, rect.center.dy));
     // 挂上双击识别器后，单击要等双击超时才生效，pumpAndSettle 不推进时间。
     await tester.pump(const Duration(milliseconds: 400));
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     expect(_lastBlock(tester), _lastParagraph, reason: '闩锁期间仍留在第 1 章');
 
     // 播放器已经读完第 1 章进到第 2 章；把跟随开回来（手动翻页后已关掉，
@@ -241,15 +241,15 @@ void main() {
     // 打开工具条 → 点常驻章节行的「下一章」→ 收起工具条。
     await tester.tapAt(tester.getRect(_surface).center);
     await tester.pump(const Duration(milliseconds: 400));
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     await tester.tap(find.byTooltip('下一章'));
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     expect(_lastBlock(tester), _sentence, reason: '应已切到第二章');
     // 收起工具条：底部面板盖住了半屏，得点上方那块正文才有反应。
     final rect = tester.getRect(_surface);
     await tester.tapAt(Offset(rect.center.dx, rect.top + 150));
     await tester.pump(const Duration(milliseconds: 400));
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     expect(
       find.byType(ReaderControls),
       findsNothing,
@@ -455,8 +455,8 @@ Widget _app({ReaderStore? store}) => MaterialApp(
 Future<void> _mount(WidgetTester tester, {ReaderStore? store}) async {
   await tester.binding.setSurfaceSize(const Size(320, 480));
   addTearDown(() => tester.binding.setSurfaceSize(null));
-  await tester.pumpWidget(_app(store: store));
-  await tester.pumpAndSettle();
+  await pumpReaderWidget(tester, _app(store: store));
+  await pumpReaderAndSettle(tester);
 }
 
 Future<void> _tapSide(WidgetTester tester, int direction) async {
@@ -464,7 +464,7 @@ Future<void> _tapSide(WidgetTester tester, int direction) async {
   await tester.tapAt(
     Offset(rect.left + rect.width * (direction > 0 ? .9 : .1), rect.center.dy),
   );
-  await tester.pumpAndSettle();
+  await pumpReaderAndSettle(tester);
 }
 
 /// 直接把会话摆成某个状态（播放器那边写入的等价物）。

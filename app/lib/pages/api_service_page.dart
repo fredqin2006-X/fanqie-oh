@@ -1,28 +1,18 @@
-// 本地接口服务台（fqapp 专有功能，上游没有对应页面）。
-//
-// Two presentations, one console. Classic restores the pre-#291
-// `SettingsScaffold` layout from fqapp-backup@f329399 (Material rows, stock
-// `TextButton` probe, `SettingsSwitch`); archive keeps the ported Wenku8
-// `ArchiveFeaturePage` surfaces (`ContentPanel`, `GlassTextButton`,
-// `GlassControls.toggle`). The backend probe, LAN sharing, copy behaviour and
-// `SettingsArchivePage` shell (which also drops the back affordance in the
-// Windows right pane) are shared by both.
-
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 
 import '../services/backend_service.dart';
-import '../services/desktop_platform.dart';
+import '../services/failover_backend_transport.dart';
 import '../services/lan_share_preferences.dart';
-import '../services/linux_platform.dart';
+import '../services/vps_fallback_preferences.dart';
 import '../widgets/app_ui/app_ui_scope.dart';
 import '../widgets/home/home_design.dart';
-import '../widgets/settings/core_proxy_settings_panel.dart';
+import '../widgets/settings/backend_route_card.dart';
 import '../widgets/settings/settings_adaptive.dart';
 import '../widgets/settings/settings_archive_page.dart';
 import '../widgets/settings/settings_archive_rows.dart';
@@ -31,35 +21,43 @@ import '../widgets/settings/settings_widgets.dart';
 import '../widgets/wenku/wenku_ui.dart';
 import 'log_viewer_page.dart';
 
-/// Local API service console.
-///
-/// The backend exposes a read-only HTTP API on loopback so external readers
-/// (Legado book sources, local tooling) can consume it. There is no built-in
-/// Web UI any more: this page is the only place the interface is described.
-///
-/// Deliberately short. Three things matter here — is it running, what address
-/// do I paste elsewhere, and let me check that address actually answers. The
-/// endpoint list is a reference, so it stays collapsed until asked for.
+/// One settings surface for outgoing requests and the local reader API.
+/// The local health check must never follow the selected business route.
 class ApiServicePage extends StatefulWidget {
-  const ApiServicePage({super.key});
+  const ApiServicePage({
+    super.key,
+    this.openVpsConfig = false,
+    this.failoverTransport,
+    this.ensureLocalCoreRunning,
+  });
+
+  // The archive style's live glass layers can request a repaint during
+  // Flutter's transition snapshot. Keep these transitions live instead.
+  static MaterialPageRoute<void> route({bool openVpsConfig = false}) =>
+      MaterialPageRoute<void>(
+        allowSnapshotting: false,
+        builder: (_) => ApiServicePage(openVpsConfig: openVpsConfig),
+      );
+
+  final bool openVpsConfig;
+  final FailoverBackendTransport? failoverTransport;
+  final Future<void> Function()? ensureLocalCoreRunning;
 
   @override
   State<ApiServicePage> createState() => _ApiServicePageState();
 }
 
 class _ApiServicePageState extends State<ApiServicePage> {
-  String _status = '';
+  late final _transport =
+      widget.failoverTransport ?? BackendService.instance.failoverTransport!;
+  bool? _healthy;
   bool _checking = false;
   bool _switching = false;
+  bool _starting = false;
   bool _lanShare = false;
   bool _showEndpoints = false;
-
-  /// Device-pool size reported by `/health`; null until the first answer.
-  int? _devices;
-
-  /// Result of the manual connectivity check, null when never run.
+  int _checkId = 0;
   String? _probeResult;
-  bool _probeOk = false;
 
   /// LAN addresses of this device, most likely WiFi first. Empty while sharing
   /// is off or the lookup failed.
@@ -82,8 +80,8 @@ class _ApiServicePageState extends State<ApiServicePage> {
   @override
   void initState() {
     super.initState();
-    _loadShareState();
-    _refresh();
+    unawaited(_loadShareState());
+    unawaited(_refresh());
   }
 
   Future<void> _loadShareState() async {
@@ -133,7 +131,7 @@ class _ApiServicePageState extends State<ApiServicePage> {
   }
 
   String get _base {
-    final base = BackendService.instance.baseUrl;
+    final base = _transport.localTransport.baseUrl;
     return base.endsWith('/') ? base.substring(0, base.length - 1) : base;
   }
 
@@ -145,113 +143,130 @@ class _ApiServicePageState extends State<ApiServicePage> {
     return '${parts.port}';
   }
 
-  /// Reads `/health` once and keeps both the verdict and the device count.
-  ///
-  /// The count is the only real signal `/health` carries, so showing「运行中」
-  /// alone threw it away. It does not touch upstream or the device pool's
-  /// rotating budget, which is why the probe uses it instead of a search.
-  Future<void> _refresh() async {
-    if (_checking) return;
-    setState(() => _checking = true);
-    int? devices;
+  Future<void> _refresh({bool manual = false}) async {
+    final id = ++_checkId;
+    // A skipped Rust core still exposes its default URL. Probing it could
+    // mistake a different listener on that port for this app's local API.
+    if (_transport.localRustTransport != null &&
+        _transport.state.value.mode == BackendRouteMode.vpsOnly &&
+        !BackendService.instance.isLocalCoreRunning) {
+      setState(() {
+        _healthy = false;
+        _checking = false;
+        _probeResult = null;
+      });
+      return;
+    }
+    setState(() {
+      _checking = true;
+      _probeResult = null;
+    });
     var ok = false;
+    String result;
     try {
-      final base = BackendService.instance.baseUrl;
-      final response = await BackendService.instance.transport.send(
+      final response = await _transport.localTransport.send(
         'GET',
-        Uri.parse('$base/health'),
-        timeout: const Duration(seconds: 3),
+        Uri.parse('$_base/health'),
+        timeout: Duration(seconds: manual ? 5 : 3),
       );
-      if (response.statusCode == 200) {
-        ok = true;
+      ok = response.statusCode == 200;
+      result = 'HTTP ${response.statusCode}';
+      if (ok && manual) {
         try {
           final decoded = jsonDecode(utf8.decode(response.body));
           if (decoded is Map && decoded['devices'] is num) {
-            devices = (decoded['devices'] as num).toInt();
+            result += ' · 设备池 ${(decoded['devices'] as num).toInt()} 个设备';
           }
-        } catch (_) {
-          // A body we cannot parse still proves the listener answered.
+        } on FormatException {
+          // An empty or unparseable body still proves the core answered.
         }
       }
-    } catch (_) {
-      ok = false;
+    } catch (error) {
+      result = '自测失败：$error';
     }
-    if (!mounted) return;
+    if (!mounted || id != _checkId) return;
     setState(() {
-      _status = ok ? '运行中' : '已停止';
-      _devices = devices;
+      _healthy = ok;
       _checking = false;
+      _probeResult = manual ? result : null;
     });
   }
 
-  /// Explicit self-test: reports what the client actually got back.
-  ///
-  /// [refresh] keeps the row's own state quiet; this one is a deliberate action
-  /// so it is allowed to say "通了 / 不通" out loud.
-  Future<void> _probe() async {
-    if (_checking) return;
-    setState(() => _checking = true);
-    String result;
-    var ok = false;
+  Future<void> _ensureLocal() async {
+    if (_starting || _switching) return;
+    final epoch = _transport.routeEpoch;
+    setState(() {
+      _starting = true;
+      _checkId++;
+      _checking = false;
+      _probeResult = null;
+    });
     try {
-      final base = BackendService.instance.baseUrl;
-      final response = await BackendService.instance.transport.send(
-        'GET',
-        Uri.parse('$base/health'),
-        timeout: const Duration(seconds: 5),
-      );
-      ok = response.statusCode == 200;
-      result = ok ? '通了 · HTTP 200' : '返回 HTTP ${response.statusCode}';
-      if (ok) {
-        try {
-          final decoded = jsonDecode(utf8.decode(response.body));
-          if (decoded is Map && decoded['devices'] is num) {
-            result =
-                '通了 · HTTP 200 · ${(decoded['devices'] as num).toInt()} 个设备';
-          }
-        } catch (_) {}
+      await (widget.ensureLocalCoreRunning ??
+          BackendService.instance.ensureLocalCoreRunning)();
+      if (!mounted) return;
+      await _refresh();
+      if (!mounted || _transport.routeEpoch != epoch) return;
+      // A running core can still fail its health check. Keep serving requests
+      // remotely until this attempt succeeds, without undoing a newer route.
+      final route = _transport.state.value;
+      if (route.mode == BackendRouteMode.auto &&
+          route.activeRoute == ActiveBackendRoute.vps) {
+        if (_healthy == true) {
+          _transport.resetFailoverState();
+        } else {
+          ScaffoldMessenger.of(
+            context,
+          ).showSnackBar(const SnackBar(content: Text('本地自测未通过，继续使用远程线路')));
+        }
       }
     } catch (error) {
-      result = '不通 · $error';
+      if (mounted) {
+        setState(() => _healthy = false);
+        ScaffoldMessenger.of(context)
+          ..clearSnackBars()
+          ..showSnackBar(SnackBar(content: Text('本地核心启动失败：$error')));
+      }
+    } finally {
+      if (mounted) setState(() => _starting = false);
     }
-    if (!mounted) return;
-    setState(() {
-      _probeOk = ok;
-      _probeResult = result;
-      _checking = false;
-    });
-    await _refresh();
   }
 
   Future<void> _toggleLanShare(bool value) async {
-    if (_switching) return;
-    if (value) {
-      final confirmed = await showSettingsConfirmDialog(
-        context: context,
-        title: '开启局域网共享',
-        message:
-            '同一网络下的其他设备将能访问这些接口，无需密码。\n\n'
-            '开启后本地服务会重启，正在进行的请求会中断一次。',
-        confirmLabel: '开启',
-      );
-      if (!confirmed) return;
-    }
-    if (!mounted) return;
+    if (_switching || _starting) return;
+    final confirmed = await showSettingsConfirmDialog(
+      context: context,
+      title: value ? '开启局域网共享' : '关闭局域网共享',
+      message: value
+          ? '同一网络下的其他设备将能访问这些接口，无需密码。\n\n开启后本地服务会重启，正在进行的请求会中断一次。'
+          : '关闭后其他设备将无法通过局域网访问本机接口。本地服务会重启，正在进行的请求会中断一次。',
+      confirmLabel: value ? '开启' : '关闭',
+    );
+    if (!mounted || !confirmed) return;
     setState(() => _switching = true);
+    final backend = BackendService.instance;
+    final wasRunning = backend.isLocalCoreRunning;
     await LanSharePreferences.instance.setEnabled(value);
     try {
-      await BackendService.instance.restartForListenMode();
-    } catch (_) {
-      // The status row below reports it after the refresh.
+      await backend.restartForListenMode();
+      // Only-VPS startup may skip a core which was already serving readers.
+      if (wasRunning &&
+          _transport.state.value.mode == BackendRouteMode.vpsOnly &&
+          !backend.isLocalCoreRunning) {
+        await backend.ensureLocalCoreRunning();
+      }
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('本地服务重启失败：$error')));
+      }
     }
-    final addresses = value ? await _detectLanAddresses() : const <String>[];
     if (!mounted) return;
-    setState(() {
-      _lanShare = value;
-      _lanAddresses = addresses;
-      _switching = false;
-    });
+    await _loadShareState();
+    if (!mounted) return;
     await _refresh();
+    if (mounted) setState(() => _switching = false);
   }
 
   Future<void> _copy(String label, String value) async {
@@ -262,16 +277,6 @@ class _ApiServicePageState extends State<ApiServicePage> {
       context,
     ).showSnackBar(SnackBar(content: Text('已复制$label')));
   }
-
-  Widget _proxySettingsPanel() => KeyedSubtree(
-    key: _anchor.keyFor('proxy'),
-    child: CoreProxySettingsPanel(
-      applyChanges: () async {
-        await BackendService.instance.restartForConfiguration();
-        if (mounted) await _refresh();
-      },
-    ),
-  );
 
   /// Endpoint reference: name, relative path, one-line purpose.
   static const _endpoints = <(String, String, String)>[
@@ -285,669 +290,358 @@ class _ApiServicePageState extends State<ApiServicePage> {
   Widget build(BuildContext context) {
     _anchor.track(AppUiScope.of(context));
     return SettingsArchivePage(
-      title: '本地接口',
-      code: 'SYSTEM / LOCAL API',
-      child: AppUiScope.isClassic(context)
-          ? _buildClassic(context)
-          : _buildArchive(context),
+      title: '线路与接口',
+      code: 'SYSTEM / ROUTES & API',
+      child: Align(
+        alignment: Alignment.topCenter,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 760),
+          child: ListView(
+            key: const ValueKey('api-service-list'),
+            controller: _scroll,
+            padding: featurePadding(context),
+            children: [
+              // Keep both cards mounted while the endpoint reference is open.
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  _heading('应用线路'),
+                  BackendRouteCard(
+                    key: _anchor.keyFor('route'),
+                    transport: _transport,
+                    ensureLocal: _ensureLocal,
+                    busy: _switching || _starting,
+                    openConfig: widget.openVpsConfig,
+                  ),
+                  const SizedBox(height: 20),
+                  _heading('本地接口'),
+                  KeyedSubtree(
+                    key: _anchor.keyFor('network'),
+                    child: ValueListenableBuilder<VpsFallbackConfig>(
+                      valueListenable: VpsFallbackPreferences.instance.config,
+                      builder: (_, config, _) => _networkCard(config.mode),
+                    ),
+                  ),
+                  const SizedBox(height: 20),
+                  SettingsCard(
+                    key: _anchor.keyFor('log'),
+                    children: [
+                      SettingsCardRow(
+                        classicPadding: const EdgeInsets.symmetric(
+                          horizontal: 16,
+                        ),
+                        child: _entry(
+                          icon: LucideIcons.terminal,
+                          title: '运行日志',
+                          onTap: () => Navigator.push(
+                            context,
+                            MaterialPageRoute<void>(
+                              allowSnapshotting: false,
+                              builder: (_) => const LogViewerPage(),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 
-  /// Classic body: the f329399 console (画布列表 + 设置卡片 + Material 按钮).
-  Widget _buildClassic(BuildContext context) {
+  Widget _heading(String title) => Padding(
+    padding: const EdgeInsets.only(bottom: 10),
+    child: AppText(
+      title,
+      style: TextStyle(
+        fontWeight: FontWeight.w600,
+        fontSize: 18,
+        color: HomePalette.of(context).ink,
+      ),
+    ),
+  );
+
+  Widget _entry({
+    required IconData icon,
+    required String title,
+    required VoidCallback onTap,
+    bool expanded = false,
+    String? trailing,
+  }) {
     final palette = HomePalette.of(context);
-    final healthy = _status == '运行中';
-    return Align(
-      alignment: Alignment.topCenter,
+    return InkWell(
+      borderRadius: BorderRadius.circular(10),
+      onTap: onTap,
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 760),
-        child: ListView(
-          key: const ValueKey('api-service-list'),
-          controller: _scroll,
-          padding: featurePadding(context),
+        constraints: const BoxConstraints(minHeight: 52),
+        child: Row(
           children: [
-            // 状态：一行说完「跑没跑 + 几个设备 + 要不要再测一次」。
-            KeyedSubtree(
-              key: _anchor.keyFor('status'),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 8),
+            Icon(icon, size: 19, color: palette.muted),
+            const SizedBox(width: 10),
+            Expanded(
+              child: AppText(
+                title,
+                style: TextStyle(color: palette.ink, fontSize: 15),
+              ),
+            ),
+            if (trailing != null) SettingsHint(trailing),
+            const SizedBox(width: 6),
+            Icon(
+              expanded ? LucideIcons.chevron_down : LucideIcons.chevron_right,
+              size: 16,
+              color: palette.muted,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _networkCard(BackendRouteMode mode) {
+    final palette = HomePalette.of(context);
+    final classic = AppUiScope.isClassic(context);
+    final healthy = _healthy == true;
+    final busy = _starting || _switching;
+    final skipped =
+        !busy &&
+        _healthy == false &&
+        mode == BackendRouteMode.vpsOnly &&
+        !BackendService.instance.isLocalCoreRunning;
+    final status = busy
+        ? '正在启动…'
+        : _healthy == null
+        ? '检测中…'
+        : healthy
+        ? '运行中'
+        : skipped
+        ? '未启动'
+        : '已停止';
+    final inactive = classic
+        ? palette.muted
+        : Theme.of(context).colorScheme.onSurfaceVariant;
+    final color = palette.eink
+        ? palette.ink
+        : healthy && !busy
+        ? backendSuccessColor(palette)
+        : inactive;
+    final divider = Divider(height: 1, color: palette.line);
+    return SettingsCard(
+      key: const ValueKey('api-network-card'),
+      children: [
+        SettingsCardRow(
+          classicPadding: const EdgeInsets.symmetric(
+            horizontal: 16,
+            vertical: 4,
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              ConstrainedBox(
+                constraints: const BoxConstraints(minHeight: 54),
                 child: Row(
                   children: [
                     Container(
                       key: const ValueKey('api-status-dot'),
-                      width: 8,
-                      height: 8,
+                      width: 9,
+                      height: 9,
                       decoration: BoxDecoration(
-                        // 运行中的状态点跟随主题强调色：墨水屏退化为纯黑。
-                        color: healthy ? palette.accentText : palette.muted,
+                        color: color,
                         shape: BoxShape.circle,
                       ),
                     ),
-                    const SizedBox(width: 8),
+                    const SizedBox(width: 9),
                     Expanded(
-                      child: Text(
-                        _devices == null ? _status : '$_status · $_devices 个设备',
-                        style: TextStyle(
-                          color: palette.ink,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ),
-                    SettingsAction(
-                      label: '自测',
-                      icon: LucideIcons.activity,
-                      compact: true,
-                      muted: true,
-                      onPressed: _checking ? null : _probe,
-                    ),
-                  ],
-                ),
-              ),
-            ),
-            if (_probeResult != null)
-              Padding(
-                padding: const EdgeInsets.only(left: 20, bottom: 8),
-                child: Text(
-                  _probeResult!,
-                  style: TextStyle(
-                    fontSize: 12.5,
-                    color: _probeOk ? palette.accentText : palette.ink,
-                  ),
-                ),
-              ),
-
-            // 地址 + 局域网开关：两者都是「怎么访问」，合成一块。
-            KeyedSubtree(
-              key: _anchor.keyFor('network'),
-              child: SettingsCard(
-                key: const ValueKey('api-network-card'),
-                classicDividers: false,
-                children: [
-                  SettingsCardRow(
-                    classicPadding: const EdgeInsets.all(16),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        _classicAddressRow(
-                          context,
-                          label: _lanShare ? '本机' : '地址',
-                          value: _base,
-                        ),
-                        Divider(height: 20, color: palette.line),
-                        InkWell(
-                          onTap: _switching
-                              ? null
-                              : () => _toggleLanShare(!_lanShare),
-                          borderRadius: BorderRadius.circular(8),
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(vertical: 6),
-                            child: Row(
-                              children: [
-                                Icon(
-                                  _lanShare
-                                      ? LucideIcons.wifi
-                                      : LucideIcons.wifi_off,
-                                  size: 16,
-                                  color: palette.muted,
-                                ),
-                                const SizedBox(width: 8),
-                                Text(
-                                  '局域网共享',
-                                  style: TextStyle(
-                                    color: palette.ink,
-                                    fontSize: 15,
-                                  ),
-                                ),
-                                const Spacer(),
-                                if (_switching)
-                                  const SizedBox(
-                                    width: 14,
-                                    height: 14,
-                                    child: CircularProgressIndicator(
-                                      strokeWidth: 2,
-                                    ),
-                                  )
-                                else
-                                  SettingsSwitch(
-                                    value: _lanShare,
-                                    semanticLabel: '局域网共享',
-                                    // 确认框还开着时不能先显示「开」：只有真正
-                                    // 开启成功才跟随 `_lanShare` 翻转。
-                                    onChanged: _switching
-                                        ? null
-                                        : _toggleLanShare,
-                                  ),
-                              ],
-                            ),
-                          ),
-                        ),
-                        if (_lanShare) ...[
-                          if (_lanAddresses.isEmpty)
-                            Text(
-                              '未检测到局域网地址，请确认已连接 WiFi。',
-                              style: TextStyle(
-                                fontSize: 12.5,
-                                color: palette.muted,
-                              ),
-                            )
-                          else
-                            for (final ip in _lanAddresses)
-                              _classicAddressRow(
-                                context,
-                                label: '局域网',
-                                value: 'http://$ip:$_listenPort',
-                              ),
-                          const SizedBox(height: 4),
-                          Text(
-                            '无密码，同一网络下任何设备都能读取。公共 WiFi 建议关闭。',
+                      child: Wrap(
+                        spacing: 8,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          AppText(
+                            status,
                             style: TextStyle(
-                              fontSize: 12.5,
+                              fontWeight: FontWeight.w600,
+                              fontSize: 16,
                               color: palette.ink,
                             ),
                           ),
-                        ],
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-            ),
-
-            if (isWindowsDesktop || isLinuxDesktop) ...[
-              const SizedBox(height: 14),
-              _proxySettingsPanel(),
-            ],
-
-            // 接口是参考信息，默认收起；要用的人自己点开。
-            const SizedBox(height: 8),
-            KeyedSubtree(
-              key: _anchor.keyFor('endpoints'),
-              child: SettingsAction(
-                label: _showEndpoints ? '隐藏接口' : '查看可用接口',
-                icon: _showEndpoints
-                    ? LucideIcons.chevron_down
-                    : LucideIcons.chevron_right,
-                muted: true,
-                leftAligned: true,
-                onPressed: () =>
-                    setState(() => _showEndpoints = !_showEndpoints),
-              ),
-            ),
-            if (_showEndpoints)
-              SettingsCard(
-                classicDividers: false,
-                children: [
-                  SettingsCardRow(
-                    classicPadding: const EdgeInsets.all(16),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        for (var i = 0; i < _endpoints.length; i++) ...[
-                          if (i > 0) Divider(height: 18, color: palette.line),
-                          _classicEndpointRow(
-                            context,
-                            name: _endpoints[i].$1,
-                            path: _endpoints[i].$2,
-                            hint: _endpoints[i].$3,
-                          ),
-                        ],
-                        const SizedBox(height: 10),
-                        Text(
-                          '路径拼在上面的地址后面；{ } 内是变量，需替换成实际 ID。',
-                          style: TextStyle(
-                            fontSize: 12.5,
-                            color: palette.muted,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-
-            const SizedBox(height: 8),
-            KeyedSubtree(
-              key: _anchor.keyFor('log'),
-              child: SettingsCard(
-                classicDividers: false,
-                children: [
-                  InkWell(
-                    onTap: () => Navigator.push(
-                      context,
-                      MaterialPageRoute(builder: (_) => const LogViewerPage()),
-                    ),
-                    borderRadius: BorderRadius.circular(8),
-                    child: Padding(
-                      padding: const EdgeInsets.all(16),
-                      child: Row(
-                        children: [
-                          Icon(
-                            LucideIcons.terminal,
-                            size: 18,
-                            color: palette.muted,
-                          ),
-                          const SizedBox(width: 10),
-                          Text(
-                            '运行日志',
-                            style: TextStyle(color: palette.ink, fontSize: 15),
-                          ),
-                          const Spacer(),
-                          Icon(
-                            LucideIcons.chevron_right,
-                            size: 16,
-                            color: palette.muted,
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  /// Archive body: the ported Wenku8 console from #291.
-  Widget _buildArchive(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    final healthy = _status == '运行中';
-    return Align(
-      alignment: Alignment.topCenter,
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 760),
-        child: ListView(
-          key: const ValueKey('api-service-list'),
-          controller: _scroll,
-          padding: featurePadding(context),
-          children: [
-            // 状态：一行说完「跑没跑 + 几个设备 + 要不要再测一次」。
-            KeyedSubtree(
-              key: _anchor.keyFor('status'),
-              child: ContentPanel(
-                child: Row(
-                  children: [
-                    Container(
-                      key: const ValueKey('api-status-dot'),
-                      width: 8,
-                      height: 8,
-                      decoration: BoxDecoration(
-                        // 运行中的状态点跟随主题前景色：墨水屏退化为纯黑。
-                        color: healthy
-                            ? scheme.onSurface
-                            : scheme.onSurfaceVariant,
-                        shape: BoxShape.circle,
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: AppText(
-                        _devices == null ? _status : '$_status · $_devices 个设备',
-                        style: const TextStyle(fontWeight: FontWeight.w600),
-                      ),
-                    ),
-                    GlassTextButton(
-                      onPressed: _checking ? null : _probe,
-                      compact: true,
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          if (_checking)
-                            const SizedBox(
-                              width: 14,
-                              height: 14,
-                              child: CircularProgressIndicator(strokeWidth: 2),
-                            )
-                          else
-                            const ArchiveIcon(
-                              CupertinoIcons.waveform_path_ecg,
-                              size: 16,
+                          if (healthy && !busy)
+                            SettingsHint(
+                              _lanShare ? '· 已开启局域网共享' : '· 仅限本机',
+                              fontSize: 12,
                             ),
-                          const SizedBox(width: 6),
-                          const AppText('自测'),
                         ],
                       ),
                     ),
+                    if (!skipped)
+                      SettingsAction(
+                        label: _checking ? '检测中…' : '本地自测',
+                        icon: LucideIcons.activity,
+                        compact: true,
+                        onPressed: _checking || busy
+                            ? null
+                            : () => _refresh(manual: true),
+                      ),
                   ],
                 ),
               ),
-            ),
-            if (_probeResult != null)
-              Padding(
-                padding: const EdgeInsets.only(left: 8, top: 8),
-                child: AppText(
-                  _probeResult!,
-                  style: TextStyle(
-                    fontSize: 12.5,
-                    color: _probeOk ? scheme.onSurface : scheme.error,
+              if (_probeResult case final result?)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 10),
+                  child: Semantics(
+                    liveRegion: true,
+                    child: AppText(
+                      result,
+                      style: TextStyle(
+                        color: healthy || palette.eink
+                            ? color
+                            : Theme.of(context).colorScheme.error,
+                        fontSize: 13,
+                      ),
+                    ),
                   ),
                 ),
-              ),
-
-            // 地址 + 局域网开关：两者都是「怎么访问」，合成一块。
-            const SizedBox(height: 14),
-            KeyedSubtree(
-              key: _anchor.keyFor('network'),
-              child: ContentPanel(
-                key: const ValueKey('api-network-card'),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    _archiveAddressRow(
-                      label: _lanShare ? '本机' : '地址',
-                      value: _base,
-                    ),
-                    const Divider(height: 22),
-                    Row(
-                      children: [
-                        ArchiveIcon(
-                          _lanShare
-                              ? CupertinoIcons.wifi
-                              : CupertinoIcons.wifi_slash,
-                          size: 18,
+              if (skipped)
+                const Padding(
+                  padding: EdgeInsets.only(bottom: 12),
+                  child: SettingsHint('本地核心未启动。选择「自动切换」或「仅本地」即可使用本机接口。'),
+                ),
+              if (healthy && !busy) ...[divider, _address('本机', _base)],
+              if (!skipped || _lanShare) ...[
+                divider,
+                ConstrainedBox(
+                  constraints: const BoxConstraints(minHeight: 58),
+                  child: Row(
+                    children: [
+                      Icon(
+                        _lanShare ? LucideIcons.wifi : LucideIcons.wifi_off,
+                        size: 19,
+                        color: palette.muted,
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: AppText(
+                          '局域网共享',
+                          style: TextStyle(fontSize: 15, color: palette.ink),
                         ),
-                        const SizedBox(width: 10),
-                        const Expanded(
-                          child: AppText(
-                            '局域网共享',
-                            style: TextStyle(fontWeight: FontWeight.w600),
-                          ),
-                        ),
-                        if (_switching)
-                          const SizedBox(
-                            width: 14,
-                            height: 14,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        else
-                          GlassControls.toggle(
-                            context,
-                            value: _lanShare,
-                            // 确认框还开着时不能先显示「开」：只有真正
-                            // 开启成功才跟随 `_lanShare` 翻转。
-                            optimistic: false,
-                            semanticLabel: '局域网共享',
-                            onChanged: _switching ? null : _toggleLanShare,
-                          ),
-                      ],
-                    ),
-                    if (_lanShare) ...[
-                      const SizedBox(height: 10),
-                      if (_lanAddresses.isEmpty)
-                        const SettingsHint(
-                          '未检测到局域网地址，请确认已连接 WiFi。',
-                          fontSize: 12,
+                      ),
+                      if (_switching)
+                        const SizedBox.square(
+                          dimension: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      else if (classic)
+                        SettingsSwitch(
+                          value: _lanShare,
+                          semanticLabel: '局域网共享',
+                          onChanged: busy ? null : _toggleLanShare,
                         )
                       else
-                        for (final ip in _lanAddresses)
-                          _archiveAddressRow(
-                            label: '局域网',
-                            value: 'http://$ip:$_listenPort',
-                          ),
-                      const SizedBox(height: 4),
-                      const SettingsHint(
-                        '无密码，同一网络下任何设备都能读取。公共 WiFi 建议关闭。',
-                        fontSize: 12,
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-            ),
-
-            if (isWindowsDesktop || isLinuxDesktop) ...[
-              const SizedBox(height: 14),
-              _proxySettingsPanel(),
-            ],
-
-            // 接口是参考信息，默认收起；要用的人自己点开。
-            const SizedBox(height: 10),
-            KeyedSubtree(
-              key: _anchor.keyFor('endpoints'),
-              child: Align(
-                alignment: Alignment.centerLeft,
-                child: GlassTextButton(
-                  compact: true,
-                  onPressed: () =>
-                      setState(() => _showEndpoints = !_showEndpoints),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      ArchiveIcon(
-                        _showEndpoints
-                            ? CupertinoIcons.chevron_down
-                            : CupertinoIcons.chevron_right,
-                        size: 15,
-                      ),
-                      const SizedBox(width: 6),
-                      AppText(_showEndpoints ? '隐藏接口' : '查看可用接口'),
+                        GlassControls.toggle(
+                          context,
+                          value: _lanShare,
+                          optimistic: false,
+                          semanticLabel: '局域网共享',
+                          onChanged: busy ? null : _toggleLanShare,
+                        ),
                     ],
                   ),
                 ),
-              ),
-            ),
-            if (_showEndpoints)
-              ContentPanel(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    for (var i = 0; i < _endpoints.length; i++) ...[
-                      if (i > 0) const Divider(height: 18),
-                      _archiveEndpointRow(
-                        name: _endpoints[i].$1,
-                        path: _endpoints[i].$2,
-                        hint: _endpoints[i].$3,
-                      ),
-                    ],
-                    const SizedBox(height: 10),
-                    const SettingsHint(
-                      '路径拼在上面的地址后面；{ } 内是变量，需替换成实际 ID。',
+                if (_lanShare && !busy) ...[
+                  if (healthy)
+                    for (final ip in _lanAddresses)
+                      _address('局域网', 'http://$ip:$_listenPort'),
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 10),
+                    child: SettingsHint(
+                      !healthy
+                          ? '已设置共享，本地服务启动后生效。'
+                          : _lanAddresses.isEmpty
+                          ? '未检测到局域网地址，请确认已连接 WiFi。'
+                          : '同一网络下的设备无需密码即可读取，公共 WiFi 建议关闭。',
                       fontSize: 12,
                     ),
-                  ],
-                ),
-              ),
-
-            const SizedBox(height: 14),
-            KeyedSubtree(
-              key: _anchor.keyFor('log'),
-              child: ContentPanel(
-                padding: EdgeInsets.zero,
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 16,
-                    vertical: 6,
                   ),
-                  child: SettingsLinkRow(
-                    icon: CupertinoIcons.doc_plaintext,
-                    title: '运行日志',
-                    onTap: () => Navigator.push(
-                      context,
-                      MaterialPageRoute(builder: (_) => const LogViewerPage()),
+                ],
+              ],
+              divider,
+              _entry(
+                icon: LucideIcons.code,
+                title: _showEndpoints ? '隐藏接口' : '查看可用接口',
+                trailing: '${_endpoints.length} 项',
+                expanded: _showEndpoints,
+                onTap: () => setState(() => _showEndpoints = !_showEndpoints),
+              ),
+              if (_showEndpoints)
+                for (final (name, path, hint) in _endpoints)
+                  InkWell(
+                    onTap: healthy && !busy
+                        ? () => _copy(name, '$_base$path')
+                        : null,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 8),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              AppText(
+                                name,
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              const SettingsHint('GET', fontSize: 11),
+                            ],
+                          ),
+                          Text(
+                            path,
+                            style: TextStyle(
+                              fontFamily: 'monospace',
+                              fontSize: 13,
+                              color: palette.ink,
+                            ),
+                          ),
+                          SettingsHint(hint, fontSize: 12),
+                        ],
+                      ),
                     ),
                   ),
-                ),
-              ),
-            ),
-          ],
+            ],
+          ),
         ),
-      ),
+      ],
     );
   }
 
-  /// Classic address line: label, address and the copy affordance.
-  Widget _classicAddressRow(
-    BuildContext context, {
-    required String label,
-    required String value,
-  }) {
+  Widget _address(String label, String value) {
     final palette = HomePalette.of(context);
     return InkWell(
-      onTap: value.isEmpty ? null : () => _copy('地址', value),
-      borderRadius: BorderRadius.circular(8),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 8),
+      onTap: () => _copy('地址', value),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: 54),
         child: Row(
           children: [
-            SizedBox(
-              width: 44,
-              child: Text(
-                label,
-                style: TextStyle(fontSize: 12, color: palette.muted),
-              ),
-            ),
+            SettingsHint(label),
+            const SizedBox(width: 10),
             Expanded(
               child: Text(
-                value.isEmpty ? '等待服务启动' : value,
-                style: TextStyle(fontFamily: 'monospace', color: palette.ink),
+                value,
+                style: TextStyle(
+                  fontFamily: 'monospace',
+                  color: palette.ink,
+                  fontSize: 15,
+                ),
               ),
             ),
-            Icon(LucideIcons.clipboard_copy, size: 15, color: palette.muted),
-          ],
-        ),
-      ),
-    );
-  }
-
-  /// Classic endpoint line: name, relative path and one-line purpose.
-  Widget _classicEndpointRow(
-    BuildContext context, {
-    required String name,
-    required String path,
-    required String hint,
-  }) {
-    final palette = HomePalette.of(context);
-    return InkWell(
-      onTap: () => _copy(name, '$_base$path'),
-      borderRadius: BorderRadius.circular(8),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 4),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Text(
-                  name,
-                  style: TextStyle(
-                    color: palette.ink,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 5,
-                    vertical: 1,
-                  ),
-                  decoration: BoxDecoration(
-                    color: palette.soft,
-                    borderRadius: BorderRadius.circular(4),
-                  ),
-                  child: Text(
-                    'GET',
-                    style: TextStyle(
-                      fontSize: 10,
-                      fontWeight: FontWeight.w600,
-                      color: palette.muted,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 2),
-            Text(
-              path,
-              style: TextStyle(fontFamily: 'monospace', color: palette.ink),
-            ),
-            Text(hint, style: TextStyle(fontSize: 11, color: palette.muted)),
-          ],
-        ),
-      ),
-    );
-  }
-
-  /// Archive address line (Wenku8 row vocabulary).
-  Widget _archiveAddressRow({required String label, required String value}) {
-    final scheme = Theme.of(context).colorScheme;
-    return JellyTapSurface(
-      onTap: value.isEmpty ? null : () => _copy('地址', value),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 8),
-        child: Row(
-          children: [
-            SizedBox(
-              width: 44,
-              child: AppText(
-                label,
-                style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
-              ),
-            ),
-            Expanded(
-              child: AppText(
-                value.isEmpty ? '等待服务启动' : value,
-                style: const TextStyle(fontFamily: 'monospace'),
-              ),
-            ),
-            ArchiveIcon(
-              CupertinoIcons.doc_on_doc,
-              size: 15,
-              color: scheme.onSurfaceVariant,
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  /// Archive endpoint line (Wenku8 row vocabulary).
-  Widget _archiveEndpointRow({
-    required String name,
-    required String path,
-    required String hint,
-  }) {
-    final scheme = Theme.of(context).colorScheme;
-    return JellyTapSurface(
-      onTap: () => _copy(name, '$_base$path'),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 6),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                AppText(
-                  name,
-                  style: const TextStyle(fontWeight: FontWeight.w600),
-                ),
-                const SizedBox(width: 8),
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 5,
-                    vertical: 1,
-                  ),
-                  decoration: BoxDecoration(
-                    color: scheme.surfaceContainerHighest,
-                    borderRadius: BorderRadius.circular(4),
-                  ),
-                  child: AppText(
-                    'GET',
-                    style: TextStyle(
-                      fontSize: 10,
-                      fontWeight: FontWeight.w600,
-                      color: scheme.onSurfaceVariant,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 2),
-            AppText(path, style: const TextStyle(fontFamily: 'monospace')),
-            AppText(
-              hint,
-              style: TextStyle(fontSize: 11, color: scheme.onSurfaceVariant),
+            Icon(
+              LucideIcons.clipboard_copy,
+              size: 17,
+              color: palette.muted,
+              semanticLabel: '复制$label地址',
             ),
           ],
         ),

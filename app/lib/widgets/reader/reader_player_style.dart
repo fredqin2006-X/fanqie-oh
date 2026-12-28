@@ -20,13 +20,4 @@ extension ReaderPlayerColors on ReaderThemePreset {
     ReaderThemePreset.dark => const Color(0x99FFFFFF),
     _ => Colors.white,
   };
-
-  Color get playerWeakText => switch (this) {
-    ReaderThemePreset.light => const Color(0xB2303030),
-    ReaderThemePreset.eyeCare => const Color(0xB2272A26),
-    ReaderThemePreset.parchment => const Color(0xB2462E0B),
-    ReaderThemePreset.dark => const Color(0xCC8A8A8A),
-    ReaderThemePreset.eink => Colors.black,
-    ReaderThemePreset.mistBlue => const Color(0xB2243447),
-  };
 }

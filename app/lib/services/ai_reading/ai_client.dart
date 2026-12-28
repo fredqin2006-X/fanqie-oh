@@ -281,6 +281,11 @@ class AiChatCompletionsClient {
     if (map == null) {
       throw const AiNetworkException('API_ERROR', '服务商响应结构无效');
     }
+    // 有些兼容网关在上游异常时仍返回 HTTP 200，错误放在响应体的 error 字段里。
+    // 直接报出服务商说明，不要落到“没有返回 choices”的笼统提示。
+    if (map['error'] != null) {
+      throw AiNetworkException('API_ERROR', _errorMessage(text, redact));
+    }
     final choices = map['choices'];
     if (choices is! List || choices.isEmpty) {
       throw const AiNetworkException('RESPONSE_EMPTY', '服务商没有返回 choices');

@@ -20,6 +20,41 @@ enum VoicePickerOutcome { changed, dismissed, unavailable, failed }
 
 /// Reader playback requests and the menu's borrowed global player.
 abstract final class ReaderAudioBridge {
+  /// Classic chrome borrows the same sessions and commands as the capsule.
+  static Widget buildClassicMenu(
+    BuildContext context, {
+    required String bookId,
+    required Widget Function(bool hasPlayback, VoidCallback? onToggle) builder,
+  }) {
+    final owner = _owner(context);
+    if (owner == null) return builder(false, null);
+    return ListenableBuilder(
+      listenable: owner._tick,
+      builder: (context, _) {
+        final tts = owner._tts;
+        if (tts != null && !tts.closed && tts.book.bookId == bookId) {
+          return builder(true, () => unawaited(tts.toggle()));
+        }
+        final session = owner._session;
+        if (session == null || !owner._sessionBookMatches(bookId)) {
+          return builder(false, null);
+        }
+        if (session._error != null) {
+          return builder(
+            true,
+            () => unawaited(
+              session._openChapter(session._index, restoreHistory: true),
+            ),
+          );
+        }
+        return builder(
+          true,
+          session._ready ? () => unawaited(session._togglePlayback()) : null,
+        );
+      },
+    );
+  }
+
   /// Live sessions include paused/loading playback, but not an idle history card.
   static Widget buildMenuForBook(
     BuildContext context, {
@@ -96,6 +131,7 @@ abstract final class ReaderAudioBridge {
     BuildContext context,
     ListenEngine engine,
   ) async {
+    if (engine == ListenEngine.system) requireSystemTtsSupport();
     final owner = _owner(context);
     if (owner == null) return false;
     if (owner._switchNeedsReader(engine)) {
@@ -218,7 +254,9 @@ abstract final class ReaderAudioBridge {
           online.add(VoiceOption(id: voice.id, title: voice.label));
         }
       }
-      if (narrators.isEmpty && online.isEmpty) {
+      if (narrators.isEmpty &&
+          online.isEmpty &&
+          session._voiceDiscoveryState == VoiceDiscoveryState.ready) {
         return VoicePickerOutcome.unavailable;
       }
       if (!context.mounted ||
@@ -281,9 +319,44 @@ abstract final class ReaderAudioBridge {
                             : session._toneId,
                         narrators: narrators,
                         online: online,
+                        discoveryState: session._voiceDiscoveryState,
+                        onRetry: () async {
+                          await session._retryVoiceDiscovery();
+                          if (!sheetContext.mounted) return;
+                          narrators.clear();
+                          narrators.addAll([
+                            for (final tone in session._uniqueTones(
+                              session._narratorTones,
+                            ))
+                              VoiceOption(
+                                id: tone.id,
+                                title: tone.title,
+                                description: tone.description,
+                                badge: tone.badge,
+                              ),
+                          ]);
+                          narratorIds.clear();
+                          narratorIds.addAll(
+                            narrators.map((option) => option.id),
+                          );
+                          online.clear();
+                          online.addAll([
+                            for (final tone in session._uniqueTones(
+                              session._ttsTones,
+                            ))
+                              if (session._selectableTone(tone.id))
+                                VoiceOption(
+                                  id: tone.id,
+                                  title: tone.title,
+                                  description: tone.description,
+                                  badge: tone.badge,
+                                ),
+                          ]);
+                          setSheetState(() {});
+                        },
                         notice: narrators.isEmpty && tones.relatedNovel == null
                             ? null
-                            : '真人讲书是另一本书的音频，切换后本页会停止跟随；'
+                            : '切换后按正文时间点接续，无法定位时从目标版本历史或章首开始；'
                                   '可在更多阅读操作 → 阅读设置 → 听书中从本页重新开始。',
                         onSelect: (option) {
                           if (selecting) return;
@@ -298,14 +371,6 @@ abstract final class ReaderAudioBridge {
                             return;
                           }
                           final narrator = narratorIds.contains(option.id);
-                          final same = narrator
-                              ? option.id == session._bookId
-                              : option.id == session._toneId;
-                          if (same) {
-                            outcome = VoicePickerOutcome.dismissed;
-                            closeSheet();
-                            return;
-                          }
                           if (session._switchingVersion) {
                             outcome = VoicePickerOutcome.unavailable;
                             closeSheet();
@@ -326,7 +391,7 @@ abstract final class ReaderAudioBridge {
                                   builder: (dialogContext) => AlertDialog(
                                     title: const Text('切换真人讲书？'),
                                     content: const Text(
-                                      '这是另一本书的音频，切换后本页会停止跟随，'
+                                      '将按正文时间点接续，无法定位时从目标版本历史或章首开始。'
                                       '可在更多阅读操作 → 阅读设置 → 听书中从本页重新开始。',
                                     ),
                                     actions: [
@@ -379,7 +444,7 @@ abstract final class ReaderAudioBridge {
                                 return;
                               }
                               closeAfterSelection = true;
-                              final requestGeneration = await _selectVoice(
+                              final result = await _selectVoice(
                                 session,
                                 option,
                                 narrator: narrator,
@@ -390,14 +455,15 @@ abstract final class ReaderAudioBridge {
                                 session,
                                 bookId: targetBookId,
                                 toneId: narrator ? null : option.id,
-                                requestGeneration: requestGeneration,
+                                result: result,
                               );
                               outcome = succeeded
                                   ? VoicePickerOutcome.changed
                                   : VoicePickerOutcome.failed;
                               if (succeeded &&
                                   narrator &&
-                                  targetBookId != sessionBookId) {
+                                  targetBookId != sessionBookId &&
+                                  !result.mapped) {
                                 ListeningSession.instance.setFollowArmed(false);
                               }
                             } catch (_) {
@@ -498,60 +564,37 @@ abstract final class ReaderAudioBridge {
     _AudioPlaybackController session, {
     required String bookId,
     required String? toneId,
-    required int? requestGeneration,
+    required AudioSourceSelectionResult result,
   }) =>
       owner.mounted &&
       identical(owner._session, session) &&
       !session._closed &&
       session._ready &&
+      session._bookId == result.bookId &&
+      session._toneId == result.toneId &&
       session._bookId == bookId &&
-      (toneId == null || session._toneId == toneId) &&
-      requestGeneration != null &&
-      session._generation == requestGeneration;
+      (toneId == null || session._toneId == toneId);
 
-  static Future<int?> _selectVoice(
+  static Future<AudioSourceSelectionResult> _selectVoice(
     _AudioPlaybackController session,
     VoiceOption option, {
     required bool narrator,
     required String targetBookId,
   }) async {
-    if (narrator) {
-      final expectedGeneration = session._generation + 2;
-      await session._switchBookVersion(
-        option.id,
-        title: option.title,
-        cover: session._cover,
-        toneId: '0',
-      );
-      return expectedGeneration;
-    }
-    if (!session._selectableTone(option.id)) {
+    if (!narrator && !session._selectableTone(option.id)) {
       throw StateError('该音色当前不可用');
     }
     final novel = session._extras.tones.relatedNovel;
-    if (targetBookId != session._bookId) {
-      if (novel == null || targetBookId != novel.id) {
-        throw StateError('该音色对应的原著当前不可用');
-      }
-      final expectedGeneration = session._generation + 2;
-      await session._switchBookVersion(
-        targetBookId,
-        title: novel.title.isEmpty ? session._title : novel.title,
-        cover: novel.cover.isEmpty ? session._cover : novel.cover,
-        toneId: option.id,
-      );
-      return expectedGeneration;
-    }
-    if (option.id == session._toneId) return null;
-    final expectedGeneration = session._generation + 1;
-    await session._openChapter(
-      session._index,
-      position: session._player?.position ?? session._position.value,
-      toneId: option.id,
-      autoplay: session._wantPlay,
-      completed: session._completed,
+    return session._selectSource(
+      AudioSourceChoice(
+        workId: session._sourceWorkId,
+        kind: narrator ? AudioSourceKind.narrator : AudioSourceKind.intelligent,
+        bookId: targetBookId,
+        toneId: narrator ? '0' : option.id,
+        title: narrator ? option.title : novel?.title ?? session._title,
+        cover: novel?.cover ?? session._cover,
+      ),
     );
-    return expectedGeneration;
   }
 
   /// 段落锚点交给播放器的 `/timepoints` 解析，不依赖字幕轨 —— 跨页/跨章
@@ -575,6 +618,7 @@ abstract final class ReaderAudioBridge {
       session._openChapter(
         index,
         paragraph: (paraIndex: paraIndex, ordinal: ordinal),
+        textChapterId: chapterId,
       ),
     );
     return true;

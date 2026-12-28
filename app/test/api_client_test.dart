@@ -169,6 +169,106 @@ void main() {
       },
     );
 
+    test(
+      'business error codes throw with real message instead of empty',
+      () async {
+        for (final code in [110001, 103001, 1301008]) {
+          final transport = MockClient(
+            (_) async => http.Response.bytes(
+              utf8.encode(jsonEncode({'code': code, 'message': '未知异常'})),
+              200,
+            ),
+          );
+          addTearDown(transport.close);
+          final api = ApiClient(
+            client: transport,
+            baseUrl: 'http://localhost:9000',
+          );
+          await expectLater(
+            api.paragraphComments(
+              'book',
+              'chapter',
+              itemVersion: 'v',
+              paraIndex: 1,
+            ),
+            throwsA(
+              isA<ApiException>()
+                  .having((e) => e.upstreamCode, 'upstreamCode', code)
+                  .having((e) => e.message, 'message', '未知异常'),
+            ),
+          );
+        }
+      },
+    );
+
+    test('legacy-shaped fallback replies parse into comments', () async {
+      final transport = MockClient(
+        (_) async => http.Response.bytes(
+          utf8.encode(
+            jsonEncode({
+              'code': 0,
+              'data': {
+                'common_list_info': {
+                  'total': 80964,
+                  'has_more': true,
+                  'cursor': '20',
+                },
+                'data_list': [
+                  {
+                    'comment': {
+                      'comment_id': 'legacy-1',
+                      'common': {
+                        'content': {
+                          'text': '旧接口段评',
+                          'image_data_list': {
+                            'image_data': [
+                              {'web_url': 'https://example.test/legacy.jpg'},
+                            ],
+                          },
+                        },
+                        'user_info': {
+                          'base_info': {
+                            'user_name': '旧用户',
+                            'user_id_str': '42',
+                          },
+                          'user_tag': {'is_author': true},
+                        },
+                      },
+                      'stat': {'digg_count': 7, 'reply_count': 3},
+                      'user_action': {'author_digg_time': 1},
+                      'permission_executed_by': 0,
+                    },
+                  },
+                ],
+              },
+            }),
+          ),
+          200,
+        ),
+      );
+      addTearDown(transport.close);
+      final api = ApiClient(
+        client: transport,
+        baseUrl: 'http://localhost:9000',
+      );
+      final page = await api.paragraphComments(
+        'book',
+        'chapter',
+        itemVersion: 'v',
+        paraIndex: 1,
+      );
+      expect(page.totalCount, 80964);
+      expect(page.hasMore, isTrue);
+      final comment = page.comments.single;
+      expect(comment.text, '旧接口段评');
+      expect(comment.userName, '旧用户');
+      expect(comment.isAuthor, isTrue);
+      expect(comment.diggCount, 7);
+      expect(comment.replyCount, 3);
+      expect(comment.authorLiked, isTrue);
+      expect(comment.hiddenByPermission, isFalse);
+    });
+
     test('the cursor token is forwarded so the panel can page', () async {
       final requests = <Uri>[];
       final transport = MockClient((request) async {
@@ -359,6 +459,19 @@ void main() {
     expect(sent.path, contains('/api/v1/videos/'));
     expect(sent.queryParameters['mode'], special);
     expect(sent.queryParameters['_playback_purpose'], 'prefetch');
+    expect(sent.queryParameters, isNot(contains('codec_fallback')));
+    await api.content(special, tab: '漫剧', mode: 'stream', codecFallback: true);
+    expect(sent.queryParameters['codec_fallback'], '1');
+    expect(sent.queryParameters, isNot(contains('transcode')));
+    await api.content(
+      special,
+      tab: '短剧',
+      mode: 'stream',
+      codecFallback: true,
+      transcode: true,
+    );
+    expect(sent.queryParameters, isNot(contains('codec_fallback')));
+    expect(sent.queryParameters['transcode'], '1');
     // gate key 仍是原始 URL:同 URL 的 foreground/prefetch 合并为一次在飞请求。
     // 传输 URI 带第一发起者的用途;joiner 不重发,只共享该航班,日志记自己
     // 请求的用途(queue=shared)。
@@ -515,6 +628,105 @@ void main() {
       },
     );
   }
+
+  group('HAR batch endpoints', () {
+    ApiClient client(Future<http.Response> Function(http.Request) handler) =>
+        ApiClient(
+          client: MockClient((request) async {
+            return handler(request);
+          }),
+          baseUrl: 'http://localhost:9000',
+        );
+
+    test('readerStrategy parses the end-of-book switch', () async {
+      final requests = <http.Request>[];
+      final api = client((request) async {
+        requests.add(request);
+        return http.Response(
+          '{"code":0,"data":{"book_end_strategy":{"enable_recommend":true}}}',
+          200,
+        );
+      });
+      final strategy = await api.readerStrategy('7276384138653862966');
+      expect(strategy.enableRecommend, isTrue);
+      expect(requests.single.method, 'GET');
+      expect(
+        requests.single.url.path,
+        '/api/v1/books/7276384138653862966/strategy',
+      );
+    });
+
+    test('readerStrategy failures fall back to off', () async {
+      final api = client((_) async => http.Response('offline', 503));
+      final strategy = await api.readerStrategy('1');
+      expect(strategy.enableRecommend, isFalse);
+    });
+
+    test(
+      'readProgressRecommendation sends landing_tab_type and parses',
+      () async {
+        final requests = <http.Request>[];
+        final api = client((request) async {
+          requests.add(request);
+          return http.Response(
+            '{"code":0,"data":{"book_id":"42","book_name":"Book","author":"A",'
+            '"read_count":"9","creation_status":"0"}}',
+            200,
+          );
+        });
+        final recommendation = await api.readProgressRecommendation();
+        expect(recommendation, isNotNull);
+        expect(recommendation!.bookId, '42');
+        expect(recommendation.title, 'Book');
+        expect(recommendation.readCount, 9);
+        expect(recommendation.creationStatus, 0);
+        expect(requests.single.url.path, '/api/v1/recommend/read-progress');
+        expect(requests.single.url.queryParameters['landing_tab_type'], '16');
+      },
+    );
+
+    test('readProgressRecommendation failures return null', () async {
+      final api = client((_) async => http.Response('{"code":500}', 200));
+      expect(await api.readProgressRecommendation(), isNull);
+    });
+
+    test('commentUserConfig sends the book and parses show', () async {
+      final requests = <http.Request>[];
+      final api = client((request) async {
+        requests.add(request);
+        return http.Response('{"code":0,"data":{"show":false}}', 200);
+      });
+      final config = await api.commentUserConfig('42', commentSource: 2);
+      expect(config.show, isFalse);
+      expect(requests.single.url.path, '/api/v1/comments/config');
+      expect(requests.single.url.queryParameters['book_id'], '42');
+      expect(requests.single.url.queryParameters['comment_source'], '2');
+    });
+
+    test('commentUserConfig failures stay visible', () async {
+      final api = client((_) async => http.Response('offline', 503));
+      expect((await api.commentUserConfig('1')).show, isTrue);
+    });
+
+    test('setCommentUserConfig POSTs the channel map as JSON', () async {
+      final requests = <http.Request>[];
+      final api = client((request) async {
+        requests.add(request);
+        return http.Response.bytes(
+          utf8.encode('{"code":0,"message":"请求成功"}'),
+          200,
+        );
+      });
+      await api.setCommentUserConfig({4: 1, 1: 0});
+      final request = requests.single;
+      expect(request.method, 'POST');
+      expect(request.url.path, '/api/v1/comments/config/set');
+      expect(jsonDecode(request.url.queryParameters['config']!), {
+        '4': 1,
+        '1': 0,
+      });
+    });
+  });
 }
 
 class _AbortAwareClient extends http.BaseClient {

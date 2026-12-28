@@ -282,6 +282,30 @@ fn rest_paths_match_the_go_route_table() {
             "forum_id",
             vec![("author_user_id", "a"), ("book_id", "b"), ("item_id", "i")],
         ),
+        (
+            "/api/v1/series/batch",
+            vec![("series_ids", "1,2")],
+            "series_batch",
+            vec![("series_ids", "1,2"), ("series_id", "")],
+        ),
+        (
+            "/api/v1/books/123/strategy",
+            vec![],
+            "reader_strategy",
+            vec![("book_id", "123")],
+        ),
+        (
+            "/api/v1/recommend/read-progress",
+            vec![("landing_tab_type", "16")],
+            "read_progress_recommend",
+            vec![("landing_tab_type", "16")],
+        ),
+        (
+            "/api/v1/comments/config",
+            vec![("book_id", "123")],
+            "comment_user_config",
+            vec![("book_id", "123")],
+        ),
         // trailing slash normalisation
         (
             "/api/v1/books/123/",
@@ -314,6 +338,8 @@ fn rest_paths_that_must_not_match() {
         "/api/v1/unknown-segment",
         "/api/v1/books",
         "/api/v1/manga",
+        "/api/v1/books/batch",
+        "/api/v1/chapters/infos",
         "/health",
         "/src/img.png",
         "?api=content",

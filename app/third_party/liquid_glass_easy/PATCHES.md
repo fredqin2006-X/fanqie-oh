@@ -1,5 +1,14 @@
 # Wenku8 performance patch
 
+## 2026-12-09 — Opt in to expected frosted fallback diagnostics
+
+Skia and widget-test lenses without an ancestor `LiquidGlassView` retain the
+same `LiquidGlassLite` fallback. Their normal capability notice now shares
+the existing `GLASS_RENDER_DIAGNOSTIC` opt-in, so each test process no longer
+prints the notice by default. In debug builds,
+`--dart-define=GLASS_RENDER_DIAGNOSTIC=true` restores the once-per-process
+notice. Shader loading, fallback rendering and other diagnostics are unchanged.
+
 ## 2026-11-16 — Windows shader multi-return guard
 
 `lib/assets/shaders/liquid_glass.frag`, `liquid_glass_border.frag` and

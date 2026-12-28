@@ -32,10 +32,7 @@ import 'wenku_theme.dart';
 
 enum SkeletonLayout {
   library,
-  search,
   detail,
-  reader,
-  readerVertical,
   bookRow,
   review,
   reviewThread,
@@ -44,34 +41,6 @@ enum SkeletonLayout {
   inline,
   button,
   cover,
-}
-
-/// Feedback for an existing page being updated, not a substitute for its data.
-class RefreshProgress extends StatelessWidget {
-  const RefreshProgress({super.key, this.label = '正在刷新'});
-  final String label;
-
-  @override
-  Widget build(BuildContext context) {
-    final ink = Theme.of(context).colorScheme.onSurface;
-    return Semantics(
-      label: label,
-      liveRegion: true,
-      child: IgnorePointer(
-        child: Center(
-          child: RepaintBoundary(
-            child: LinearProgressIndicator(
-              value: MediaQuery.disableAnimationsOf(context) ? .5 : null,
-              minHeight: 2,
-              borderRadius: BorderRadius.circular(2),
-              color: ink.withValues(alpha: .45),
-              backgroundColor: ink.withValues(alpha: .06),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
 }
 
 /// Static placeholders: no shimmer, repeating ticker, filter or loading mascot.
@@ -230,33 +199,6 @@ class _SkeletonPainter extends CustomPainter {
       }
       return;
     }
-    if (layout == SkeletonLayout.readerVertical) {
-      for (var column = 0; column * 28 < size.width - 10; column++) {
-        final x = size.width - 11 - column * 28;
-        final inset = column % 4 == 0 ? 24.0 : 0.0;
-        block(
-          x,
-          inset,
-          11,
-          (size.height * (column % 4 == 3 ? .65 : .94) - inset).clamp(
-            0,
-            size.height,
-          ),
-        );
-      }
-      return;
-    }
-    if (layout == SkeletonLayout.reader) {
-      for (var i = 0; i * 25 < size.height; i++) {
-        block(
-          i % 4 == 0 ? 24 : 0,
-          i * 25,
-          size.width * (i % 4 == 3 ? .64 : .94) - (i % 4 == 0 ? 24 : 0),
-          11,
-        );
-      }
-      return;
-    }
     const left = 24.0;
     final content = size.width - 48;
     var y = top;
@@ -332,186 +274,6 @@ class _SkeletonPainter extends CustomPainter {
       ink != oldDelegate.ink ||
       base != oldDelegate.base ||
       dark != oldDelegate.dark;
-}
-
-/// Keeps the loading collection aligned with the selected library layout.
-class LibrarySkeleton extends StatelessWidget {
-  const LibrarySkeleton({
-    super.key,
-    this.header,
-    this.featured = true,
-    this.grid = false,
-    this.gridDensity = const BookGridDensity.auto(),
-  });
-  final Widget? header;
-  final bool featured, grid;
-  final BookGridDensity gridDensity;
-  @override
-  Widget build(BuildContext context) => Semantics(
-    label: '正在翻开文库',
-    liveRegion: true,
-    container: true,
-    explicitChildNodes: true,
-    child: SingleChildScrollView(
-      padding: EdgeInsets.fromLTRB(
-        24,
-        MediaQuery.paddingOf(context).top + 76,
-        24,
-        MediaQuery.paddingOf(context).bottom + 120,
-      ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          header ??
-              const SizedBox(
-                height: 44,
-                child: LoadingSkeleton(layout: SkeletonLayout.actions),
-              ),
-          const SizedBox(height: 14),
-          if (featured) const ArchiveShelfSkeleton(),
-          const SizedBox(height: 32),
-          const SizedBox(
-            height: 44,
-            child: LoadingSkeleton(layout: SkeletonLayout.actions),
-          ),
-          const SizedBox(height: 8),
-          BookCollectionSkeleton(grid: grid, gridDensity: gridDensity),
-        ],
-      ),
-    ),
-  );
-}
-
-/// The loading wave uses the same solids and frame clock as the arriving bank.
-/// Other skeletons stay static, and reduced-motion keeps this bank still too.
-class ArchiveShelfSkeleton extends StatefulWidget {
-  const ArchiveShelfSkeleton({super.key});
-  @override
-  State<ArchiveShelfSkeleton> createState() => _ArchiveShelfSkeletonState();
-}
-
-class _ArchiveShelfSkeletonState extends State<ArchiveShelfSkeleton>
-    with SingleTickerProviderStateMixin {
-  late final _wave = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 1700),
-  );
-  bool _animated = false;
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    _animated =
-        !MediaQuery.disableAnimationsOf(context) &&
-        PerformanceScope.of(context).motion &&
-        PerformanceScope.of(context).shelf3d &&
-        TickerMode.valuesOf(context).enabled;
-    if (_animated && !_wave.isAnimating) _wave.repeat();
-    if (!_animated) _wave.stop();
-  }
-
-  @override
-  void dispose() {
-    _wave.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final shelf3d = PerformanceScope.of(context).shelf3d;
-    if (!shelf3d) {
-      // The planar carousel replaces the projected bank. The loading placeholder
-      // must switch with it, or the page would show 3D bones then a flat face.
-      final scale = MediaQuery.textScalerOf(context).scale(17) / 17;
-      return IgnorePointer(
-        child: ExcludeSemantics(
-          child: Center(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 440),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  SizedBox(
-                    key: const ValueKey('archive-shelf-skeleton'),
-                    height: 300,
-                    child: const LoadingSkeleton(layout: SkeletonLayout.cover),
-                  ),
-                  SizedBox(
-                    height: 16 + 17 * 1.35 * 2 * scale + 12 * 1.4 * scale,
-                    child: const LoadingSkeleton(
-                      layout: SkeletonLayout.actions,
-                    ),
-                  ),
-                  const SizedBox(
-                    height: 40,
-                    child: LoadingSkeleton(layout: SkeletonLayout.inline),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      );
-    }
-    return IgnorePointer(
-      child: ExcludeSemantics(
-        child: Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(
-              maxWidth: ArchiveShelfGeometry.maxViewportWidth,
-            ),
-            child: LayoutBuilder(
-              builder: (context, constraints) {
-                final cover = ArchiveShelfGeometry.coverFor(
-                  constraints.maxWidth,
-                );
-                final height = ArchiveShelfGeometry.bodyHeight(cover);
-                final scale = MediaQuery.textScalerOf(context).scale(17) / 17;
-                return Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    RepaintBoundary(
-                      child: CustomPaint(
-                        key: const ValueKey('archive-shelf-skeleton'),
-                        painter: _ArchiveShelfSkeletonPainter(
-                          wave: _animated ? _wave : null,
-                          dark: Theme.of(context).brightness == Brightness.dark,
-                          ink: Theme.of(context).colorScheme.onSurface,
-                          base: Theme.of(context).brightness == Brightness.dark
-                              ? Theme.of(context)
-                                        .extension<WenkuTonalColors>()
-                                        ?.glassSurface ??
-                                    ArchiveDesign.darkSurface
-                              : Theme.of(
-                                      context,
-                                    ).extension<WenkuTonalColors>()?.milk ??
-                                    ArchiveDesign.milk,
-                        ),
-                        child: SizedBox(
-                          width: double.infinity,
-                          height: ArchiveShelfGeometry.rowHeight(cover, height),
-                        ),
-                      ),
-                    ),
-                    SizedBox(
-                      height: 16 + 17 * 1.35 * 2 * scale + 12 * 1.4 * scale,
-                      child: const LoadingSkeleton(
-                        layout: SkeletonLayout.actions,
-                      ),
-                    ),
-                    const SizedBox(
-                      height: 40,
-                      child: LoadingSkeleton(layout: SkeletonLayout.inline),
-                    ),
-                  ],
-                );
-              },
-            ),
-          ),
-        ),
-      ),
-    );
-  }
 }
 
 class _ArchiveShelfSkeletonPainter extends CustomPainter {
@@ -726,16 +488,6 @@ class BookCollectionSkeleton extends StatelessWidget {
   );
 }
 
-class DetailSkeleton extends StatelessWidget {
-  const DetailSkeleton({super.key});
-  @override
-  Widget build(BuildContext context) => const SizedBox(
-    height: 310,
-    width: double.infinity,
-    child: LoadingSkeleton(layout: SkeletonLayout.detail, label: '正在打开这本书'),
-  );
-}
-
 /// Reserve a real metadata line without showing an unconfirmed count or label.
 class InlineSkeleton extends StatelessWidget {
   const InlineSkeleton({
@@ -753,20 +505,6 @@ class InlineSkeleton extends StatelessWidget {
     width: width,
     height: height,
     child: LoadingSkeleton(layout: SkeletonLayout.inline, label: label),
-  );
-}
-
-class ReaderSkeleton extends StatelessWidget {
-  const ReaderSkeleton({super.key, this.vertical = false, this.expand = false});
-  final bool vertical, expand;
-  @override
-  Widget build(BuildContext context) => SizedBox(
-    height: expand ? double.infinity : 300,
-    width: double.infinity,
-    child: LoadingSkeleton(
-      layout: vertical ? SkeletonLayout.readerVertical : SkeletonLayout.reader,
-      label: '正在加载正文',
-    ),
   );
 }
 

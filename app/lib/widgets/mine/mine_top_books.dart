@@ -23,6 +23,7 @@ import '../../services/poster_cache.dart';
 import '../home/home_media_card.dart';
 import '../home/home_sheet.dart';
 import '../wenku/wenku_ui.dart';
+import 'reading_rank_controls.dart';
 
 typedef MineOpenEntry = void Function(Map<String, dynamic> entry);
 
@@ -32,12 +33,25 @@ class MineTopBooks extends StatelessWidget {
 
   final List<ReadingRankItem> rank;
   final MineOpenEntry onOpen;
+  final String query;
+  final ReadingRankSort sort;
+  final ValueChanged<String> onQueryChanged;
+  final ValueChanged<ReadingRankSort> onSortChanged;
 
-  const MineTopBooks({super.key, required this.rank, required this.onOpen});
+  const MineTopBooks({
+    super.key,
+    required this.rank,
+    required this.onOpen,
+    required this.query,
+    required this.sort,
+    required this.onQueryChanged,
+    required this.onSortChanged,
+  });
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    final visible = filterAndSortReadingRank(rank, query: query, sort: sort);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -46,11 +60,32 @@ class MineTopBooks extends StatelessWidget {
           code: '05 / MOST READ',
           subtitle: rank.isEmpty ? '' : '累计 ${rank.length} 本',
         ),
+        ReadingRankControls(
+          query: query,
+          sort: sort,
+          resultCount: visible.length,
+          onQueryChanged: onQueryChanged,
+          onSortChanged: onSortChanged,
+          padding: const EdgeInsets.only(top: 12, bottom: 4),
+        ),
         if (rank.isEmpty)
           Padding(
             padding: const EdgeInsets.only(top: 16),
             child: AppText(
               '读过的书会按时长排在这里',
+              style: TextStyle(
+                fontSize: 13,
+                height: 1.4,
+                color: scheme.onSurfaceVariant,
+              ),
+            ),
+          )
+        else if (visible.isEmpty)
+          Padding(
+            key: const ValueKey('reading-rank-no-match'),
+            padding: const EdgeInsets.only(top: 8, bottom: 12),
+            child: AppText(
+              '没有匹配的阅读记录',
               style: TextStyle(
                 fontSize: 13,
                 height: 1.4,
@@ -66,19 +101,27 @@ class MineTopBooks extends StatelessWidget {
                 alignment: Alignment.centerRight,
                 child: GlassTextButton(
                   compact: true,
-                  onPressed: () => showMineRankSheet(context, rank, onOpen),
+                  onPressed: () => showMineRankSheet(
+                    context,
+                    rank,
+                    onOpen,
+                    query: query,
+                    sort: sort,
+                    onQueryChanged: onQueryChanged,
+                    onSortChanged: onSortChanged,
+                  ),
                   child: const AppText('全部'),
                 ),
               ),
             ),
           const SizedBox(height: 12),
-          for (var i = 0; i < rank.length && i < previewCount; i++)
+          for (var i = 0; i < visible.length && i < previewCount; i++)
             Padding(
               padding: const EdgeInsets.only(bottom: 10),
               child: MineRankRow(
                 rank: i + 1,
-                item: rank[i],
-                onTap: () => onOpen(rank[i].entry),
+                item: visible[i],
+                onTap: () => onOpen(visible[i].entry),
               ),
             ),
         ],
@@ -91,22 +134,32 @@ class MineTopBooks extends StatelessWidget {
 Future<void> showMineRankSheet(
   BuildContext context,
   List<ReadingRankItem> rank,
-  MineOpenEntry onOpen,
-) async {
+  MineOpenEntry onOpen, {
+  required String query,
+  required ReadingRankSort sort,
+  required ValueChanged<String> onQueryChanged,
+  required ValueChanged<ReadingRankSort> onSortChanged,
+}) async {
   await showHomeSheet<void>(
     context: context,
     title: '全部 ${rank.length} 本',
     contentPadding: EdgeInsets.zero,
     children: [
-      for (var i = 0; i < rank.length; i++)
-        MineRankRow(
-          rank: i + 1,
-          item: rank[i],
+      ReadingRankBrowser(
+        rank: rank,
+        query: query,
+        sort: sort,
+        onQueryChanged: onQueryChanged,
+        onSortChanged: onSortChanged,
+        rowBuilder: (context, index, item) => MineRankRow(
+          rank: index,
+          item: item,
           onTap: () {
             Navigator.pop(context);
-            onOpen(rank[i].entry);
+            onOpen(item.entry);
           },
         ),
+      ),
     ],
   );
 }
@@ -160,7 +213,7 @@ class MineRankRow extends StatelessWidget {
                 ),
                 const SizedBox(height: 3),
                 AppText(
-                  _meta(item.entry),
+                  formatMineTopBookMeta(item.entry),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
@@ -189,7 +242,7 @@ class MineRankRow extends StatelessWidget {
 }
 
 /// 类型 · 读到第几章 · 最近打开日期；缺的项直接省略。
-String _meta(Map<String, dynamic> entry) {
+String formatMineTopBookMeta(Map<String, dynamic> entry) {
   final kind = entry['kind']?.toString() ?? 'book';
   final episode = (entry['episode'] as num?)?.toInt();
   final time = (entry['time'] as num?)?.toInt() ?? 0;

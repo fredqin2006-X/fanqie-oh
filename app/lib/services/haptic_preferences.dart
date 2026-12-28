@@ -39,6 +39,17 @@ class HapticPreferences extends ValueNotifier<bool> {
     }
   }
 
+  Future<void> reload() async {
+    if (!supported) return;
+    await _writes;
+    final prefs = await SharedPreferences.getInstance();
+    final next = prefs.get(storageKey) != false;
+    ++_revision;
+    value = next;
+    _loaded = true;
+    await _applyPlatform(next);
+  }
+
   /// Apply before awaiting storage. Serialized writes keep rapid taps ordered.
   Future<bool> setEnabled(bool enabled) async {
     ++_revision;

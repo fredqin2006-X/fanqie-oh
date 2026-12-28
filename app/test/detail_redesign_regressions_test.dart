@@ -158,14 +158,14 @@ void main() {
         },
       ),
     );
-    // 上次读到横条已删，进度并入目录：23/146 取整 16%。
+    // 上次读到横条已删，进度并入目录：第 23 章起点为 22/146 取整 15%（与书架整书进度口径一致）。
     expect(find.byKey(const Key('detail_resume_row')), findsNothing);
     expect(find.byKey(const Key('detail_progress_line')), findsOneWidget);
-    expect(find.text('已读 16% · 3 天前'), findsOneWidget);
+    expect(find.text('已读 15% · 3 天前'), findsOneWidget);
     expect(find.text('23 / 146'), findsOneWidget);
     final fill = tester.getSize(find.byKey(const Key('detail_progress_fill')));
     final bar = tester.getSize(find.byKey(const Key('detail_progress_bar')));
-    expect(fill.width, closeTo(bar.width * 0.16, 0.5));
+    expect(fill.width, closeTo(bar.width * 0.15, 0.5));
     expect(find.byKey(const Key('detail_resume_label')), findsNothing);
   });
 
@@ -176,6 +176,83 @@ void main() {
     expect(find.byKey(const Key('detail_progress_line')), findsNothing);
     expect(find.byKey(const Key('detail_progress_bar')), findsNothing);
     expect(find.textContaining('已读 '), findsNothing);
+  });
+
+  testWidgets('漫剧详情页按整剧进度计算：最后一集未看完显示 99%，95% 以上才显示 100% 且使用「已看/上次观看」', (
+    tester,
+  ) async {
+    final manjuItem = MediaItem(
+      id: 'manju-detail-1',
+      seriesId: 'manju-detail-1',
+      title: '测试漫剧',
+      cover: '',
+      author: '作者',
+      badge: '漫剧',
+      ep: '134',
+      kind: 'manju',
+    );
+    await _pumpBook(
+      tester,
+      item: manjuItem,
+      chapterCount: 134,
+      store: MemoryReaderStore(
+        entry: {
+          'kind': 'manju',
+          'chapterId': 'chapter-134',
+          'episode': 133,
+          'progress': 0.10,
+        },
+      ),
+    );
+    expect(find.text('已看 99%'), findsOneWidget);
+    expect(find.text('134 / 134'), findsOneWidget);
+    await _scrollToDirectoryEntry(tester, 133);
+    expect(find.text('上次观看', skipOffstage: false), findsOneWidget);
+
+    await _pumpBook(
+      tester,
+      item: manjuItem,
+      chapterCount: 93,
+      store: MemoryReaderStore(
+        entry: {
+          'kind': 'manju',
+          'chapterId': 'chapter-93',
+          'episode': 92,
+          'progress': 0.97,
+        },
+      ),
+    );
+    expect(find.text('已看 100%'), findsOneWidget);
+    expect(find.text('93 / 93'), findsOneWidget);
+  });
+
+  testWidgets('听书详情页使用「已听」与「上次收听」并按整书百分比计算', (tester) async {
+    final audioItem = MediaItem(
+      id: 'audio-detail-1',
+      title: '测试听书',
+      cover: '',
+      author: '主播',
+      badge: '',
+      ep: '',
+      kind: 'audio',
+    );
+    await _pumpBook(
+      tester,
+      item: audioItem,
+      chapterCount: 10,
+      store: MemoryReaderStore(
+        entry: {
+          'kind': 'audio',
+          'chapterId': 'chapter-10',
+          'episode': 9,
+          'progress': 0.50,
+        },
+      ),
+    );
+    expect(find.text('已听 95%'), findsOneWidget);
+    expect(find.text('10 / 10'), findsOneWidget);
+    await _scrollToDirectoryEntry(tester, 9);
+    expect(find.text('上次收听', skipOffstage: false), findsOneWidget);
   });
 
   testWidgets('the hero shows rank, update line and tags when present', (
@@ -331,8 +408,13 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('detail_download_sheet')), findsOneWidget);
     expect(find.byKey(const Key('detail_download_all')), findsOneWidget);
+    expect(
+      find.byKey(const Key('detail_download_with_illustrations')),
+      findsNothing,
+    );
     expect(find.byKey(const Key('detail_download_cached')), findsOneWidget);
     expect(find.text('整本下载'), findsOneWidget);
+    expect(find.text('整本下载（含插图）'), findsNothing);
     expect(find.text('离线缓存'), findsOneWidget);
   });
 
@@ -396,12 +478,14 @@ Future<void> _pumpBook(
   MemoryReaderStore? store,
   Map<String, dynamic>? detailPayload,
   MediaItem? item,
+  int chapterCount = 146,
 }) async {
   await tester.binding.setSurfaceSize(const Size(393, 852));
   addTearDown(() => tester.binding.setSurfaceSize(null));
   await tester.pumpWidget(
     MaterialApp(
       home: DetailPage(
+        key: UniqueKey(),
         item: item ?? _book,
         readerStore: store ?? MemoryReaderStore(),
         detailLoader: (id, {String tab = '小说'}) async =>
@@ -411,11 +495,11 @@ Future<void> _pumpBook(
             },
         directoryLoader: (id, {String tab = '小说'}) async => [
           List.generate(
-            146,
+            chapterCount,
             (index) => Chapter(
               itemId: 'chapter-${index + 1}',
               title: '第${index + 1}章 故事的另一种可能',
-              volumeName: index < 73 ? '第一卷 · 初见' : '终卷 · 星河',
+              volumeName: index < (chapterCount ~/ 2) ? '第一卷 · 初见' : '终卷 · 星河',
             ),
           ),
         ],

@@ -16,7 +16,7 @@ const Duration _classicTabRowCollapseDuration = Duration(milliseconds: 220);
 
 /// Old three-layout presentation, sharing the current page's entries, actions
 /// and edit state. No archive mode/density/3D preference participates here.
-mixin _LibraryClassicViews on _LibraryClassicChrome {
+mixin _LibraryClassicViews on _LibraryClassicHeader {
   /// 一级 tab 行是否已收起（issue #478 第二步：下滑收起、上滑露出）。
   ///
   /// 只监听 **用户拖动**（[UserScrollNotification]）：`jumpTo`、布局变化
@@ -48,7 +48,7 @@ mixin _LibraryClassicViews on _LibraryClassicChrome {
     return false;
   }
 
-  /// 切 tab 是“回到入口”的明确动作，收起状态下用户看不到三个标签，
+  /// 切 tab 是“回到入口”的明确动作，收起状态下用户看不到标签，
   /// 所以与底栏的 reveal 同约定：换页必定把条子带回来。
   @override
   void _selectTab(int tab) {
@@ -107,41 +107,44 @@ mixin _LibraryClassicViews on _LibraryClassicChrome {
     final palette = HomePalette.of(context);
     return Scaffold(
       backgroundColor: palette.canvas,
-      body: SafeArea(
-        bottom: false,
-        child: NotificationListener<UserScrollNotification>(
-          onNotification: _handleClassicUserScroll,
-          child: Column(
-            children: [
-              if (_editing)
-                _classicEditBar(palette)
-              else
-                _classicTabRowSlot(palette),
-              Expanded(
-                child: TabSwipeArea.pages(
-                  index: _tab,
-                  count: _tabTitles.length,
-                  onSelect: _selectTab,
-                  onProgress: (value) {
-                    if (_tabProgress.value != value) {
-                      _tabProgress.value = value;
-                    }
-                  },
-                  enabled: !_editing,
-                  pageBuilder: (context, target) =>
-                      _classicTabBody(context, target),
+      body: ThemeBackdrop(
+        child: SafeArea(
+          bottom: false,
+          child: NotificationListener<UserScrollNotification>(
+            onNotification: _handleClassicUserScroll,
+            child: Column(
+              children: [
+                if (_editing)
+                  _classicEditBar(palette)
+                else
+                  _classicTabRowSlot(palette),
+                Expanded(
+                  child: TabSwipeArea.pages(
+                    index: _tab,
+                    count: _tabTitles.length,
+                    onSelect: _selectTab,
+                    onProgress: (value) {
+                      if (_tabProgress.value != value) {
+                        _tabProgress.value = value;
+                      }
+                    },
+                    enabled: !_editing,
+                    pageBuilder: (context, target) =>
+                        _classicTabBody(context, target),
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),
-      bottomNavigationBar: _editing ? _classicEditBottomBar(palette) : null,
+      bottomNavigationBar: _editing ? _editBottomBar(palette) : null,
     );
   }
 
   /// 工具栏与内容作为同一张邻页滑动，切历史时不再改变滑动视口高度。
   Widget _classicTabBody(BuildContext context, int tab) {
+    if (tab == _cachedTabIndex) return _cachedView();
     final palette = HomePalette.of(context);
     return Column(
       children: [
@@ -283,64 +286,84 @@ mixin _LibraryClassicViews on _LibraryClassicChrome {
   /// Only Windows uses the standalone desktop tabs without [ShellDock]; other
   /// platforms retain the root dock. Edit mode also has its own bottom bar.
   double get _classicEmptyBottomClearance {
-    if (_editing) return 0;
+    if (_editing || TabletLayout.activeOf(context)) return 0;
     final hasRootDock =
         kIsWeb || defaultTargetPlatform != TargetPlatform.windows;
     if (!hasRootDock) return 0;
     return _classicRootDockHeight +
         _classicRootDockBottomGap +
         MediaQuery.viewPaddingOf(context).bottom +
-        _classicRootDockBreathingRoom;
+        _classicRootDockBreathingRoom +
+        (Theme.of(context).extension<ThemePresentation>()?.dock.bottomInset ??
+            0);
   }
 
-  Widget _classicGrid(List<_ShelfEntry> entries, int tab) => LayoutBuilder(
-    builder: (context, constraints) {
-      final columns = isWindowsDesktop
-          ? ((constraints.maxWidth - ShelfTokens.screenPadding * 2) / 168)
-                .floor()
-                .clamp(ShelfTokens.gridColumns, 8)
-          : ShelfTokens.gridColumns;
-      return GridView.builder(
-        physics: const AlwaysScrollableScrollPhysics(),
-        key: PageStorageKey('classic-shelf-grid-$tab'),
-        padding: EdgeInsets.fromLTRB(
-          ShelfTokens.screenPadding,
-          ShelfTokens.spaceXS,
-          ShelfTokens.screenPadding,
-          isWindowsDesktop ? 24.0 : ShelfTokens.contentBottomInset,
-        ),
-        gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-          crossAxisCount: columns,
-          crossAxisSpacing: ShelfTokens.gridSpacing,
-          mainAxisSpacing: ShelfTokens.gridRunSpacing,
-          childAspectRatio: shelfGridChildAspectRatio(
-            context,
-            availableWidth: constraints.maxWidth,
-            columns: columns,
+  Widget _classicGrid(List<_ShelfEntry> entries, int tab) {
+    // Capture one delegate per parent build. The collapsing header changes
+    // only the viewport height, which the GridView handles during layout.
+    Record? previous;
+    Widget? grid;
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final columns = isWindowsDesktop || TabletLayout.activeOf(context)
+            ? ((constraints.maxWidth - ShelfTokens.screenPadding * 2) / 168)
+                  .floor()
+                  .clamp(ShelfTokens.gridColumns, 8)
+            : ShelfTokens.gridColumns;
+        final bottom = isWindowsDesktop || TabletLayout.activeOf(context)
+            ? MediaQuery.paddingOf(context).bottom + 24
+            : ShelfTokens.contentBottomInset +
+                  (Theme.of(
+                        context,
+                      ).extension<ThemePresentation>()?.dock.bottomInset ??
+                      0);
+        final aspect = shelfGridChildAspectRatio(
+          context,
+          availableWidth: constraints.maxWidth,
+          columns: columns,
+        );
+        final key = (constraints.maxWidth, columns, bottom, aspect);
+        if (previous == key) return grid!;
+        previous = key;
+        return grid = GridView.builder(
+          physics: const AlwaysScrollableScrollPhysics(),
+          key: PageStorageKey('classic-shelf-grid-$tab'),
+          padding: EdgeInsets.fromLTRB(
+            ShelfTokens.screenPadding,
+            ShelfTokens.spaceXS,
+            ShelfTokens.screenPadding,
+            bottom,
           ),
-        ),
-        itemCount: entries.length,
-        itemBuilder: (context, index) {
-          final entry = entries[index];
-          return BookshelfGridCard(
-            key: ValueKey('shelf-grid-${entry.selectionKey}'),
-            item: entry.item,
-            badgeText: entry.badgeText,
-            infoText: entry.infoText,
-            editing: _editing,
-            selected: _selected.contains(entry.selectionKey),
-            onTap: () => _tap(entry),
-            onLongPress: () => _longPress(entry),
-          );
-        },
-      );
-    },
-  );
+          gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+            crossAxisCount: columns,
+            crossAxisSpacing: ShelfTokens.gridSpacing,
+            mainAxisSpacing: ShelfTokens.gridRunSpacing,
+            childAspectRatio: aspect,
+          ),
+          itemCount: entries.length,
+          itemBuilder: (context, index) {
+            final entry = entries[index];
+            return BookshelfGridCard(
+              key: ValueKey('shelf-grid-${entry.selectionKey}'),
+              item: entry.item,
+              badgeText: entry.badgeText,
+              infoText: entry.infoText,
+              editing: _editing,
+              selected: _selected.contains(entry.selectionKey),
+              pinned: entry.pinned,
+              onTap: () => _tap(entry),
+              onLongPress: () => _longPress(entry),
+            );
+          },
+        );
+      },
+    );
+  }
 
   Widget _classicDoubleGrid(List<_ShelfEntry> entries, int tab) =>
       LayoutBuilder(
         builder: (context, constraints) {
-          final columns = isWindowsDesktop
+          final columns = isWindowsDesktop || TabletLayout.activeOf(context)
               ? ((constraints.maxWidth - ShelfTokens.screenPadding * 2) / 340)
                     .floor()
                     .clamp(2, 4)
@@ -352,7 +375,14 @@ mixin _LibraryClassicViews on _LibraryClassicChrome {
               ShelfTokens.screenPadding,
               ShelfTokens.spaceXS,
               ShelfTokens.screenPadding,
-              isWindowsDesktop ? 24.0 : ShelfTokens.contentBottomInset,
+              isWindowsDesktop || TabletLayout.activeOf(context)
+                  ? MediaQuery.paddingOf(context).bottom + 24
+                  : ShelfTokens.contentBottomInset +
+                        (Theme.of(context)
+                                .extension<ThemePresentation>()
+                                ?.dock
+                                .bottomInset ??
+                            0),
             ),
             gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
               crossAxisCount: columns,
@@ -374,6 +404,7 @@ mixin _LibraryClassicViews on _LibraryClassicChrome {
                 subtitleText: entry.subtitleText,
                 editing: _editing,
                 selected: _selected.contains(entry.selectionKey),
+                pinned: entry.pinned,
                 onTap: () => _tap(entry),
                 onLongPress: () => _longPress(entry),
               );
@@ -383,24 +414,30 @@ mixin _LibraryClassicViews on _LibraryClassicChrome {
       );
 
   Widget _classicList(List<_ShelfEntry> entries, int tab) {
+    final palette = HomePalette.of(context);
+    final minimal = palette.isMinimal;
     final list = ListView.separated(
       physics: const AlwaysScrollableScrollPhysics(),
       key: PageStorageKey('classic-shelf-list-$tab'),
       padding: EdgeInsets.only(
-        left: isWindowsDesktop ? 16 : 0,
-        right: isWindowsDesktop ? 16 : 0,
-        top: ShelfTokens.spaceXS,
-        bottom: isWindowsDesktop ? 24.0 : ShelfTokens.contentBottomInset,
+        left: minimal || isWindowsDesktop ? 16 : 0,
+        right: minimal || isWindowsDesktop ? 16 : 0,
+        top: minimal ? 8 : ShelfTokens.spaceXS,
+        bottom: isWindowsDesktop || TabletLayout.activeOf(context)
+            ? MediaQuery.paddingOf(context).bottom + 24
+            : ShelfTokens.contentBottomInset +
+                  (Theme.of(
+                        context,
+                      ).extension<ThemePresentation>()?.dock.bottomInset ??
+                      0),
       ),
       itemCount: entries.length,
-      separatorBuilder: (context, index) => Divider(
-        height: .5,
-        thickness: .5,
-        color: HomePalette.of(context).line,
-      ),
+      separatorBuilder: (context, index) => minimal
+          ? const SizedBox(height: 8)
+          : Divider(height: .5, thickness: .5, color: palette.line),
       itemBuilder: (context, index) {
         final entry = entries[index];
-        return BookshelfListCard(
+        final card = BookshelfListCard(
           key: ValueKey('shelf-list-${entry.selectionKey}'),
           item: entry.item,
           progressText: entry.readingText,
@@ -408,12 +445,29 @@ mixin _LibraryClassicViews on _LibraryClassicChrome {
           progress: entry.progress,
           editing: _editing,
           selected: _selected.contains(entry.selectionKey),
+          pinned: entry.pinned,
+          trailing: _itemActionButton(entry),
           onTap: () => _tap(entry),
           onLongPress: () => _longPress(entry),
         );
+        if (!minimal) return card;
+        return Material(
+          color: palette.surface,
+          clipBehavior: Clip.antiAlias,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(
+              palette.custom != null ? HomePalette.panelRadiusOf(context) : 16,
+            ),
+            side: BorderSide(
+              color: palette.line,
+              width: palette.eink ? 1 : 0.6,
+            ),
+          ),
+          child: card,
+        );
       },
     );
-    if (!isWindowsDesktop) return list;
+    if (!isWindowsDesktop && !TabletLayout.activeOf(context)) return list;
     return Align(
       alignment: Alignment.topCenter,
       child: ConstrainedBox(

@@ -16,8 +16,7 @@ import 'home/home_design.dart';
 /// app's surface, hairline and corner radius, so it reads as one object with
 /// the cards around it.
 ///
-/// `PopupMenuButton` gets its shape from `ThemeData.popupMenuTheme` and
-/// needs no wrapper.
+/// Action menus use `AppPopupMenuButton` and the popup menu theme.
 class AppDropdown<T> extends StatelessWidget {
   const AppDropdown({
     super.key,

@@ -4,10 +4,10 @@ import json
 import os
 from pathlib import Path
 import shutil
+import shlex
 import subprocess
 import sys
 import tempfile
-import tomllib
 import unittest
 
 
@@ -26,21 +26,15 @@ class ReleaseInputsTest(unittest.TestCase):
         (self.root / "assets").mkdir()
         (self.root / "scripts").mkdir()
         shutil.copy(source / "scripts/build_linux_package.sh", self.root / "scripts")
-        (self.root / ".gitignore").write_text("/build/\n/rust/target/\n*.private\n")
-        (self.root / "rust/src").mkdir(parents=True)
-        lock = tomllib.loads((source / "rust/Cargo.lock").read_text())
-        cc_version = next(p["version"] for p in lock["package"] if p["name"] == "cc")
-        (self.root / "rust/Cargo.toml").write_text(
-            '[package]\nname="flag_probe"\nversion="0.1.0"\nedition="2021"\n'
-            f'[build-dependencies]\ncc="={cc_version}"\n')
-        (self.root / "rust/src/main.rs").write_text("fn main() {}\n")
-        (self.root / "rust/probe.c").write_text("int c_value;\n")
-        (self.root / "rust/probe.cc").write_text("int cpp_value;\n")
-        (self.root / "rust/build.rs").write_text(
-            'fn main() { cc::Build::new().file("probe.c").compile("c_probe");'
-            'cc::Build::new().cpp(true).file("probe.cc").compile("cpp_probe"); }\n')
-        self.run_command("cargo", "generate-lockfile", "--offline",
-                         "--manifest-path", "rust/Cargo.toml")
+        (self.root / ".gitignore").write_text("/build/\n*.private\n")
+        (self.root / "prebuilt/core").mkdir(parents=True)
+        (self.root / "prebuilt/core/fqapi_core-fixture-linux-x86_64.so").write_bytes(b"fixture")
+        (self.root / "native").mkdir()
+        (self.root / "native/probe.c").write_text("int c_value;\n")
+        (self.root / "native/probe.cc").write_text("int cpp_value;\n")
+        (self.root / "native/CMakeLists.txt").write_text(
+            'cmake_minimum_required(VERSION 3.13)\nproject(flag_probe LANGUAGES C CXX)\n'
+            'add_library(flag_probe STATIC probe.c probe.cc)\n')
         self.run_command("git", "init", "-q")
         self.run_command("git", "add", ".")
         self.run_command("git", "-c", "user.name=Test", "-c",
@@ -53,7 +47,7 @@ class ReleaseInputsTest(unittest.TestCase):
         return result
 
     def test_untracked_and_ignored_assets_are_rejected(self):
-        for name in ("assets/untracked.json", "assets/ignored.private", "rust/untracked.private"):
+        for name in ("assets/untracked.json", "assets/ignored.private", "prebuilt/core/untracked.private"):
             asset = self.root / name
             asset.write_text("synthetic")
             result = subprocess.run(
@@ -102,26 +96,31 @@ class ReleaseInputsTest(unittest.TestCase):
         flutter = tools / "flutter"
         flutter.write_text('''#!/usr/bin/env python3
 import json, os, pathlib, subprocess
-subprocess.run(["cargo", "check", "--offline", "--quiet", "--manifest-path", "rust/Cargo.toml"], check=True)
+subprocess.run(["cmake", "-S", "native", "-B", "build/flag-probe", "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON"], check=True)
+subprocess.run(["cmake", "--build", "build/flag-probe"], check=True)
 out = pathlib.Path("build/linux/x64/release/bundle")
 out.mkdir(parents=True)
-(out / "flags.json").write_text(json.dumps({k: os.environ[k] for k in ("CARGO_ENCODED_RUSTFLAGS", "CFLAGS", "CXXFLAGS")}))
+flags = {k: os.environ[k] for k in ("CFLAGS", "CXXFLAGS")}
+flags["commands"] = json.loads(pathlib.Path("build/flag-probe/compile_commands.json").read_text())
+(out / "flags.json").write_text(json.dumps(flags))
 ''')
         flutter.chmod(0o755)
         env = os.environ.copy()
-        env.setdefault("CARGO_HOME", str(Path.home() / ".cargo"))
         env.update(PATH=str(tools) + os.pathsep + env["PATH"],
                    HOME=str(Path(self.temp.name) / "home with spaces"),
                    FLUTTER_ROOT=str(tools), PUB_CACHE=str(tools),
-                   CARGO_ENCODED_RUSTFLAGS="--cfg\x1fexisting_encoded_flag",
-                   RUSTFLAGS="--invalid-ignored-flag")
+                   CFLAGS="-DFQAPP_EXISTING_C_FLAG=1",
+                   CXXFLAGS="-DFQAPP_EXISTING_CXX_FLAG=1")
         self.run_command("bash", "packaging/arch/build_release.sh", env=env)
         bundle = self.root / "build/linux/x64/release/bundle"
         flags = json.loads((bundle / "flags.json").read_text())
-        self.assertEqual(flags["CARGO_ENCODED_RUSTFLAGS"].split("\x1f")[:2],
-                         ["--cfg", "existing_encoded_flag"])
-        self.assertIn(f"--remap-path-prefix={self.root}=/usr/src/fqapp",
-                      flags["CARGO_ENCODED_RUSTFLAGS"].split("\x1f"))
+        self.assertEqual(shlex.split(flags["CFLAGS"])[0], "-DFQAPP_EXISTING_C_FLAG=1")
+        self.assertEqual(shlex.split(flags["CXXFLAGS"])[0], "-DFQAPP_EXISTING_CXX_FLAG=1")
+        self.assertEqual(len(flags["commands"]), 2)
+        for entry in flags["commands"]:
+            arguments = shlex.split(entry["command"])
+            self.assertIn(f"-ffile-prefix-map={self.root}=/usr/src/fqapp", arguments)
+            self.assertIn(f"-ffile-prefix-map={env['HOME']}=/usr/src/build-home", arguments)
         self.assertEqual((bundle / "source-commit.txt").read_text().strip(),
                          self.run_command("git", "rev-parse", "HEAD").stdout.strip())
         # An archive has no .git; its revision is supplied by the export caller.

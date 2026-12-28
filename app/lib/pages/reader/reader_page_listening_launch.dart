@@ -2,53 +2,78 @@ part of '../reader_page.dart';
 
 /// Opening the listening player and mapping the page to a playback position.
 extension _ReaderPageListeningLaunch on _ReaderPageState {
+  bool get _defaultListenEngineIsHttp =>
+      AudioPreferences.instance.listenEngine.value == ListenEngine.http;
+
   /// 默认引擎是不是「系统朗读」。
   ///
-  /// 阅读页的**每个**起播入口都先过这一条，再看要不要开作品音频：圆钮听书、
-  /// 同步胶囊的「从本页听」、设置面板里的「听书方式」。本地书没有服务端
-  /// 音频，无论偏好如何都固定系统朗读。
+  /// 快捷播放沿用默认引擎。本地书没有作品音频，未选 HTTP 时使用系统朗读。
   bool get _defaultListenEngineIsSystem =>
-      widget.localOnly ||
-      AudioPreferences.instance.listenEngine.value == ListenEngine.system;
+      !_defaultListenEngineIsHttp &&
+      supportsSystemTts &&
+      (widget.localOnly ||
+          AudioPreferences.instance.listenEngine.value == ListenEngine.system);
+
+  int _ttsOffsetForParagraph(int? textId) {
+    if (textId == null) return 0;
+    final body = _replacement?.bodyBlocks(_chapter.title);
+    if (body == null) return 0;
+    var offset = 0;
+    for (var i = 0; i < body.length; i++) {
+      final block = body[i];
+      if (block is! ChapterParagraph) continue;
+      if (paragraphUnderlineId(paraIndex: block.paraIndex, blockIndex: i) ==
+          textId) {
+        // Starting at the chapter's first body paragraph keeps offset 0 so
+        // narration opens with the chapter title, like smart audio does.
+        if (offset == 0) return 0;
+        return offset + systemTtsTitlePrefixLength(_chapter.title, body);
+      }
+      offset += block.text.length + 1;
+    }
+    return 0;
+  }
 
   /// [fromPage] 从当前页第一段起播、不弹引擎面板：圆钮听书与同步胶囊
   /// 「从本页听」共用。
   ///
-  /// 它只决定**起点**和「留在阅读页还是推进听书页」，不决定引擎 —— 引擎由
-  /// [_defaultListenEngineIsSystem] 说了算，两条路径都在它之下分叉。
+  /// [chooseSource] 用于设置里的「听书方式」，即使已有默认引擎也允许重选。
   Future<void> _openListening({
     int? fromMs,
     int? textId,
     bool fromPage = false,
+    bool keepControls = false,
+    bool chooseSource = false,
   }) async {
     if (_openingListening || _loading || _error != null) return;
+    if (widget.localOnly && !supportsSystemTts && !_defaultListenEngineIsHttp) {
+      _showMessage(windowsSystemTtsUnavailableMessage);
+      return;
+    }
     if (fromPage) {
+      if (_nativeEpub && !await _awaitEpubReady(_chapter.itemId)) return;
       final anchor = _currentPageAnchor();
       fromMs ??= anchor.startMs;
       textId ??= anchor.textId;
     }
     final chapterId = _chapter.itemId;
-    // 入口不再问引擎：按设置里存的偏好走。本地书没有服务端音频，固定
-    // 系统朗读；其余书听用户的——偏好为系统朗读就直接起 TTS，否则走
-    // 听书页（默认智能朗读）。换引擎在听书胶囊的三点里，不挡在入口前。
-    //
-    // 这条判定必须在 [fromPage] 的快路径**之前**：同步胶囊的「从本页听」
-    // 走的也是这一条，以前它排在前面，等于硬吃作品音频，默认引擎是系统
-    // 朗读的用户点了没反应（还是官方声音）。
+    var pickedSource = false;
+    var useHttp = _defaultListenEngineIsHttp;
     var system = _defaultListenEngineIsSystem;
-    if (!system) {
+    if (chooseSource || (!system && !useHttp)) {
       if (fromPage) {
         await _openUpstreamListening(
           fromMs: fromMs,
           textId: textId,
           openPage: false,
+          keepControls: keepControls,
         );
         return;
       }
       final int? choice;
       _setState(() => _openingListening = true);
       try {
-        // 0 = 从头/续播，1 = 从本页播放，2 = 系统朗读。
+        // 0 = 从头/续播，1 = 从本页播放，2 = 系统朗读，3 = HTTP 朗读。
         choice = await _showListeningSourceSheet();
       } finally {
         if (mounted) _setState(() => _openingListening = false);
@@ -56,6 +81,7 @@ extension _ReaderPageListeningLaunch on _ReaderPageState {
       if (!mounted || choice == null || chapterId != _chapter.itemId) return;
       // The launch helper owns the same lock; release the source sheet first.
       if (choice == 1) {
+        if (_nativeEpub && !await _awaitEpubReady(chapterId)) return;
         final anchor = _currentPageAnchor();
         await _openUpstreamListening(
           fromMs: anchor.startMs ?? fromMs,
@@ -66,66 +92,86 @@ extension _ReaderPageListeningLaunch on _ReaderPageState {
         return;
       }
       system = choice == 2;
-      // 记住这次的选择：设置面板里换过引擎，之后入口就直接按它起播，
-      // 不再每次弹面板。
-      unawaited(
-        AudioPreferences.instance.setListenEngine(
-          system ? ListenEngine.system : ListenEngine.smart,
-        ),
-      );
+      useHttp = choice == 3;
+      pickedSource = true;
     }
-    if (!system) {
+    if (!system && !useHttp) {
+      // The tone lookup can finish while the picker is open. Let the launch
+      // helper explain an unavailable recording without replacing a usable default.
+      if (pickedSource && !_readerAudioUnavailable) {
+        unawaited(
+          AudioPreferences.instance.setListenEngine(ListenEngine.smart),
+        );
+      }
       await _openUpstreamListening(fromMs: fromMs, textId: textId);
       return;
     }
     _setState(() => _openingListening = true);
     try {
+      LegadoHttpTtsRule? httpRule;
+      if (useHttp) {
+        await LegadoHttpTtsStore.instance.load();
+        if (!mounted || chapterId != _chapter.itemId) return;
+        httpRule = LegadoHttpTtsStore.instance.selectedRule;
+        if (httpRule == null) {
+          _showMessage('请先在 设置 → 听书设置 → Legado HTTP 朗读 中导入并启用一条规则');
+          return;
+        }
+      }
+      if (pickedSource) {
+        unawaited(
+          AudioPreferences.instance.setListenEngine(
+            useHttp ? ListenEngine.http : ListenEngine.system,
+          ),
+        );
+      }
       _stopAutoTurn();
-      final snapshot = _replacementStore.snapshot;
+      final storedSnapshot = _replacementStore.snapshot;
+      final effectiveSnapshot =
+          ReaderStyleStore.instance
+              .book(widget.bookId)
+              .flag('useReplaceRule', true)
+          ? storedSnapshot
+          : TextReplacementSnapshot(
+              enabled: false,
+              rules: storedSnapshot.rules,
+              revision: storedSnapshot.revision,
+            );
       final replacement = _replacement;
       if (replacement == null ||
-          replacement.snapshotRevision != snapshot.revision) {
+          replacement.snapshotRevision != storedSnapshot.revision) {
         _showMessage('正文替换正在更新，请稍后重试');
         return;
       }
       final content = _chapterContent;
-      final chapter = _chapter;
-      var offset = 0;
-      if (textId != null) {
-        final body = replacement.bodyBlocks(chapter.title);
-        var found = false;
-        for (var i = 0; i < body.length; i++) {
-          final block = body[i];
-          if (block is! ChapterParagraph) continue;
-          if (paragraphUnderlineId(paraIndex: block.paraIndex, blockIndex: i) ==
-              textId) {
-            found = true;
-            break;
-          }
-          offset += block.text.length + 1;
-        }
-        if (!found) offset = 0;
-      }
+      final offset = _ttsOffsetForParagraph(textId);
+      final bookContext = _replacementContext;
       // Capture data and source references before awaiting; the app session
       // never calls this State's cache/prefetch methods after the page leaves.
       final book = SystemTtsBook(
         bookId: widget.bookId,
         title: widget.title,
         coverUrl: widget.cover,
-        chapters: widget.chapters,
-        startIndex: _index,
+        chapters: _sourceChapters,
+        startIndex: ReaderChapterOrder.instance.indexOfChapter(
+          _sourceChapters,
+          chapterId,
+        ),
         initialContent: content,
-        replacementSnapshot: snapshot,
+        replacementSnapshot: effectiveSnapshot,
         replacementStore: _replacementStore,
-        displayResolver: (content, index) async {
-          final target = widget.chapters[index];
+        replacementContext: bookContext,
+        historyStore: _readerStore,
+        displayResolver: (content, target) async {
           final view = await AiReadingController.instance.viewFor(
             bookId: widget.bookId,
             chapterId: target.itemId,
             chapterTitle: target.title,
             content: content,
-            customSnapshot: snapshot,
+            customSnapshot: effectiveSnapshot,
             temporaryOriginal: _aiTemporaryOriginal,
+            replacementContext: bookContext,
+            replacementTarget: TextReplacementTarget.tts,
           );
           return view.composition.replacement;
         },
@@ -138,7 +184,11 @@ extension _ReaderPageListeningLaunch on _ReaderPageState {
       if (!mounted || chapterId != _chapter.itemId) return;
       // Preserve the menu state so its borrowed capsule remains accessible
       // when system TTS starts; do not reopen a menu the user has dismissed.
-      await AudioPlaybackScope.startSystemTts(context, book);
+      await AudioPlaybackScope.startSystemTts(
+        context,
+        book,
+        httpRule: httpRule,
+      );
     } catch (e) {
       if (mounted) _showMessage(SystemTts.errorMessage(e));
     } finally {
@@ -146,25 +196,34 @@ extension _ReaderPageListeningLaunch on _ReaderPageState {
     }
   }
 
-  /// 选择播放引擎：0 = 智能朗读（作品音频），1 = 从本页播放，2 = 系统朗读（手机 TTS）。
+  /// 选择本书可用的听书方式。
   ///
   /// 面板骨架走 ReaderSettingsSheetFrame；路由透明，底色 / 圆角由 frame
   /// 按阅读 preset 画出。
-  Future<int?> _showListeningSourceSheet() {
+  Future<int?> _showListeningSourceSheet() async {
     _readerPanelOpen = true;
     final preset = _effectivePreset;
-    return showModalBottomSheet<int>(
-      context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
-      backgroundColor: Colors.transparent,
-      clipBehavior: Clip.antiAlias,
-      // 与 ReaderSettingsSheetFrame 的顶部圆角一致，只用于裁掉越界内容。
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
-      ),
-      builder: (_) => _ListeningSourceSheet(preset: preset),
-    );
+    try {
+      return await showModalBottomSheet<int>(
+        context: context,
+        isScrollControlled: true,
+        useSafeArea: true,
+        backgroundColor: Colors.transparent,
+        clipBehavior: Clip.antiAlias,
+        // 与 ReaderSettingsSheetFrame 的顶部圆角一致，只用于裁掉越界内容。
+        shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+        ),
+        builder: (_) => RawSystemInsets(
+          child: _ListeningSourceSheet(
+            preset: preset,
+            hasUpstream: !widget.localOnly && !_readerAudioUnavailable,
+          ),
+        ),
+      );
+    } finally {
+      _releaseReaderPanelIfCurrent();
+    }
   }
 
   /// [fromMs] is the pressed paragraph's place on the spoken timeline the
@@ -186,13 +245,20 @@ extension _ReaderPageListeningLaunch on _ReaderPageState {
     final paragraphAnchored = textId != null;
     if (_openingListening) return;
     if (_readerAudioUnavailable) {
-      _showMessage('本书暂无可用听书资源，可在更多阅读操作 → 阅读设置 → 听书 → 听书方式中选择系统朗读');
+      _showMessage(
+        supportsSystemTts
+            ? '本书暂无可用听书资源，可在更多阅读操作 → 阅读设置 → 听书 → 听书方式中选择系统朗读'
+            : '本书暂无可用智能朗读资源',
+      );
       return;
     }
     _setState(() => _openingListening = true);
     _showMessage('正在开始播放…');
     final chapter = _chapter;
-    final chapterIndex = _index;
+    final chapterIndex = ReaderChapterOrder.instance.indexOfChapter(
+      _sourceChapters,
+      chapter.itemId,
+    );
     try {
       _stopAutoTurn();
       await _persistProgress();
@@ -264,7 +330,7 @@ extension _ReaderPageListeningLaunch on _ReaderPageState {
         bookId: reuseLive ? listening.bookId! : widget.bookId,
         title: widget.title,
         cover: widget.cover,
-        chapters: widget.chapters,
+        chapters: _sourceChapters,
         startIndex: chapterIndex,
         resumeSession: reuseLive,
         // 沿用正在听的那个音色：不传的话播放页只能挑默认音色，
@@ -291,12 +357,15 @@ extension _ReaderPageListeningLaunch on _ReaderPageState {
         historyStore: widget.readerStore,
       );
       if (openPage) {
-        _readerPanelOpen = false;
-        _syncSystemBars();
-        // 「听书」：跳转听书详情页。会话由 scope 持有，页面只是视图。
-        await Navigator.of(
-          context,
-        ).push(MaterialPageRoute<void>(builder: (_) => request));
+        _releaseSystemBarsForChildRoute();
+        try {
+          // 「听书」：跳转听书详情页。会话由 scope 持有，页面只是视图。
+          await Navigator.of(
+            context,
+          ).push(MaterialPageRoute<void>(builder: (_) => request));
+        } finally {
+          _finishChildRouteNavigation();
+        }
         return;
       }
       // 「从本页播放」：后台起播，阅读页留在原处跟随。
@@ -337,6 +406,30 @@ extension _ReaderPageListeningLaunch on _ReaderPageState {
   /// 与「从本段听」同源。没有时间轴的章返回 startMs 为 null，调用方退回续播。
   ({int? startMs, int? textId}) _currentPageAnchor() {
     final layout = _chapterLayout;
+    if (_nativeEpub) {
+      if (layout == null ||
+          !_progressReady ||
+          _epubPositionChapterId != _chapter.itemId) {
+        return (startMs: null, textId: null);
+      }
+      final offset = layout.displayOffsetForSource(
+        _epubPosition?.textOffset ?? 0,
+      );
+      final end = layout.displayOffsetForSource(
+        _epubPosition?.endOffset ?? layout.sourceTextLength,
+        bias: TextBoundaryBias.end,
+      );
+      final block = layout.blocks
+          .where(
+            (block) =>
+                !block.isTitle &&
+                !block.isImage &&
+                block.end > offset &&
+                block.start < end,
+          )
+          .firstOrNull;
+      return (startMs: block?.startMs, textId: block?.textId);
+    }
     if (layout == null || layout.pages.isEmpty) {
       return (startMs: null, textId: null);
     }
@@ -423,9 +516,13 @@ extension _ReaderPageListeningLaunch on _ReaderPageState {
 
 /// 听书方式选择面板：ReaderSettingsSheetFrame + Lucide，配色跟随阅读 preset。
 class _ListeningSourceSheet extends StatelessWidget {
-  const _ListeningSourceSheet({required this.preset});
+  const _ListeningSourceSheet({
+    required this.preset,
+    required this.hasUpstream,
+  });
 
   final ReaderThemePreset preset;
+  final bool hasUpstream;
 
   @override
   Widget build(BuildContext context) => ReaderSettingsSheetFrame(
@@ -434,26 +531,36 @@ class _ListeningSourceSheet extends StatelessWidget {
     closeTooltip: '关闭',
     scrollKey: const ValueKey('reader-listening-source-scroll'),
     children: [
+      if (hasUpstream)
+        _row(
+          context,
+          icon: LucideIcons.headphones,
+          title: '智能朗读',
+          subtitle: '作品自带朗读音频，音色可换，需要联网',
+          value: 0,
+        ),
+      if (hasUpstream)
+        _row(
+          context,
+          icon: LucideIcons.locate_fixed,
+          title: '从本页播放',
+          subtitle: '从当前页第一段开始听',
+          value: 1,
+        ),
+      if (supportsSystemTts)
+        _row(
+          context,
+          icon: LucideIcons.mic,
+          title: '系统朗读',
+          subtitle: '手机已装的 TTS 引擎，离线可用，音色由系统决定',
+          value: 2,
+        ),
       _row(
         context,
-        icon: LucideIcons.headphones,
-        title: '智能朗读',
-        subtitle: '作品自带朗读音频，音色可换，需要联网',
-        value: 0,
-      ),
-      _row(
-        context,
-        icon: LucideIcons.locate_fixed,
-        title: '从本页播放',
-        subtitle: '从当前页第一段开始听',
-        value: 1,
-      ),
-      _row(
-        context,
-        icon: LucideIcons.mic,
-        title: '系统朗读',
-        subtitle: '手机已装的 TTS 引擎，离线可用，音色由系统决定',
-        value: 2,
+        icon: LucideIcons.globe,
+        title: 'HTTP 朗读',
+        subtitle: '使用自定义的 Legado JSON 在线朗读规则',
+        value: 3,
       ),
     ],
   );
@@ -465,9 +572,15 @@ class _ListeningSourceSheet extends StatelessWidget {
     required String subtitle,
     required int value,
   }) => ListTile(
-    leading: Icon(icon, color: preset.mutedTextColor),
-    title: Text(title, style: TextStyle(color: preset.textColor)),
-    subtitle: Text(subtitle, style: TextStyle(color: preset.mutedTextColor)),
+    leading: Icon(icon, color: preset.paletteOf(context).mutedTextColor),
+    title: Text(
+      title,
+      style: TextStyle(color: preset.paletteOf(context).textColor),
+    ),
+    subtitle: Text(
+      subtitle,
+      style: TextStyle(color: preset.paletteOf(context).mutedTextColor),
+    ),
     onTap: () => Navigator.pop(context, value),
   );
 }

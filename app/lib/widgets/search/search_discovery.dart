@@ -79,7 +79,7 @@ class _SuggestionText extends StatelessWidget {
       color: scheme.onSurface,
       fontWeight: FontWeight.w600,
     );
-    final parts = _splitHighlight(suggestion.highlighted);
+    final parts = splitSearchHighlight(suggestion.highlighted);
     if (parts.isEmpty) {
       return Text(
         suggestion.text,
@@ -101,28 +101,29 @@ class _SuggestionText extends StatelessWidget {
       ),
     );
   }
+}
 
-  static List<(String, bool)> _splitHighlight(String raw) {
-    if (raw.isEmpty || !raw.contains('<em>')) return const [];
-    final out = <(String, bool)>[];
-    var rest = raw;
-    while (rest.isNotEmpty) {
-      final start = rest.indexOf('<em>');
-      if (start < 0) {
-        out.add((rest, false));
-        break;
-      }
-      if (start > 0) out.add((rest.substring(0, start), false));
-      final end = rest.indexOf('</em>', start);
-      if (end < 0) {
-        out.add((rest.substring(start + 4), true));
-        break;
-      }
-      out.add((rest.substring(start + 4, end), true));
-      rest = rest.substring(end + 5);
+/// Splits `<em>x</em>` into (text, isHighlighted) runs; the tags are dropped.
+List<(String, bool)> splitSearchHighlight(String raw) {
+  if (raw.isEmpty || !raw.contains('<em>')) return const [];
+  final out = <(String, bool)>[];
+  var rest = raw;
+  while (rest.isNotEmpty) {
+    final start = rest.indexOf('<em>');
+    if (start < 0) {
+      out.add((rest, false));
+      break;
     }
-    return out.where((part) => part.$1.isNotEmpty).toList();
+    if (start > 0) out.add((rest.substring(0, start), false));
+    final end = rest.indexOf('</em>', start);
+    if (end < 0) {
+      out.add((rest.substring(start + 4), true));
+      break;
+    }
+    out.add((rest.substring(start + 4, end), true));
+    rest = rest.substring(end + 5);
   }
+  return out.where((part) => part.$1.isNotEmpty).toList();
 }
 
 /// The hot board keeps fqapp's live discovery data in the upstream index style.

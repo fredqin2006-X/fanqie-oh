@@ -1,6 +1,5 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:fqapp/pages/settings_page.dart';
@@ -8,6 +7,8 @@ import 'package:fqapp/services/app_theme.dart';
 import 'package:fqapp/services/reader_preferences.dart';
 import 'package:fqapp/widgets/home/home_design.dart';
 import 'package:fqapp/widgets/reader/reader_theme.dart';
+
+import 'support/flutter_test_compat.dart';
 
 void main() {
   test('oled theme uses a pure black canvas but near-black surfaces', () {
@@ -167,7 +168,7 @@ void main() {
         );
         await tester.pump();
         // 设置首页只列分类，外观项在分类页里。
-        await tester.tap(find.text('外观'));
+        await tester.tap(find.byKey(const ValueKey('settings-entry-外观与显示')));
         await tester.pumpAndSettle();
 
         expect(find.text('主题模式'), findsOneWidget);

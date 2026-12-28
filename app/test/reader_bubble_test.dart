@@ -225,7 +225,8 @@ void main() {
 
   group('bubble label', () {
     testWidgets('shows the count and caps the label at 99+', (tester) async {
-      Future<void> pump(int count) => tester.pumpWidget(
+      Future<void> pump(int count) => pumpReaderWidget(
+        tester,
         MaterialApp(
           home: Scaffold(
             body: ReaderParagraphBubble(
@@ -261,7 +262,8 @@ void main() {
       // tinted at draw time. Painting pixels is the only way to assert the
       // tinted bitmap really is an outline with a transparent interior.
       final boundary = GlobalKey();
-      await tester.pumpWidget(
+      await pumpReaderWidget(
+        tester,
         MaterialApp(
           home: Scaffold(
             backgroundColor: Colors.white,
@@ -278,13 +280,13 @@ void main() {
           ),
         ),
       );
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       // The asset decodes on a real async loader the fake clock does not drive;
       // give it a beat of real time, then pump the delivered image in.
       await tester.runAsync(() async {
         await Future<void>.delayed(const Duration(milliseconds: 100));
       });
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
 
       final painted = await tester.runAsync(() async {
         final object =
@@ -353,6 +355,7 @@ void main() {
       ReaderPageMode mode = ReaderPageMode.paged,
       TextScaler scaler = TextScaler.noScaling,
       bool showBubbles = true,
+      String html = _html,
     }) async {
       SharedPreferences.setMockInitialValues({
         'reader_page_mode': '$mode',
@@ -360,7 +363,8 @@ void main() {
       });
       await tester.binding.setSurfaceSize(const Size(400, 800));
       addTearDown(() => tester.binding.setSurfaceSize(null));
-      await tester.pumpWidget(
+      await pumpReaderWidget(
+        tester,
         MaterialApp(
           builder: (context, child) => MediaQuery(
             data: MediaQuery.of(context).copyWith(textScaler: scaler),
@@ -373,14 +377,13 @@ void main() {
             startIndex: 0,
             readerStore: MemoryReaderStore(),
             chapterCache: MemoryChapterCache(),
-            chapterLoader: (_) async =>
-                parseChapterContent(_html).toCacheText(),
+            chapterLoader: (_) async => parseChapterContent(html).toCacheText(),
             ideasLoader: (_) async => ideas ?? ChapterIdeas.empty,
             commentResolver: (_, _, _) async => const BookCommentPage(),
           ),
         ),
       );
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
     }
 
     testWidgets('draws a bubble for every paragraph that has ideas', (
@@ -427,9 +430,9 @@ void main() {
             .getRect(find.byKey(const ValueKey('reader-page-surface')))
             .center,
       );
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       await tester.tap(find.byKey(const ValueKey('reader-settings')));
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(
         find.byKey(const ValueKey('reader-settings-category-grid')),
         findsOneWidget,
@@ -445,13 +448,13 @@ void main() {
       );
       await tester.ensureVisible(bubbleSwitch);
       await tester.tap(bubbleSwitch);
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       // The cached layout is not reused across the toggle: bubbles leave
       // without a stale placeholder gap.
       expect(find.byType(ReaderParagraphBubble), findsNothing);
 
       await tester.tap(bubbleSwitch);
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(find.byType(ReaderParagraphBubble), findsNWidgets(2));
       await closeReaderSettingsSheet(tester);
       expect((await ReaderPreferences.load()).showParagraphBubbles, isTrue);
@@ -484,8 +487,8 @@ void main() {
             commentResolver: (_, _, _) async => const BookCommentPage(),
           ),
         );
-        await tester.pumpWidget(app());
-        await tester.pumpAndSettle();
+        await pumpReaderWidget(tester, app());
+        await pumpReaderAndSettle(tester);
         expect(requests, 1);
         expect(
           find.textContaining('第一段话。', findRichText: true),
@@ -494,7 +497,7 @@ void main() {
         expect(find.byType(ReaderParagraphBubble), findsNothing);
 
         fresh.complete(parseChapterContent(_html).toCacheText());
-        await tester.pumpAndSettle();
+        await pumpReaderAndSettle(tester);
         expect(find.text('42'), findsOneWidget);
         expect(find.text('7'), findsOneWidget);
         final saved = ChapterContent.fromCacheText(
@@ -510,10 +513,10 @@ void main() {
           [0, 1, 2],
         );
 
-        await tester.pumpWidget(const SizedBox.shrink());
-        await tester.pumpAndSettle();
-        await tester.pumpWidget(app());
-        await tester.pumpAndSettle();
+        await pumpReaderWidget(tester, const SizedBox.shrink());
+        await pumpReaderAndSettle(tester);
+        await pumpReaderWidget(tester, app());
+        await pumpReaderAndSettle(tester);
         expect(requests, 1);
         expect(find.text('42'), findsOneWidget);
         expect(find.text('7'), findsOneWidget);
@@ -525,13 +528,14 @@ void main() {
       testWidgets(
         hasIdeas
             ? 'failed paragraph-id refresh preserves readable cached text'
-            : 'old caches without ideas do not request paragraph ids',
+            : 'v2 block refresh preserves readable cache without ideas',
         (tester) async {
           final cache = MemoryChapterCache();
           final old = _legacyCache();
           cache.content['book'] = {'c1': old};
           var requests = 0;
-          await tester.pumpWidget(
+          await pumpReaderWidget(
+            tester,
             MaterialApp(
               home: ReaderPage(
                 bookId: 'book',
@@ -550,8 +554,8 @@ void main() {
               ),
             ),
           );
-          await tester.pumpAndSettle();
-          expect(requests, hasIdeas ? 1 : 0);
+          await pumpReaderAndSettle(tester);
+          expect(requests, 1);
           expect(cache.content['book']!['c1'], old);
           expect(
             find.textContaining('第一段话。', findRichText: true),
@@ -588,7 +592,8 @@ void main() {
       // Resolve bodies for the paragraph the bubble points at.
       await tester.binding.setSurfaceSize(const Size(400, 800));
       addTearDown(() => tester.binding.setSurfaceSize(null));
-      await tester.pumpWidget(
+      await pumpReaderWidget(
+        tester,
         MaterialApp(
           home: ReaderPage(
             bookId: 'book',
@@ -609,10 +614,10 @@ void main() {
           ),
         ),
       );
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
 
       await tester.tap(find.text('42'));
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
 
       // The panel opened already focused on that paragraph, and fetched its
       // bodies without a second tap.
@@ -637,7 +642,13 @@ void main() {
     testWidgets('the bubble sits inside the paragraph, after its text', (
       tester,
     ) async {
-      await pumpReader(tester, ideas: _ideas());
+      // The placement assertions exercise a wrapped paragraph. The default
+      // five-character sample and its bubble both fit on a single line.
+      await pumpReader(
+        tester,
+        ideas: _ideas(),
+        html: _html.replaceFirst('第一段话。', '清晨的风穿过山林，读者沿着溪流走向远处的小镇。'),
+      );
       final bubble = tester.getRect(find.byType(ReaderParagraphBubble).first);
       // The paragraph that owns it: the first text block.
       final paragraph = tester.getRect(

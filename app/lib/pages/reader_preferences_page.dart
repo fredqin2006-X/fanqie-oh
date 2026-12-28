@@ -4,15 +4,20 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 
+import '../services/app_theme.dart';
 import '../services/linux_platform.dart' show isLinuxDesktop;
 import '../services/reader_device.dart';
 import '../services/reader_preferences.dart';
+import '../services/reader_style_store.dart';
 import '../widgets/home/home_design.dart';
 import '../widgets/reader/reader_tap_zone_sheet.dart';
 import '../widgets/reader/reader_theme.dart';
+import '../widgets/reader/reader_turn_motion.dart';
 import '../widgets/reader/reader_value_slider.dart';
 import '../widgets/reader/settings/reader_font_picker_sheet.dart';
 import '../widgets/reader/settings/reader_settings_widgets.dart';
+import '../widgets/reader/settings/reader_text_color_picker.dart';
+import '../widgets/reader/settings/reader_turn_preview.dart';
 import '../widgets/settings/settings_widgets.dart';
 import '../widgets/wenku/wenku_ui.dart';
 
@@ -49,7 +54,12 @@ class _ReaderPreferencesPageState extends State<ReaderPreferencesPage>
 
   Future<void> _load() async {
     try {
-      final value = await ReaderPreferences.load();
+      var value = await ReaderPreferences.load();
+      try {
+        value = await ReaderStyleStore.instance.resolveActivePreset(value);
+      } catch (_) {
+        // Preset store relies on path_provider; keep SharedPreferences fallback.
+      }
       String? fontFamily;
       if (value.fontPath.isNotEmpty) {
         try {
@@ -141,6 +151,11 @@ class _ReaderPreferencesPageState extends State<ReaderPreferencesPage>
     _dirty = false;
     try {
       await snapshot.save();
+      try {
+        await ReaderStyleStore.instance.updateActivePreset(snapshot);
+      } catch (_) {
+        // Preset store may be unavailable in headless tests.
+      }
     } catch (_) {
       _dirty = true;
       if (mounted && !_saveFailed) {
@@ -349,6 +364,38 @@ class _ReaderPreferencesPageState extends State<ReaderPreferencesPage>
                   ),
                 ),
               ),
+              _choiceRow(
+                label: '文字方向',
+                choices: [
+                  _Choice(
+                    '横排',
+                    _value.textLayoutMode == ReaderTextLayoutMode.horizontal,
+                  ),
+                  _Choice(
+                    '竖排',
+                    _value.textLayoutMode == ReaderTextLayoutMode.vertical,
+                  ),
+                ],
+                onSelected: (index) => _apply(
+                  (value) => value.copyWith(
+                    textLayoutMode: index == 0
+                        ? ReaderTextLayoutMode.horizontal
+                        : ReaderTextLayoutMode.vertical,
+                  ),
+                ),
+              ),
+              if (_value.textLayoutMode == ReaderTextLayoutMode.vertical)
+                Padding(
+                  padding: const EdgeInsets.only(left: 16, right: 16, top: 4),
+                  child: Text(
+                    '按右至左分列。内嵌表格、代码、固定版 EPUB、RTL 与复杂混排保留原排版；英文字母和数字逐字横转。',
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+                      fontSize: 12,
+                      height: 1.45,
+                    ),
+                  ),
+                ),
               _navRow(
                 label: '自定义纸色',
                 value: _paperHex,
@@ -356,52 +403,112 @@ class _ReaderPreferencesPageState extends State<ReaderPreferencesPage>
                 enabled: !_backgroundLocked,
                 onTap: _editCustomBackground,
               ),
+              ReaderTextColorRow(
+                value: _value,
+                modeSuffix: _settingsPreset.isEink
+                    ? 'EInk'
+                    : _settingsPreset.isDark
+                    ? 'Night'
+                    : '',
+                previewBackground: _backgroundLocked
+                    ? _settingsPreset.backgroundColor
+                    : null,
+                compact: true,
+                onChanged: (next) => _apply((_) => next),
+              ),
               if (_value.pageMode == ReaderPageMode.paged)
                 _choiceRow(
                   label: '翻页动画',
                   choices: [
-                    _Choice(
-                      '平移',
-                      _value.pageTurnStyle == ReaderPageTurnStyle.slide,
-                    ),
-                    _Choice(
-                      '覆盖',
-                      _value.pageTurnStyle == ReaderPageTurnStyle.cover,
-                    ),
-                    _Choice(
-                      '仿真',
-                      _value.pageTurnStyle == ReaderPageTurnStyle.curl,
-                    ),
-                    _Choice(
-                      '无动画',
-                      _value.pageTurnStyle == ReaderPageTurnStyle.none,
-                    ),
+                    for (final style in const [
+                      ReaderPageTurnStyle.slide,
+                      ReaderPageTurnStyle.cover,
+                      ReaderPageTurnStyle.curl,
+                      ReaderPageTurnStyle.none,
+                      ...ReaderPageTurnStyle.shaderStyles,
+                    ])
+                      _Choice(style.label, _value.pageTurnStyle == style),
                   ],
                   onSelected: (index) => _apply(
                     (value) => value.copyWith(
-                      pageTurnStyle: ReaderPageTurnStyle.values.firstWhere(
-                        (style) => switch (index) {
-                          0 => style == ReaderPageTurnStyle.slide,
-                          1 => style == ReaderPageTurnStyle.cover,
-                          2 => style == ReaderPageTurnStyle.curl,
-                          _ => style == ReaderPageTurnStyle.none,
-                        },
-                      ),
+                      pageTurnStyle: const [
+                        ReaderPageTurnStyle.slide,
+                        ReaderPageTurnStyle.cover,
+                        ReaderPageTurnStyle.curl,
+                        ReaderPageTurnStyle.none,
+                        ...ReaderPageTurnStyle.shaderStyles,
+                      ][index],
                       instantSwipeTurn: false,
                     ),
                   ),
                 ),
               if (_value.pageMode == ReaderPageMode.paged)
+                ValueListenableBuilder<bool>(
+                  valueListenable: einkModeNotifier,
+                  builder: (context, globalEink, _) {
+                    final reason = readerTurnMotionSuppressionReason(
+                      context,
+                      style: _value.pageTurnStyle,
+                      globalEink: globalEink,
+                      einkPreset:
+                          _settingsPreset.isEink || _value.themePreset.isEink,
+                      instantSwipe: _value.instantSwipeTurn,
+                    );
+                    if (reason == null) return const SizedBox.shrink();
+                    return Padding(
+                      key: const ValueKey('reader-turn-motion-reason'),
+                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                      child: Text(
+                        reason,
+                        style: TextStyle(
+                          color: Theme.of(context).colorScheme.onSurfaceVariant,
+                          fontSize: 12,
+                          height: 1.4,
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              if (_value.pageMode == ReaderPageMode.paged)
+                ReaderTurnPreview(
+                  value: _value,
+                  eink: _settingsPreset.isEink,
+                  backgroundColor: _backgroundLocked
+                      ? _settingsPreset.backgroundColor
+                      : null,
+                  textColor: _backgroundLocked
+                      ? _value
+                            .copyWith(themePreset: _settingsPreset)
+                            .effectiveTextColor
+                      : null,
+                  fontFamily: _fontFamily,
+                ),
+              if (_value.pageMode == ReaderPageMode.paged)
                 _choiceRow(
-                  label: '页面分栏',
+                  label: '双页模式',
                   choices: [
-                    _Choice('自动', _value.columnMode == ReaderColumnMode.auto),
-                    _Choice('单栏', _value.columnMode == ReaderColumnMode.single),
-                    _Choice('双栏', _value.columnMode == ReaderColumnMode.dual),
+                    for (final mode in const {
+                      0: '单页',
+                      1: '双页',
+                      2: '横屏双页',
+                      3: '平板或横屏',
+                    }.entries)
+                      _Choice(
+                        mode.value,
+                        _value.style.integer(
+                              'doubleHorizontalPage',
+                              _value.columnMode == ReaderColumnMode.single
+                                  ? 0
+                                  : _value.columnMode == ReaderColumnMode.dual
+                                  ? 1
+                                  : 3,
+                            ) ==
+                            mode.key,
+                      ),
                   ],
                   onSelected: (index) => _apply(
-                    (value) => value.copyWith(
-                      columnMode: ReaderColumnMode.values[index],
+                    (p) => p.copyWith(
+                      style: p.style.update({'doubleHorizontalPage': index}),
                     ),
                   ),
                 ),
@@ -446,6 +553,20 @@ class _ReaderPreferencesPageState extends State<ReaderPreferencesPage>
                 _value.continuousReading,
                 (enabled) => _apply(
                   (value) => value.copyWith(continuousReading: enabled),
+                ),
+              ),
+              _sliderRow(
+                label: '相邻章节预下载',
+                value: _value.neighborChapterPrefetchCount.toDouble(),
+                min: 0,
+                max: 3,
+                divisions: 3,
+                format: (value) =>
+                    value.round() == 0 ? '关闭' : '前后各 ${value.round()} 章',
+                onChanged: (value) => _apply(
+                  (preferences) => preferences.copyWith(
+                    neighborChapterPrefetchCount: value.round(),
+                  ),
                 ),
               ),
             ]),
@@ -547,85 +668,87 @@ class _ReaderPreferencesPageState extends State<ReaderPreferencesPage>
                 label: '字重',
                 choices: [
                   for (final entry in const {
-                    300: '细',
-                    400: '常规',
-                    500: '中等',
-                    600: '粗',
-                    700: '加粗',
+                    100: '100',
+                    200: '200',
+                    300: '300',
+                    400: '400',
+                    500: '500',
+                    600: '600',
+                    700: '700',
+                    800: '800',
+                    900: '900',
                   }.entries)
                     _Choice(entry.value, _value.fontWeight == entry.key),
                 ],
                 onSelected: (index) => _apply(
-                  (value) => value.copyWith(
-                    fontWeight: const [300, 400, 500, 600, 700][index],
-                  ),
+                  (value) => value.copyWith(fontWeight: (index + 1) * 100),
                 ),
               ),
               _sliderRow(
                 label: '行距',
-                value: _value.lineHeight,
-                min: 1.2,
-                max: 2.4,
-                divisions: 12,
+                value: _value.lineHeight - 1,
+                min: -1,
+                max: 1,
+                divisions: 20,
                 format: (value) => value.toStringAsFixed(1),
                 onChanged: (value) => _apply(
-                  (preferences) => preferences.copyWith(lineHeight: value),
+                  (preferences) => preferences.copyWith(lineHeight: value + 1),
                 ),
               ),
               _sliderRow(
                 label: '段距',
-                value: _value.paragraphSpacing,
+                value: _value.paragraphSpacing / 10,
                 min: 0,
-                max: 32,
-                divisions: 16,
-                format: (value) => value.round().toString(),
+                max: 2,
+                divisions: 20,
+                format: (value) => '${value.toStringAsFixed(1)} 字高',
                 onChanged: (value) => _apply(
                   (preferences) =>
-                      preferences.copyWith(paragraphSpacing: value),
+                      preferences.copyWith(paragraphSpacing: value * 10),
                 ),
               ),
               _sliderRow(
                 label: '字距',
                 value: _value.letterSpacing,
                 min: -0.5,
-                max: 3,
-                divisions: 35,
-                format: (value) => value.toStringAsFixed(1),
+                max: .5,
+                divisions: 100,
+                format: (value) => '${value.toStringAsFixed(2)} em',
                 onChanged: (value) => _apply(
                   (preferences) => preferences.copyWith(letterSpacing: value),
                 ),
               ),
-              _sliderRow(
-                label: '左右边距',
-                value: _value.horizontalPadding,
-                min: 8,
-                max: 48,
-                divisions: 20,
-                format: (value) => value.round().toString(),
-                onChanged: (value) => _apply(
-                  (preferences) =>
-                      preferences.copyWith(horizontalPadding: value),
+              for (final entry in const {
+                'paddingLeft': '左边距',
+                'paddingRight': '右边距',
+                'paddingTop': '上边距',
+                'paddingBottom': '下边距',
+              }.entries)
+                _sliderRow(
+                  label: entry.value,
+                  value: switch (entry.key) {
+                    'paddingLeft' => _value.paddingLeft,
+                    'paddingRight' => _value.paddingRight,
+                    'paddingTop' => _value.paddingTop,
+                    _ => _value.paddingBottom,
+                  },
+                  min: 0,
+                  max: entry.key == 'paddingTop' ? 200 : 100,
+                  divisions: entry.key == 'paddingTop' ? 200 : 100,
+                  format: (n) => n.round().toString(),
+                  onChanged: (n) => _apply(
+                    (p) => p.copyWith(style: p.style.update({entry.key: n})),
+                  ),
                 ),
-              ),
-              _sliderRow(
-                label: '上下边距',
-                value: _value.verticalPadding,
-                min: 0,
-                max: 64,
-                divisions: 16,
-                format: (value) => value.round().toString(),
-                onChanged: (value) => _apply(
-                  (preferences) => preferences.copyWith(verticalPadding: value),
-                ),
-              ),
               _stepperRow(
                 label: '标题字号',
-                value: _value.titleSize.round(),
-                min: ReaderPreferences.minTitleSize.round(),
-                max: ReaderPreferences.maxTitleSize.round(),
+                value: (_value.titleSize - _value.fontSize).round(),
+                min: 0,
+                max: 20,
                 onChanged: (value) => _apply(
-                  (preferences) =>
-                      preferences.copyWith(titleSize: value.toDouble()),
+                  (preferences) => preferences.copyWith(
+                    titleSize: preferences.fontSize + value,
+                  ),
                 ),
               ),
               _choiceRow(
@@ -639,23 +762,15 @@ class _ReaderPreferencesPageState extends State<ReaderPreferencesPage>
                     '居中',
                     _value.titleAlignment == ReaderTitleAlignment.center,
                   ),
+                  _Choice(
+                    '隐藏',
+                    _value.titleAlignment == ReaderTitleAlignment.hidden,
+                  ),
                 ],
                 onSelected: (index) => _apply(
                   (value) => value.copyWith(
-                    titleAlignment: index == 0
-                        ? ReaderTitleAlignment.start
-                        : ReaderTitleAlignment.center,
+                    titleAlignment: ReaderTitleAlignment.values[index],
                   ),
-                ),
-              ),
-              _stepperRow(
-                label: '自动翻页间隔',
-                value: _value.autoTurnSeconds,
-                suffix: '秒',
-                min: 3,
-                max: 60,
-                onChanged: (value) => _apply(
-                  (preferences) => preferences.copyWith(autoTurnSeconds: value),
                 ),
               ),
               _switchRow(
@@ -691,6 +806,52 @@ class _ReaderPreferencesPageState extends State<ReaderPreferencesPage>
                 _value.showParagraphBubbles,
                 (enabled) => _apply(
                   (value) => value.copyWith(showParagraphBubbles: enabled),
+                ),
+              ),
+              _choiceRow(
+                label: '段评头像与图片',
+                choices: [
+                  _Choice(
+                    '自动',
+                    _value.paragraphCommentImageMode ==
+                        ReaderParagraphCommentImageMode.automatic,
+                  ),
+                  _Choice(
+                    '显示',
+                    _value.paragraphCommentImageMode ==
+                        ReaderParagraphCommentImageMode.show,
+                  ),
+                  _Choice(
+                    '隐藏',
+                    _value.paragraphCommentImageMode ==
+                        ReaderParagraphCommentImageMode.hide,
+                  ),
+                ],
+                onSelected: (index) => _apply(
+                  (value) => value.copyWith(
+                    paragraphCommentImageMode:
+                        ReaderParagraphCommentImageMode.values[index],
+                  ),
+                ),
+              ),
+              _stepperRow(
+                label: '段评预加载条数',
+                value: _value.paragraphCommentCount,
+                min: 1,
+                max: 50,
+                suffix: ' 条',
+                onChanged: (count) => _apply(
+                  (value) => value.copyWith(paragraphCommentCount: count),
+                ),
+              ),
+              _stepperRow(
+                label: '回复单次展开条数',
+                value: _value.commentReplyBatchCount,
+                min: 1,
+                max: 50,
+                suffix: ' 条',
+                onChanged: (count) => _apply(
+                  (value) => value.copyWith(commentReplyBatchCount: count),
                 ),
               ),
               _navRow(label: '点击区域', onTap: _editTapZones),
@@ -809,12 +970,28 @@ class _ReaderPreferencesPageState extends State<ReaderPreferencesPage>
                 child: InkWell(
                   onTap: _backgroundLocked
                       ? null
-                      : () => _apply(
-                          (value) => value.copyWith(
+                      : () => _apply((value) {
+                          final suffix = preset.isEink
+                              ? 'EInk'
+                              : preset.isDark
+                              ? 'Night'
+                              : '';
+                          return value.copyWith(
                             themePreset: preset,
                             clearCustomBackground: true,
-                          ),
-                        ),
+                            useCustomImage: false,
+                            style: value.style
+                                .remove(['textColor$suffix'])
+                                .update({
+                                  'bgType$suffix': 0,
+                                  'bgStr$suffix': formatReaderHexColor(
+                                    preset.backgroundColor,
+                                  ),
+                                  'textAccentColor$suffix':
+                                      formatReaderHexColor(preset.accentColor),
+                                }),
+                          );
+                        }),
                   borderRadius: BorderRadius.circular(10),
                   child: SizedBox(
                     width: width,
@@ -865,7 +1042,7 @@ class _ReaderPreferencesPageState extends State<ReaderPreferencesPage>
         ? preset.backgroundColor
         : _value.effectiveBackgroundColor;
     final text = _backgroundLocked
-        ? preset.textColor
+        ? _value.copyWith(themePreset: preset).effectiveTextColor
         : _value.effectiveTextColor;
     final fontFamily = _value.builtinSerifFont ? 'Home Serif' : _fontFamily;
     final fontName = _value.builtinSerifFont
@@ -877,7 +1054,7 @@ class _ReaderPreferencesPageState extends State<ReaderPreferencesPage>
         ? TextAlign.center
         : TextAlign.start;
     final bodyAlign = _value.justifyText ? TextAlign.justify : TextAlign.start;
-    final indent = _value.firstLineIndent ? '\u3000\u3000' : '';
+    final indent = '　' * _value.paragraphIndentCount;
     final fontWeight = FontWeight.values[_value.fontWeight ~/ 100 - 1];
     final backgroundName =
         _value.customBackgroundColor != null &&
@@ -934,18 +1111,34 @@ class _ReaderPreferencesPageState extends State<ReaderPreferencesPage>
                   ],
                 ),
                 const SizedBox(height: 10),
-                Text(
-                  '第一章 风从纸页间来',
-                  key: const ValueKey('reader-preview-title'),
-                  textAlign: titleAlign,
-                  style: TextStyle(
-                    color: text,
-                    fontFamily: fontFamily,
-                    fontSize: _value.titleSize,
-                    fontWeight: FontWeight.w600,
-                    height: 1.3,
+                if (_value.titleAlignment != ReaderTitleAlignment.hidden)
+                  Text(
+                    '第一章 风从纸页间来',
+                    key: const ValueKey('reader-preview-title'),
+                    textAlign: titleAlign,
+                    style: TextStyle(
+                      color: text,
+                      fontFamily: fontFamily,
+                      fontSize: _value.titleSize,
+                      fontWeight:
+                          FontWeight.values[((_value.style.integer(
+                                                'titleBold',
+                                                400,
+                                              ) ==
+                                              0
+                                          ? 400
+                                          : _value.style.integer(
+                                              'titleBold',
+                                              400,
+                                            )) ~/
+                                      100 -
+                                  1)
+                              .clamp(0, 8)],
+                      height:
+                          _value.style.number('titleLineSpacingExtra', 12) / 10,
+                      letterSpacing: _value.letterSpacing * _value.titleSize,
+                    ),
                   ),
-                ),
                 const SizedBox(height: 8),
                 Text(
                   '$indent山雨初歇，窗外的光落在书页上。',
@@ -957,7 +1150,7 @@ class _ReaderPreferencesPageState extends State<ReaderPreferencesPage>
                     fontSize: _value.fontSize,
                     fontWeight: fontWeight,
                     height: _value.lineHeight,
-                    letterSpacing: _value.letterSpacing,
+                    letterSpacing: _value.letterSpacing * _value.fontSize,
                   ),
                 ),
               ],

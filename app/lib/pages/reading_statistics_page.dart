@@ -23,6 +23,7 @@ import 'package:flutter/material.dart';
 import '../models/media_item.dart';
 import '../models/reading_stats.dart';
 import '../services/book_open_preferences.dart';
+import '../services/drama_feature_preferences.dart';
 import '../services/library_store.dart';
 import '../services/media_history_store.dart';
 import '../services/shelf_store.dart';
@@ -35,8 +36,10 @@ import '../widgets/mine/classic_mine_top_books.dart';
 import '../widgets/mine/mine_heatmap.dart';
 import '../widgets/mine/mine_summary.dart';
 import '../widgets/mine/mine_top_books.dart';
+import '../widgets/mine/minimal_mine_page.dart';
 import '../widgets/settings/settings_adaptive.dart';
 import '../widgets/settings/settings_archive_page.dart';
+import '../widgets/settings/settings_widgets.dart';
 import '../widgets/wenku/reading_charts.dart';
 import '../widgets/wenku/wenku_ui.dart';
 import 'detail_page.dart';
@@ -63,10 +66,20 @@ class _ReadingStatisticsPageState extends State<ReadingStatisticsPage> {
   bool _visible = false;
   bool _storeDirty = true;
   int _rhythmSelected = _rhythmDays - 1;
+  String _rankQuery = '';
+  ReadingRankSort _rankSort = ReadingRankSort.duration;
+
+  List<ReadingRankItem> get _visibleRank => _stats.rank
+      .where(
+        (item) =>
+            DramaFeaturePreferences.allowsKind(item.entry['kind']?.toString()),
+      )
+      .toList();
 
   @override
   void initState() {
     super.initState();
+    DramaFeaturePreferences.visibility.addListener(_onDramaChanged);
     _historyChanges = LibraryStore.instance.historyListenable
       ..addListener(_scheduleStoreReload);
     _readTimeChanges = LibraryStore.instance.readTimeListenable
@@ -90,11 +103,24 @@ class _ReadingStatisticsPageState extends State<ReadingStatisticsPage> {
 
   @override
   void dispose() {
+    DramaFeaturePreferences.visibility.removeListener(_onDramaChanged);
     _reloadTimer?.cancel();
     _historyChanges.removeListener(_scheduleStoreReload);
     _readTimeChanges.removeListener(_scheduleStoreReload);
     _shelfChanges.removeListener(_scheduleStoreReload);
     super.dispose();
+  }
+
+  void _onDramaChanged() => setState(() {});
+
+  void _onRankQueryChanged(String query) {
+    if (_rankQuery == query) return;
+    setState(() => _rankQuery = query);
+  }
+
+  void _onRankSortChanged(ReadingRankSort sort) {
+    if (_rankSort == sort) return;
+    setState(() => _rankSort = sort);
   }
 
   void _scheduleStoreReload() {
@@ -145,12 +171,15 @@ class _ReadingStatisticsPageState extends State<ReadingStatisticsPage> {
   @override
   Widget build(BuildContext context) {
     final today = DateUtils.dateOnly(DateTime.now());
+    final minimal = AppUiScope.isMinimal(context);
     final classic = AppUiScope.isClassic(context);
     return SettingsArchivePage(
       title: '统计',
       code: 'PERSONAL / READING RECORDS',
       child: _loading
           ? const Center(child: CircularProgressIndicator())
+          : minimal
+          ? _minimalBody(context, today)
           : classic
           ? _classicBody(context, today)
           : ListView(
@@ -169,9 +198,136 @@ class _ReadingStatisticsPageState extends State<ReadingStatisticsPage> {
                 const SizedBox(height: 34),
                 MineHeatmap(stats: _stats, today: today),
                 const SizedBox(height: 34),
-                MineTopBooks(rank: _stats.rank, onOpen: _openEntry),
+                MineTopBooks(
+                  rank: _visibleRank,
+                  onOpen: _openEntry,
+                  query: _rankQuery,
+                  sort: _rankSort,
+                  onQueryChanged: _onRankQueryChanged,
+                  onSortChanged: _onRankSortChanged,
+                ),
               ],
             ),
+    );
+  }
+
+  /// 极简主题阅读统计页：与极简「我的」页共享分组卡片语言。
+  Widget _minimalBody(BuildContext context, DateTime today) {
+    final palette = HomePalette.of(context);
+    final gutter = MediaQuery.paddingOf(context);
+    final dates = [
+      for (var back = _rhythmDays - 1; back >= 0; back--)
+        DateTime(today.year, today.month, today.day - back),
+    ];
+    final minutes = [for (final day in dates) _stats.minutesOn(day)];
+    final averages = <double?>[
+      for (var i = 0; i < minutes.length; i++)
+        i < 6 ? null : _averageOf(minutes.sublist(i - 6, i + 1)),
+    ];
+    final selected = _rhythmSelected.clamp(0, dates.length - 1);
+    final selectedMinutes = minutes[selected];
+    return ListView(
+      key: const ValueKey('reading-statistics-list'),
+      padding: EdgeInsets.fromLTRB(
+        homeGutter,
+        gutter.top + kToolbarHeight + 8,
+        homeGutter,
+        gutter.bottom + 24,
+      ),
+      children: [
+        MinimalReadingOverviewCard(
+          stats: _stats,
+          today: today,
+          showStatsLink: false,
+        ),
+        const SizedBox(height: 12),
+        SurfacePanel(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                '当前文库 · ${today.year}.${today.month}.${today.day}',
+                style: TextStyle(fontSize: 12, color: palette.muted),
+              ),
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  Expanded(
+                    child: _MinimalStatPair(label: '藏书', value: '$_shelfBooks'),
+                  ),
+                  Container(width: 0.6, height: 28, color: palette.line),
+                  Expanded(
+                    child: _MinimalStatPair(
+                      label: '有阅读记录',
+                      value: '${_stats.rank.length}',
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+        SurfacePanel(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                '阅读节律',
+                style: TextStyle(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w600,
+                  color: palette.ink,
+                ),
+              ),
+              const SizedBox(height: 14),
+              ReadingRhythmChart(
+                dates: dates,
+                minutes: minutes,
+                averageMinutes: averages,
+                selectedIndex: selected,
+                onSelected: (index) => setState(() => _rhythmSelected = index),
+              ),
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      '${dates[selected].year}年${dates[selected].month}月'
+                      '${dates[selected].day}日',
+                      style: TextStyle(fontSize: 12, color: palette.muted),
+                    ),
+                  ),
+                  if (selectedMinutes > 0)
+                    Text(
+                      formatReadingDuration(selectedMinutes),
+                      style: TextStyle(
+                        fontSize: 14.5,
+                        fontWeight: FontWeight.w600,
+                        color: palette.ink,
+                      ),
+                    ),
+                ],
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+        MinimalHeatmapCard(stats: _stats, today: today),
+        const SizedBox(height: 12),
+        MinimalTopBooksCard(
+          rank: _visibleRank,
+          onOpen: _openEntry,
+          previewCount: ClassicMineTopBooks.defaultPreviewCount,
+          query: _rankQuery,
+          sort: _rankSort,
+          onQueryChanged: _onRankQueryChanged,
+          onSortChanged: _onRankSortChanged,
+          showControls: true,
+        ),
+      ],
     );
   }
 
@@ -219,7 +375,15 @@ class _ReadingStatisticsPageState extends State<ReadingStatisticsPage> {
         ),
         const SizedBox(height: 26),
         ClassicMineHeatmap(stats: _stats, today: today),
-        ClassicMineTopBooks(rank: _stats.rank, onOpen: _openEntry),
+        ClassicMineTopBooks(
+          rank: _visibleRank,
+          onOpen: _openEntry,
+          query: _rankQuery,
+          sort: _rankSort,
+          onQueryChanged: _onRankQueryChanged,
+          onSortChanged: _onRankSortChanged,
+          showControls: true,
+        ),
       ],
     );
   }
@@ -290,4 +454,33 @@ class _ReadingStatisticsPageState extends State<ReadingStatisticsPage> {
 
   static double _averageOf(List<double> values) =>
       values.fold<double>(0, (sum, value) => sum + value) / values.length;
+}
+
+class _MinimalStatPair extends StatelessWidget {
+  const _MinimalStatPair({required this.label, required this.value});
+
+  final String label;
+  final String value;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = HomePalette.of(context);
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(
+          value,
+          style: TextStyle(
+            fontSize: 22,
+            height: 1.15,
+            fontWeight: FontWeight.w700,
+            color: palette.ink,
+            fontFeatures: const [FontFeature.tabularFigures()],
+          ),
+        ),
+        const SizedBox(height: 4),
+        Text(label, style: TextStyle(fontSize: 12, color: palette.muted)),
+      ],
+    );
+  }
 }

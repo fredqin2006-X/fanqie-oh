@@ -4,6 +4,7 @@ import { common } from '@kit.AbilityKit';
 import { window } from '@kit.ArkUI';
 import { batteryInfo } from '@kit.BasicServicesKit';
 import { DocumentPlugin } from './DocumentPlugin';
+import { HostError } from './DocumentFiles';
 
 // Reader and media hold independent wake leases, so closing an old reader cannot
 // turn off a newer player's keep-awake request. All changes are window-scoped.
@@ -59,6 +60,10 @@ export class ReaderPlugin implements FlutterPlugin, MethodCallHandler, StreamHan
     this.queue = this.queue.then(async () => {
       try {
         if (call.method === 'pickFont') { result.success(await this.documents.pickFont()); return; }
+        if (call.method === 'pickImage') {
+          const limit = call.argument('maxBytes') as number | null;
+          result.success(await this.documents.pickImage(typeof limit === 'number' ? Math.min(limit, 32 * 1024 * 1024) : 32 * 1024 * 1024)); return;
+        }
         const session = call.argument('session') as string;
         if (call.method === 'start') {
           if (typeof session !== 'string' || session.length > 128) { throw new Error('SESSION'); }
@@ -91,7 +96,10 @@ export class ReaderPlugin implements FlutterPlugin, MethodCallHandler, StreamHan
           case 'suspend': case 'stop': await this.finish(); result.success(null); break;
           default: result.notImplemented();
         }
-      } catch (_) { result.error('READER_DEVICE_FAILED', '阅读设备设置未能完成', null); }
+      } catch (error) {
+        if (error instanceof HostError) { result.error(error.code, error.message, null); return; }
+        result.error('READER_DEVICE_FAILED', '阅读设备设置未能完成', null);
+      }
     });
   }
   private async setBrightness(value: number): Promise<void> {

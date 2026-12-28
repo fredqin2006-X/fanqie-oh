@@ -1,9 +1,12 @@
+import '../../services/poster_cache.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 
+import '../../services/desktop_platform.dart';
 import '../../models/book_detail.dart' show formatCounter;
 import '../../models/playlet_comment.dart';
 import '../../services/api_client.dart';
+import '../app_ui/app_ui_scope.dart';
 import '../comment_emoji.dart';
 import '../copyable_text.dart';
 import '../home/home_cell_blocks.dart' show HomeBlockMore;
@@ -53,13 +56,13 @@ class SeriesDetailReviews extends StatelessWidget {
                     label: '全部',
                   ),
           ),
-          _body(palette),
+          _body(context, palette),
         ],
       ),
     );
   }
 
-  Widget _body(HomePalette palette) {
+  Widget _body(BuildContext context, HomePalette palette) {
     if (loading) return const SeriesDetailSkeleton();
     if (failed) {
       return SeriesRetryInline(message: '剧评加载失败', onRetry: onRetry);
@@ -74,14 +77,22 @@ class SeriesDetailReviews extends StatelessWidget {
         ),
       );
     }
+    final cardMode = !isWindowsDesktop && AppUiScope.isClassic(context);
     return ConstrainedBox(
-      constraints: const BoxConstraints(maxWidth: maxListWidth),
+      constraints: BoxConstraints(
+        maxWidth: isWindowsDesktop || cardMode ? double.infinity : maxListWidth,
+      ),
       child: Column(
         key: const ValueKey('series-detail-comment-list'),
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           for (var i = 0; i < comments.length; i++)
-            _row(palette, comments[i], last: i == comments.length - 1),
+            _row(
+              palette,
+              comments[i],
+              last: i == comments.length - 1,
+              cardMode: cardMode,
+            ),
         ],
       ),
     );
@@ -91,72 +102,123 @@ class SeriesDetailReviews extends StatelessWidget {
     HomePalette palette,
     PlayletComment comment, {
     required bool last,
-  }) => Container(
-    padding: const EdgeInsets.symmetric(vertical: 10),
-    decoration: BoxDecoration(
-      border: last ? null : Border(bottom: BorderSide(color: palette.line)),
-    ),
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(
-          children: [
-            Container(
-              width: 22,
-              height: 22,
-              decoration: BoxDecoration(
-                color: palette.soft,
-                shape: BoxShape.circle,
-                border: palette.eink ? Border.all(color: palette.line) : null,
+    required bool cardMode,
+  }) {
+    final ink = isWindowsDesktop ? Colors.white : palette.ink;
+    final muted = isWindowsDesktop ? Colors.white54 : palette.muted;
+    return Container(
+      padding: EdgeInsets.symmetric(
+        vertical: isWindowsDesktop
+            ? 16
+            : cardMode
+            ? 12
+            : 10,
+        horizontal: isWindowsDesktop ? 16 : 0,
+      ),
+      margin: isWindowsDesktop ? const EdgeInsets.only(bottom: 10) : null,
+      decoration: BoxDecoration(
+        color: isWindowsDesktop ? const Color(0xff15161b) : null,
+        borderRadius: isWindowsDesktop ? BorderRadius.circular(12) : null,
+        border: isWindowsDesktop
+            ? Border.all(color: const Color(0xff2a2b33))
+            : last
+            ? null
+            : Border(
+                bottom: BorderSide(
+                  color: palette.line,
+                  width: cardMode ? 0.6 : 1,
+                ),
               ),
-              clipBehavior: Clip.antiAlias,
-              alignment: Alignment.center,
-              child: comment.userAvatar.isEmpty
-                  ? _initial(palette, comment)
-                  : CachedNetworkImage(
-                      imageUrl: ApiClient.instance.absoluteUrl(
-                        comment.userAvatar,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: cardMode ? 24 : 22,
+                height: cardMode ? 24 : 22,
+                decoration: BoxDecoration(
+                  color: isWindowsDesktop
+                      ? const Color(0xff292a31)
+                      : palette.soft,
+                  shape: BoxShape.circle,
+                  border: palette.eink ? Border.all(color: palette.line) : null,
+                ),
+                clipBehavior: Clip.antiAlias,
+                alignment: Alignment.center,
+                child: comment.userAvatar.isEmpty
+                    ? _initial(palette, comment)
+                    : CachedNetworkImage(
+                        cacheManager: PosterCache.instance,
+                        memCacheWidth: 72,
+                        fadeInDuration: Duration.zero,
+                        fadeOutDuration: Duration.zero,
+                        imageUrl: ApiClient.instance.absoluteUrl(
+                          comment.userAvatar,
+                        ),
+                        fit: BoxFit.cover,
+                        errorWidget: (_, _, _) => _initial(palette, comment),
                       ),
-                      fit: BoxFit.cover,
-                      errorWidget: (_, _, _) => _initial(palette, comment),
+              ),
+              const SizedBox(width: 8),
+              if (cardMode)
+                Expanded(
+                  child: Text(
+                    comment.userName,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w500,
+                      color: ink,
                     ),
-            ),
-            const SizedBox(width: 8),
-            Flexible(
-              child: Text(
-                comment.userName,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(fontSize: 12, color: palette.ink),
+                  ),
+                )
+              else
+                Flexible(
+                  child: Text(
+                    comment.userName,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 12, color: ink),
+                  ),
+                ),
+              const SizedBox(width: 8),
+              Text(
+                relativeTime(comment.createdAt),
+                style: TextStyle(fontSize: cardMode ? 11.5 : 12, color: muted),
+              ),
+            ],
+          ),
+          SizedBox(height: cardMode ? 6 : 4),
+          // #477：剧评正文也可长按选中复制。
+          CopyableText(
+            comment.text,
+            child: CommentEmojiText(
+              text: comment.text,
+              maxLines: 4,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: cardMode ? 13.5 : 13,
+                height: cardMode ? 1.55 : 1.5,
+                color: ink,
               ),
             ),
-            const SizedBox(width: 8),
-            Text(
-              relativeTime(comment.createdAt),
-              style: TextStyle(fontSize: 12, color: palette.muted),
-            ),
-          ],
-        ),
-        const SizedBox(height: 4),
-        // #477：剧评正文也可长按选中复制。
-        CopyableText(
-          comment.text,
-          child: CommentEmojiText(
-            text: comment.text,
-            maxLines: 4,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(fontSize: 13, height: 1.5, color: palette.ink),
           ),
-        ),
-      ],
-    ),
-  );
+        ],
+      ),
+    );
+  }
 
   Widget _initial(HomePalette palette, PlayletComment comment) => Text(
     comment.userName.isEmpty
         ? '?'
         : String.fromCharCode(comment.userName.runes.first),
-    style: TextStyle(fontSize: 11, color: palette.ink),
+    style: TextStyle(
+      fontSize: 11,
+      color: isWindowsDesktop ? Colors.white : palette.ink,
+    ),
   );
 }
 

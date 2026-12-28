@@ -6,6 +6,7 @@ import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/services/chapter_text_formatter.dart';
 import 'package:fqapp/services/reader_full_search.dart';
 import 'package:fqapp/services/reader_preferences.dart';
+import 'package:fqapp/services/reader_search_options.dart';
 import 'package:fqapp/services/text_replacement_engine.dart';
 import 'package:fqapp/widgets/reader/reader_chapter_layout.dart';
 
@@ -23,6 +24,53 @@ TextReplacementResult _text(String text) {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('full-book regex and case options use the display text', () async {
+    final controller = ReaderFullSearchController(
+      chapters: [_chapter('regex')],
+      loadChapter: (_) async => _text('Aa aa AAA'),
+    );
+    addTearDown(controller.dispose);
+    await controller.search(
+      r'a+',
+      searchOptions: const ReaderSearchOptions(
+        regularExpression: true,
+        caseSensitive: true,
+      ),
+    );
+    expect(controller.state.matchCount, 2);
+    expect(controller.state.groups.single.hits.map((hit) => hit.matchedText), [
+      'a',
+      'aa',
+    ]);
+  });
+
+  test(
+    'search locates code and table text without shifting following prose',
+    () async {
+      final source = parseChapterContent(
+        '<pre>  find code\n</pre><table><tr>'
+        '<td>find cell</td><td>other</td></tr></table><p>find prose</p>',
+      );
+      final controller = ReaderFullSearchController(
+        chapters: [_chapter('a')],
+        loadChapter: (_) async => TextReplacementResult(
+          source: source,
+          content: source,
+          snapshotRevision: 0,
+        ),
+      );
+      addTearDown(controller.dispose);
+      await controller.search('find');
+      expect(controller.state.matchCount, 3);
+      final layout = _layout('第a章', source);
+      for (final hit in controller.state.groups.single.hits) {
+        final anchor = layout.displayOffsetForSource(hit.sourceParagraphStart);
+        final block = layout.blockAtOffset(anchor)!;
+        expect(hit.displayRange(block.text, block.start), isNotNull);
+      }
+    },
+  );
 
   test(
     'searches every chapter in order and reports partial failures honestly',

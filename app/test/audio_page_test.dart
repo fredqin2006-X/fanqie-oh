@@ -1,4 +1,7 @@
 import 'dart:async';
+import 'package:flutter/services.dart';
+import 'package:fqapp/services/desktop_listening_volume.dart';
+import 'package:fqapp/services/player_panel_preferences.dart';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -19,6 +22,124 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     AudioPreferences.instance.resetForTest();
   });
+
+  testWidgets(
+    'Linux republishes MPRIS volume on local mute',
+    (tester) async {
+      DesktopListeningVolume.resetForTest();
+      addTearDown(DesktopListeningVolume.resetForTest);
+      final player = _LinuxAudioPlayer();
+      final session = _Session(factory: () => player);
+      final advertised = <double>[];
+      const channel = MethodChannel('fqapp/native_player');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'getPlaybackSettings') {
+          expect(call.arguments['id'], player.playerId);
+          return {'volume': player.level, 'rate': 1.0};
+        }
+        if (call.method == 'startListenForeground') {
+          advertised.add(call.arguments['volume'] as double);
+        }
+        return null;
+      });
+      await _mount(tester, session, size: const Size(1100, 800));
+      expect(advertised.last, 1.0);
+      await tester.tap(find.byKey(const ValueKey('desktop-volume-button')));
+      await _flush(tester);
+      expect(player.level, 0.0);
+      expect(advertised.last, 0.0);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.linux),
+  );
+
+  testWidgets(
+    'desktop listening keeps a separate volume through mute, chapter handoff and reopening',
+    (tester) async {
+      DesktopListeningVolume.resetForTest();
+      PlayerPanelPreferences.resetVolumeForTesting();
+      addTearDown(DesktopListeningVolume.resetForTest);
+      addTearDown(PlayerPanelPreferences.resetVolumeForTesting);
+      PlayerPanelPreferences.selectVolume(.3);
+      final session = _Session();
+      await _mount(tester, session, size: const Size(1100, 800));
+      final button = find.byKey(const ValueKey('desktop-volume-button'));
+      expect(button.hitTestable(), findsOneWidget);
+      final first = session.players.first;
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await _flush(tester);
+      expect(first.calls, contains('volume:0.95'));
+      await tester.tap(button);
+      await _flush(tester);
+      expect(first.calls, contains('volume:0.0'));
+      first.emitCompleted();
+      await _flush(tester);
+      final second = session.players.last;
+      expect(second, isNot(same(first)));
+      expect(second.calls, containsAllInOrder(['volume:0.0', 'play']));
+      await tester.tap(button);
+      await _flush(tester);
+      expect(second.calls, contains('volume:0.95'));
+      expect(PlayerPanelPreferences.playbackVolume, .3);
+      await tester.pump(const Duration(milliseconds: 450));
+      await _unmount(tester);
+      DesktopListeningVolume.resetForTest();
+      await DesktopListeningVolume.load();
+      expect(DesktopListeningVolume.level.value, .95);
+      final again = _Session();
+      await tester.pumpWidget(again.app());
+      await _flush(tester);
+      expect(
+        again.players.first.calls,
+        containsAllInOrder(['volume:0.95', 'play']),
+      );
+    },
+    variant: const TargetPlatformVariant({
+      TargetPlatform.windows,
+      TargetPlatform.linux,
+      TargetPlatform.macOS,
+    }),
+  );
+
+  testWidgets(
+    'narrow desktop volume survives a voice change',
+    (tester) async {
+      DesktopListeningVolume.resetForTest();
+      addTearDown(DesktopListeningVolume.resetForTest);
+      final session = _Session(
+        store: ControlledReaderStore(
+          entry: {
+            'id': 'book',
+            'kind': 'audio',
+            'chapterId': '1',
+            'toneId': '2',
+          },
+        ),
+        voices: () async => const [
+          AudioVoice(id: '2', label: '温柔女声'),
+          AudioVoice(id: '3', label: '清亮男声'),
+        ],
+      );
+      await _mount(tester, session);
+      await tester.tap(find.byKey(const ValueKey('desktop-volume-button')));
+      await _flush(tester);
+      await tester.ensureVisible(find.byKey(const ValueKey('audio-voice')));
+      await tester.tap(find.byKey(const ValueKey('audio-voice')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('清亮男声'));
+      await _flush(tester);
+      expect(session.requests.last, '1:3');
+      session.players.last.emitPosition(const Duration(seconds: 1));
+      await _flush(tester);
+      expect(
+        session.players.last.calls,
+        containsAllInOrder(['volume:0.0', 'play']),
+      );
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.macOS),
+  );
 
   testWidgets(
     'plays a plain URL and exposes pause, seek, and 15 second controls',
@@ -508,8 +629,10 @@ void main() {
       await _flush(tester);
       await tester.pumpAndSettle();
       expect(session.requests, ['1:2', '1:3']);
-      expect(session.players.first.disposed, true);
-      expect(session.players.last.position, const Duration(seconds: 45));
+      expect(session.players.first.disposed, false);
+      // The saved position belongs to tone 2. Without a text/time mapping,
+      // switching to tone 3 honestly falls back to the target chapter start.
+      expect(session.players.last.position, Duration.zero);
       expect(session.players.last.isPlaying, false);
       expect(session.players.last.rate, 1.5);
       // An unplayed replacement voice must not replace a playable saved one.
@@ -519,6 +642,10 @@ void main() {
       await tester.tap(find.byTooltip('播放'));
       await _flush(tester);
       expect(session.store.entry?['toneId'], '3');
+      expect(session.players.first.disposed, false);
+      session.players.last.emitPosition(const Duration(milliseconds: 45001));
+      await _flush(tester);
+      expect(session.players.first.disposed, true);
     },
   );
 
@@ -586,6 +713,50 @@ void main() {
   );
 
   testWidgets(
+    'voice discovery retries in the open sheet while playback stays available',
+    (tester) async {
+      final discovered = Completer<AudioExtras>();
+      var calls = 0;
+      final session = _Session(
+        extras: (_) {
+          calls++;
+          if (calls == 1) throw StateError('tones unavailable');
+          return discovered.future;
+        },
+      );
+      await _mount(tester, session);
+      final player = session.players.single;
+      await tester.ensureVisible(find.byKey(const Key('audio-voice')));
+      await tester.tap(find.byKey(const Key('audio-voice')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('voice_discovery_failed')), findsOneWidget);
+      expect(find.byKey(const Key('voice_discovery_empty')), findsNothing);
+      expect(player.isPlaying, isTrue);
+      await tester.tap(find.byKey(const Key('voice_discovery_retry')));
+      await tester.pump();
+      expect(find.byKey(const Key('voice_discovery_loading')), findsOneWidget);
+      expect(find.byKey(const Key('voice_discovery_failed')), findsNothing);
+      discovered.complete(
+        const AudioExtras(
+          tones: AudioToneSet(
+            ttsTones: [AudioTone(id: '96', title: '恢复的声音')],
+          ),
+        ),
+      );
+      await _flush(tester);
+      await tester.pumpAndSettle();
+      expect(calls, 2);
+      expect(find.byKey(const Key('voice_option_96')), findsOneWidget);
+      expect(find.byKey(const Key('voice_discovery_loading')), findsNothing);
+      expect(find.byKey(const Key('voice_discovery_failed')), findsNothing);
+      expect(find.text('真人讲书'), findsNothing);
+      expect(session.players.single, same(player));
+      expect(player.isPlaying, isTrue);
+      expect(session.requests, ['1:0']);
+    },
+  );
+
+  testWidgets(
     'the same book without the fixed-tone flag still lists its voices',
     (tester) async {
       final session = _Session(
@@ -603,11 +774,11 @@ void main() {
     },
   );
 
-  testWidgets('an audio book opens on 真人讲书 with its narrator voice', (
+  testWidgets('the unified voice entry shows its narrator voice', (
     tester,
   ) async {
-    // A fixed recording's voice card describes its narrator; intelligent
-    // reading, if available, belongs to a separate associated novel.
+    // A fixed recording keeps the selected narrator as the voice label while
+    // presenting the same unified voice entry as an intelligent book.
     final session = _Session(
       extras: (_) async => const AudioExtras(
         tones: AudioToneSet(
@@ -618,7 +789,13 @@ void main() {
       ),
     );
     await _mount(tester, session);
-    expect(find.text('真人讲书'), findsWidgets);
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('audio-voice')),
+        matching: find.text('声音'),
+      ),
+      findsOneWidget,
+    );
     expect(find.text('主播：老恒'), findsOneWidget);
     expect(find.text('暂无可选音色'), findsNothing);
   });
@@ -640,9 +817,17 @@ void main() {
     await tester.pumpAndSettle();
     expect(session.players.single.rate, 1.5);
     expect(session.store.entry?['rate'], 1.5);
+    // Close the speed sheet before touching the chapter controls behind it.
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('audio-speed-slider')), findsNothing);
     await tester.ensureVisible(find.byTooltip('下一章'));
     await tester.tap(find.byTooltip('下一章'));
     await _flush(tester);
+    expect(session.players, hasLength(2));
+    expect(session.players.first.disposed, isTrue);
+    expect(session.store.entry?['chapterId'], '2');
+    expect(session.players.last.isPlaying, isTrue);
     expect(session.players.last.rate, 1.5);
   });
 
@@ -1013,6 +1198,75 @@ void main() {
     expect(session.store.entry?['inShelf'], false);
   });
 
+  for (final stopNow in [true, false]) {
+    testWidgets('chapter ends during voice switch (timer expires=$stopNow)', (
+      tester,
+    ) async {
+      final source = Completer<AudioSource>();
+      final session = _Session(
+        loader: (id, {toneId}) async =>
+            toneId == '3' ? source.future : _source(id, toneId),
+        store: ControlledReaderStore(
+          entry: {
+            'id': 'book',
+            'kind': 'audio',
+            'chapterId': '1',
+            'position': 45,
+            'toneId': '2',
+            'rate': 1.5,
+          },
+        ),
+        voices: () async => const [
+          AudioVoice(id: '2', label: '温柔女声'),
+          AudioVoice(id: '3', label: '清亮男声'),
+        ],
+      );
+      await _mount(tester, session);
+      final p = session.players.single;
+      await tester.tap(find.byKey(const Key('audio_sleep')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(stopNow ? '听完本章' : '听完 2 章'));
+      await tester.pumpAndSettle();
+
+      await tester.ensureVisible(find.byKey(const ValueKey('audio-voice')));
+      await tester.tap(find.byKey(const ValueKey('audio-voice')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('清亮男声'));
+      await _flush(tester);
+      expect(session.requests, ['1:2', '1:3']);
+      p.isPlaying = false;
+      p.playingEvents.add(false);
+      p.emitCompleted();
+      p.emitCompleted(); // 同一播放器重复上报也只计一次。
+      await _flush(tester);
+
+      if (stopNow) {
+        source.complete(_source('1', '3'));
+      } else {
+        source.completeError(StateError('网络中断'));
+      }
+      await _flush(tester);
+      await tester.pumpAndSettle();
+      if (stopNow) {
+        expect(session.requests, ['1:2', '1:3']);
+        expect(session.players, hasLength(1));
+        expect(p.isPlaying, isFalse);
+        expect(find.text('剩余本章'), findsNothing);
+      } else {
+        expect(find.text('剩余本章'), findsOneWidget);
+        final second = session.players.last;
+        expect(second.isPlaying, isTrue);
+        second.isPlaying = false;
+        second.playingEvents.add(false);
+        second.emitCompleted();
+        await _flush(tester);
+        expect(session.requests, ['1:2', '1:3', '2:2']);
+        expect(second.isPlaying, isFalse);
+        expect(find.text('剩余本章'), findsNothing);
+      }
+    });
+  }
+
   testWidgets('the sleep timer pauses playback when it elapses', (
     tester,
   ) async {
@@ -1070,8 +1324,9 @@ Future<void> _mount(
   WidgetTester tester,
   _Session session, {
   ThemeData? theme,
+  Size size = const Size(430, 932),
 }) async {
-  await tester.binding.setSurfaceSize(const Size(430, 932));
+  await tester.binding.setSurfaceSize(size);
   tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
   addTearDown(() async {
     await _unmount(tester);
@@ -1091,6 +1346,19 @@ class _AudioPlayer extends ControlledNativePlayer {
   Future<int> create(String cdnUrl, String keyHex, {int? startMs}) {
     keys.add(keyHex);
     return super.create(cdnUrl, keyHex, startMs: startMs);
+  }
+}
+
+class _LinuxAudioPlayer extends _AudioPlayer {
+  double level = 1;
+
+  @override
+  int get playerId => 42;
+
+  @override
+  Future<void> setVolume(double volume) async {
+    await super.setVolume(volume);
+    level = volume;
   }
 }
 

@@ -11,7 +11,7 @@ import 'episode_source_cache.dart';
 import 'playback_issue.dart';
 
 /// The `codec` the Rust core reports for a rendition no platform decoder can
-/// play (`BYTEVC2_CODEC` in `rust/src/endpoints/video.rs`). Only a request that
+/// play (`BYTEVC2_CODEC` in the core response contract). Only a request that
 /// declared `transcode=1` can receive it.
 const String bytevc2Codec = 'bytevc2';
 

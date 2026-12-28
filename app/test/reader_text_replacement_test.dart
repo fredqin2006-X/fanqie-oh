@@ -26,7 +26,8 @@ void main() {
           const TextReplacementRule(id: 'a', pattern: '漂亮国', replacement: '美国'),
         ],
       );
-      await tester.pumpWidget(
+      await pumpReaderWidget(
+        tester,
         MaterialApp(
           home: ReaderPage(
             bookId: 'local:replacement',
@@ -52,11 +53,11 @@ void main() {
       }
       expect(find.textContaining('他来到了美国。'), findsOneWidget);
       await store.save(enabled: false, rules: store.snapshot.rules);
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(find.textContaining('他来到了漂亮国。'), findsOneWidget);
       expect(tester.takeException(), isNull);
-      await tester.pumpWidget(const SizedBox());
-      await tester.pumpAndSettle();
+      await pumpReaderWidget(tester, const SizedBox());
+      await pumpReaderAndSettle(tester);
     },
   );
   testWidgets(
@@ -75,7 +76,8 @@ void main() {
           ),
         ],
       );
-      await tester.pumpWidget(
+      await pumpReaderWidget(
+        tester,
         MaterialApp(
           home: ReaderPage(
             bookId: 'b',
@@ -107,12 +109,12 @@ void main() {
       await tester.tapAt(
         tester.getCenter(find.byKey(const ValueKey('reader-page-surface'))),
       );
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       // 缓存入口在顶栏「更多阅读操作」菜单里。
       await tester.tap(find.byKey(const ValueKey('reader-header-more')));
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       await tester.tap(find.byKey(const ValueKey('reader-cache')));
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       final sheet = tester.widget<ChapterCacheSheet>(
         find.byType(ChapterCacheSheet),
       );
@@ -137,8 +139,8 @@ void main() {
       await waitFor('NEW original');
       expect(find.textContaining('old original'), findsNothing);
       expect(tester.takeException(), isNull);
-      await tester.pumpWidget(const SizedBox());
-      await tester.pumpAndSettle();
+      await pumpReaderWidget(tester, const SizedBox());
+      await pumpReaderAndSettle(tester);
     },
   );
   testWidgets('fully removed chapter offers a way to disable replacement', (
@@ -162,7 +164,8 @@ void main() {
         snapshot: store.snapshot,
       ),
     );
-    await tester.pumpWidget(
+    await pumpReaderWidget(
+      tester,
       MaterialApp(
         home: ReaderPage(
           bookId: 'local:empty',
@@ -176,14 +179,14 @@ void main() {
         ),
       ),
     );
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     expect(find.text('本章正文已被替换规则清空'), findsOneWidget);
     await tester.tap(find.text('停用正文替换'));
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     expect(find.textContaining('body'), findsOneWidget);
     expect(tester.takeException(), isNull);
-    await tester.pumpWidget(const SizedBox());
-    await tester.pumpAndSettle();
+    await pumpReaderWidget(tester, const SizedBox());
+    await pumpReaderAndSettle(tester);
   });
   testWidgets('cancelled older refresh cannot overwrite newer disk cache', (
     tester,
@@ -203,7 +206,8 @@ void main() {
       illustrationsChecked: true,
     ).toCacheText();
     await cache.write(bookId: 'b', chapterId: 'c', title: 'C', text: original);
-    await tester.pumpWidget(
+    await pumpReaderWidget(
+      tester,
       MaterialApp(
         home: ReaderPage(
           bookId: 'b',
@@ -218,26 +222,26 @@ void main() {
         ),
       ),
     );
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     expect(engine.waiting, isNotNull);
     await tester.tapAt(
       tester.getCenter(find.byKey(const ValueKey('reader-page-surface'))),
     );
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     await tester.tap(find.byKey(const ValueKey('reader-header-more')));
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     await tester.tap(find.byKey(const ValueKey('reader-cache')));
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     final sheet = tester.widget<ChapterCacheSheet>(
       find.byType(ChapterCacheSheet),
     );
     sheet.onContentAvailable!(chapter, b);
     await cache.write(bookId: 'b', chapterId: 'c', title: 'C', text: b);
     engine.release();
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     expect(cache.content['b']!['c'], b);
-    await tester.pumpWidget(const SizedBox());
-    await tester.pumpAndSettle();
+    await pumpReaderWidget(tester, const SizedBox());
+    await pumpReaderAndSettle(tester);
   });
   ReaderLayoutSpec spec() => ReaderLayoutSpec(
     viewport: const Size(360, 640),
@@ -353,6 +357,9 @@ class _DelayedReplacementEngine extends TextReplacementEngine {
     required String chapterTitle,
     required TextReplacementSnapshot snapshot,
     TextReplacementCancellation? cancellation,
+    TextReplacementContext? context,
+    TextReplacementTarget target = TextReplacementTarget.content,
+    bool includeTitle = true,
   }) async {
     final result = TextReplacementResult(
       source: source,

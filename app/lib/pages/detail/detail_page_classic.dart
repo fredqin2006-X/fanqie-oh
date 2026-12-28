@@ -18,15 +18,37 @@ extension _DetailPageClassic on _DetailPageState {
         key: const Key('detail_classic_page'),
         backgroundColor: palette.canvas,
         appBar: _classicAppBar(context, palette),
-        body: _classicPhoneBody(context, palette),
+        body: ThemeBackdrop(
+          child: ThemeContainerSurface(
+            slot: 'detail',
+            surfaceColor: palette.canvas,
+            child: _classicPhoneBody(context, palette),
+          ),
+        ),
         bottomNavigationBar: ClassicDetailReadBar(
           label: _readBarLabel,
           opening: _opening,
           enabled: _supported && !_loading && _allChapters.isNotEmpty,
-          actionsEnabled: _supported && _isBook,
+          actionsEnabled:
+              _supported &&
+              (_isBook ||
+                  _isManga && !_loading && _allChapters.isNotEmpty ||
+                  _isAudio && !_loading && _allChapters.isNotEmpty ||
+                  _isVideo &&
+                      supportsVideoPlayback &&
+                      !_loading &&
+                      _allChapters.isNotEmpty),
           onRead: () => unawaited(_openLastPosition()),
           onListen: _isBook ? () => unawaited(_openListening()) : null,
-          onDownload: _isBook ? () => unawaited(_showDownloadSheet()) : null,
+          onDownload: _isBook
+              ? () => unawaited(_showDownloadSheet())
+              : _isManga
+              ? _showComicDownloadSheet
+              : _isVideo
+              ? _showDramaDownloadSheet
+              : _isAudio
+              ? _showAudioDownloadSheet
+              : null,
           download: _isBook ? _downloadProgress : null,
         ),
       );
@@ -78,6 +100,13 @@ extension _DetailPageClassic on _DetailPageState {
       ),
     ),
     actions: [
+      if (_isBook && (_allChapters.isNotEmpty || _cachedBook != null))
+        IconButton(
+          key: const Key('detail_action_export'),
+          tooltip: '导出书籍',
+          onPressed: () => unawaited(_openExportDialog()),
+          icon: const Icon(LucideIcons.hard_drive_download, size: 20),
+        ),
       if (_isBook && _allChapters.isNotEmpty)
         IconButton(
           key: const Key('detail_action_ai'),
@@ -121,7 +150,7 @@ extension _DetailPageClassic on _DetailPageState {
         style: const TextStyle(letterSpacing: 0),
         child: RefreshIndicator(
           onRefresh: _load,
-          color: palette.eink ? palette.ink : HomePalette.accent,
+          color: palette.eink ? palette.ink : HomePalette.accentOf(context),
           backgroundColor: palette.surface,
           child: CustomScrollView(
             key: const Key('detail_scroll'),
@@ -248,7 +277,7 @@ extension _DetailPageClassic on _DetailPageState {
   /// the order the reader stores, and the sheet's own 正序/倒序 only applies to
   /// that visit (reopening it starts at 正序 in both styles).
   Widget _classicDirectorySection() {
-    // 全局集号未知时，「已读 N%」的 N 没有意义，不展示进度行。
+    // 全局集号未知时，「已看 N%」的 N 没有意义，不展示进度行。
     final complete = !_isVideo || hasCompleteEpisodeCatalogue(_allChapters);
     return ClassicDetailDirectorySection(
       statusLabel: _classicDirectoryStatus,
@@ -257,6 +286,8 @@ extension _DetailPageClassic on _DetailPageState {
       currentIndex: _previewCurrentIndex(),
       resumeIndex: complete ? _resumeIndex : null,
       chapterCount: complete ? _allChapters.length : 0,
+      kind: widget.item.kind,
+      progressPercent: complete ? _detailProgressSnapshot?.percent : null,
       readTimeLabel: _resumeTimeLabel(),
       error: _directoryError,
       onOpenAll: () => unawaited(_openDirectory()),

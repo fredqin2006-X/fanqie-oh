@@ -146,6 +146,27 @@ void main() {
     },
   );
 
+  test('warmUp 去重在途调用并暴露 pendingWarmUp，预热后可读缓存目录', () async {
+    RankCache.hiveReady = true;
+    final writer = RankCache();
+    await writer.saveCatalog(_catalog());
+    await writer.close();
+
+    final reader = RankCache();
+    expect(reader.pendingWarmUp, isNull);
+    expect(reader.loadCatalog(), isNull, reason: '预热前未开箱，读不到磁盘缓存');
+
+    final first = reader.warmUp();
+    expect(reader.pendingWarmUp, isNotNull);
+    final second = reader.warmUp();
+    expect(identical(first, second), isTrue);
+
+    await Future.wait([first, second]);
+    expect(reader.pendingWarmUp, isNull);
+    expect(reader.loadCatalog()?.catalog.rankId, 'r1');
+    await reader.close();
+  });
+
   test('写入会淘汰过期榜单并限制榜单键数', () async {
     RankCache.hiveReady = true;
     final writer = RankCache();

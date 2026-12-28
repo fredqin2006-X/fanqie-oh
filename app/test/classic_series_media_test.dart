@@ -1,5 +1,5 @@
 import 'package:flutter/material.dart';
-import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:fqapp/models/media_item.dart';
@@ -12,6 +12,7 @@ import 'package:fqapp/widgets/wenku/wenku_ui.dart';
 
 import 'support/app_ui_host.dart';
 import 'support/fakes.dart';
+import 'support/flutter_test_compat.dart';
 
 /// Classic/archive presentation for the two shared media surfaces in this
 /// slice: the short-drama section header and the feed quick catalogue.
@@ -42,8 +43,8 @@ void main() {
     expect(find.byType(ArchiveSection), findsNothing);
     final classicTitle = tester.widget<Text>(find.text('选集'));
     expect(classicTitle.style?.fontSize, 15);
-    expect(classicTitle.style?.height, 1.6);
-    expect(classicTitle.style?.fontWeight, FontWeight.w700);
+    expect(classicTitle.style?.height, 1.35);
+    expect(classicTitle.style?.fontWeight, FontWeight.w600);
     expect(
       classicTitle.style?.color,
       HomePalette.of(tester.element(find.text('选集'))).ink,
@@ -80,6 +81,39 @@ void main() {
 
     expect(selected, [1]);
     expect(find.byType(PlayletQuickCatalogSheet), findsNothing);
+  });
+
+  testWidgets('快速选集：完整目录显示批量下载入口并传递目录和当前集', (tester) async {
+    final previousPlatform = debugDefaultTargetPlatformOverride;
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    addTearDown(() => debugDefaultTargetPlatformOverride = previousPlatform);
+    (List<Chapter>, int)? selection;
+    await _pumpQuickCatalogue(
+      tester,
+      item: _seriesItem(),
+      loader: (_, _) async => [
+        [
+          Chapter(itemId: 'ep0', title: '第一集', volumeName: '剧集'),
+          Chapter(itemId: 'ep1', title: '第二集', volumeName: '剧集'),
+        ],
+      ],
+      onEpisodeSelected: (_, _) {},
+      onBatchDownload: (result) {
+        selection = result;
+      },
+    );
+
+    expect(
+      find.byKey(const ValueKey('quick-catalog-batch-download')),
+      findsOneWidget,
+    );
+    await tester.tap(
+      find.byKey(const ValueKey('quick-catalog-batch-download')),
+    );
+    await tester.pump();
+
+    expect(selection?.$1.map((chapter) => chapter.itemId), ['ep0', 'ep1']);
+    expect(selection?.$2, 0);
   });
 
   testWidgets('快速选集：目录为空时退回当前视频，不冒充第 1 集', (tester) async {
@@ -143,6 +177,7 @@ Future<void> _pumpQuickCatalogue(
   required Future<List<List<Chapter>>> Function(String id, String tab) loader,
   required void Function(int episodeIndex, List<Chapter> allEpisodes)
   onEpisodeSelected,
+  ValueChanged<(List<Chapter>, int)>? onBatchDownload,
   MemoryReaderStore? history,
 }) async {
   await tester.pumpWidget(
@@ -158,6 +193,7 @@ Future<void> _pumpQuickCatalogue(
                 historyStore: history,
                 onEpisodeSelected: onEpisodeSelected,
                 onFullscreen: () {},
+                onBatchDownload: onBatchDownload,
               );
             },
             child: const Text('open'),

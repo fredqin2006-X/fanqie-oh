@@ -233,7 +233,7 @@ class _ReaderBookmarksPanelState extends State<ReaderBookmarksPanel> {
           icon: Icon(
             LucideIcons.bookmark_plus,
             size: 20,
-            color: preset.textColor,
+            color: preset.paletteOf(context).textColor,
           ),
         ),
       ],
@@ -249,7 +249,10 @@ class _ReaderBookmarksPanelState extends State<ReaderBookmarksPanel> {
               child: Text(
                 records == null ? '本地书签' : '本书 ${records.length} 条记录',
                 key: const ValueKey('reader-bookmarks-status'),
-                style: TextStyle(fontSize: 12, color: preset.mutedTextColor),
+                style: TextStyle(
+                  fontSize: 12,
+                  color: preset.paletteOf(context).mutedTextColor,
+                ),
               ),
             ),
             if (_loading)
@@ -257,8 +260,8 @@ class _ReaderBookmarksPanelState extends State<ReaderBookmarksPanel> {
                 padding: const EdgeInsets.symmetric(horizontal: 20),
                 child: LinearProgressIndicator(
                   minHeight: 2,
-                  color: preset.accentColor,
-                  backgroundColor: preset.fieldColor,
+                  color: preset.paletteOf(context).accentColor,
+                  backgroundColor: preset.paletteOf(context).fieldColor,
                 ),
               ),
             if (_readError != null)
@@ -275,7 +278,7 @@ class _ReaderBookmarksPanelState extends State<ReaderBookmarksPanel> {
                 const ValueKey('reader-bookmarks-retry-action'),
                 busy ? null : _retryAction,
               ),
-            Divider(height: 1, color: preset.borderColor),
+            Divider(height: 1, color: preset.paletteOf(context).borderColor),
             Expanded(
               child: records == null
                   ? const SizedBox.shrink()
@@ -284,7 +287,9 @@ class _ReaderBookmarksPanelState extends State<ReaderBookmarksPanel> {
                       child: Text(
                         '还没有书签，点右上角保存当前位置',
                         textAlign: TextAlign.center,
-                        style: TextStyle(color: preset.mutedTextColor),
+                        style: TextStyle(
+                          color: preset.paletteOf(context).mutedTextColor,
+                        ),
                       ),
                     )
                   : ListView.builder(
@@ -328,14 +333,19 @@ class _ReaderBookmarksPanelState extends State<ReaderBookmarksPanel> {
         Expanded(
           child: Text(
             message,
-            style: TextStyle(fontSize: 12, color: preset.accentColor),
+            style: TextStyle(
+              fontSize: 12,
+              color: preset.paletteOf(context).accentColor,
+            ),
           ),
         ),
         if (onRetry != null)
           TextButton(
             key: key,
             onPressed: onRetry,
-            style: TextButton.styleFrom(foregroundColor: preset.accentColor),
+            style: TextButton.styleFrom(
+              foregroundColor: preset.paletteOf(context).accentColor,
+            ),
             child: const Text('重试'),
           ),
       ],
@@ -350,6 +360,7 @@ class _ReaderBookmarksPanelState extends State<ReaderBookmarksPanel> {
   ) {
     final deleting = _deleting == record.key;
     final excerpt = record.text.trim();
+    final note = record.note.trim();
     return InkWell(
       key: ValueKey('reader-bookmark-${record.key}'),
       onTap: busy ? null : () => Navigator.pop(context, record),
@@ -369,7 +380,7 @@ class _ReaderBookmarksPanelState extends State<ReaderBookmarksPanel> {
                     style: TextStyle(
                       fontSize: 14,
                       fontWeight: FontWeight.w600,
-                      color: preset.textColor,
+                      color: preset.paletteOf(context).textColor,
                     ),
                   ),
                   if (excerpt.isNotEmpty) ...[
@@ -381,7 +392,20 @@ class _ReaderBookmarksPanelState extends State<ReaderBookmarksPanel> {
                       style: TextStyle(
                         fontSize: 12,
                         height: 1.45,
-                        color: preset.mutedTextColor,
+                        color: preset.paletteOf(context).mutedTextColor,
+                      ),
+                    ),
+                  ],
+                  if (note.isNotEmpty) ...[
+                    const SizedBox(height: 3),
+                    Text(
+                      note,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 12,
+                        height: 1.4,
+                        color: preset.paletteOf(context).accentColor,
                       ),
                     ),
                   ],
@@ -397,7 +421,7 @@ class _ReaderBookmarksPanelState extends State<ReaderBookmarksPanel> {
               icon: Icon(
                 LucideIcons.trash,
                 size: 18,
-                color: preset.mutedTextColor,
+                color: preset.paletteOf(context).mutedTextColor,
               ),
             ),
           ],
@@ -589,6 +613,21 @@ class _ReaderBookmarksPanelState extends State<ReaderBookmarksPanel> {
                                   ),
                                   if (record.text.isNotEmpty)
                                     _excerpt(context, record),
+                                  if (record.note.trim().isNotEmpty) ...[
+                                    const SizedBox(height: 6),
+                                    AppText(
+                                      record.note.trim(),
+                                      maxLines: 2,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 13,
+                                        height: 1.4,
+                                        color: widget.preset
+                                            .paletteOf(context)
+                                            .accentColor,
+                                      ),
+                                    ),
+                                  ],
                                 ],
                               ),
                             ),
@@ -626,7 +665,10 @@ class _ReaderBookmarksPanelState extends State<ReaderBookmarksPanel> {
     decoration: BoxDecoration(
       border: Border(
         left: BorderSide(
-          color: widget.preset.textColor.withValues(alpha: .64),
+          color: widget.preset
+              .paletteOf(context)
+              .textColor
+              .withValues(alpha: .64),
           width: 2,
         ),
       ),

@@ -6,7 +6,6 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:hive_ce/hive.dart';
 
@@ -26,6 +25,7 @@ import 'package:fqapp/services/desktop_platform.dart';
 import 'package:fqapp/services/drama_channel_preferences.dart';
 import 'package:fqapp/services/library_store.dart';
 import 'package:fqapp/services/player_style_config.dart';
+import 'package:fqapp/services/player_panel_preferences.dart';
 import 'package:fqapp/services/shelf_store.dart';
 import 'package:fqapp/services/swipe_guide_store.dart';
 
@@ -36,7 +36,9 @@ import 'package:fqapp/widgets/video_player_chrome.dart';
 import 'package:fqapp/widgets/dock_auto_hide.dart';
 import 'package:fqapp/widgets/shell_dock.dart';
 import 'package:fqapp/widgets/wenku/wenku_ui.dart';
+
 import 'support/controlled_player.dart';
+import 'support/flutter_test_compat.dart';
 
 MediaItem _item(
   String label, {
@@ -188,6 +190,15 @@ Future<void> _flush(WidgetTester tester) async {
   await tester.pump(const Duration(milliseconds: 16));
 }
 
+Future<void> _leaveWindowsOrbit(
+  WidgetTester tester, {
+  required String channel,
+}) async {
+  if (find.byKey(const Key('windows-hongguo-home')).evaluate().isEmpty) return;
+  await tester.tap(find.widgetWithText(TextButton, channel));
+  await _flush(tester);
+}
+
 /// 横滑切标签的收尾：PageView 用 260ms 吸附到目标页。
 ///
 /// `_flush` 只推进 16ms，动画跑完之前页面还没落位，所以凡断言切换结果的
@@ -236,6 +247,8 @@ void main() {
   });
 
   tearDown(() async {
+    debugDefaultTargetPlatformOverride = null;
+    DesktopPlatform.fullscreen.value = false;
     PlayerStyleConfig.instance = PlayerStyleConfig.defaults;
     await Hive.close().timeout(
       const Duration(seconds: 10),
@@ -313,15 +326,17 @@ void main() {
       await tester.pump(const Duration(milliseconds: 80));
       await tester.tapAt(surface);
       await tester.pump(const Duration(milliseconds: 80));
+      expect(player.playing, gesture == 1);
     }
     expect(find.byKey(const ValueKey('player-like-animation')), findsNothing);
     expect(DiggStore.instance.containsItem(_item('8-0')), isFalse);
     expect(ShelfStore.instance.containsItem(_item('8-0')), isFalse);
-    expect(player.calls.where((call) => call == 'pause'), isEmpty);
-    await tester.pump(const Duration(milliseconds: 900));
+    expect(player.calls.where((call) => call == 'pause'), hasLength(1));
+    expect(player.calls.where((call) => call == 'play'), hasLength(1));
+    await tester.pump(const Duration(milliseconds: 301));
     await tester.tapAt(surface);
     await tester.pump(const Duration(milliseconds: 400));
-    expect(player.calls.where((call) => call == 'pause'), hasLength(1));
+    expect(player.calls.where((call) => call == 'pause'), hasLength(2));
     await tester.tap(find.byKey(const ValueKey('player-catalog-bar')));
     // sheet 在首帧布局后才启动 200ms 动画，再推进两帧让惰性格子挂载。
     await tester.pump();
@@ -337,7 +352,7 @@ void main() {
     await _flush(tester);
   });
 
-  test('the channel strip is the official five, with their real tab types', () {
+  test('the channel strip includes 真人剧 alongside the official five', () {
     final container = ProviderContainer();
     addTearDown(container.dispose);
 
@@ -347,11 +362,12 @@ void main() {
       '推荐',
       '看剧',
       '漫剧',
+      '真人剧',
       '最近',
       '收藏',
     ]);
     // 推荐 = BookstoreTabType.video_feed(16), 看剧 = video_episode(8),
-    // 漫剧 = dynamic_comic(24); the last two are device-local lists.
+    // 漫剧 = dynamic_comic(24), 真人剧 = 榜单流(26), the last two are device-local lists.
     // （预约=video_subscribe 28 无数据源，刻意不做。）
     expect(
       HomeNotifier.tabTypes[HomeNotifier.tabs[dramaChannels[0].tabIndex]],
@@ -364,8 +380,10 @@ void main() {
       24,
     );
     expect(dramaChannels[2].kind, 'manju');
-    expect(dramaChannels[3].source, DramaChannelSource.history);
-    expect(dramaChannels[4].source, DramaChannelSource.shelf);
+    expect(dramaChannels[3].source, DramaChannelSource.realDrama);
+    expect(dramaChannels[3].playsInline, isFalse);
+    expect(dramaChannels[4].source, DramaChannelSource.history);
+    expect(dramaChannels[5].source, DramaChannelSource.shelf);
   });
 
   test(
@@ -387,6 +405,101 @@ void main() {
       expect(container.read(dramaProvider).items, same(dramaItems));
       expect(container.read(homeProvider).items.first.id, startsWith('5-'));
     },
+  );
+
+  testWidgets(
+    'macOS feed wheel over volume adjusts the current episode without paging',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      PlayerPanelPreferences.resetVolumeForTesting();
+      addTearDown(() {
+        PlayerPanelPreferences.resetVolumeForTesting();
+        PlayerPanelPreferences.setDefaultMute(false);
+      });
+      await tester.binding.setSurfaceSize(const Size(960, 620));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      final seams = _Seams(failContent: false);
+      await tester.pumpWidget(
+        _scope(
+          perTab: 4,
+          child: MaterialApp(
+            home: seams.page(
+              directoryLoader: (id, tab) async => [
+                [Chapter(itemId: '$id-1', title: '第1集', volumeName: '剧集')],
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final player = seams.players.single;
+      final button = find.byKey(const ValueKey('desktop-volume-button'));
+      expect(button.hitTestable(), findsOneWidget);
+      await tester.sendEventToBinding(
+        PointerScrollEvent(
+          position: tester.getCenter(button),
+          scrollDelta: const Offset(0, 120),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(player.calls, contains('volume:0.95'));
+      expect(seams.players.single, same(player));
+      await tester.tap(button);
+      await tester.pumpAndSettle();
+      expect(player.calls, contains('volume:0.0'));
+      await tester.tap(button);
+      await tester.pumpAndSettle();
+      expect(player.calls.last, 'volume:0.95');
+      await tester.pump(const Duration(milliseconds: 450));
+      await tester.pumpWidget(const SizedBox.shrink());
+      await _flush(tester);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.macOS),
+  );
+
+  testWidgets(
+    'macOS feed keeps explicit mute while the first player is being created',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      PlayerPanelPreferences.resetVolumeForTesting();
+      addTearDown(() {
+        PlayerPanelPreferences.resetVolumeForTesting();
+        PlayerPanelPreferences.setDefaultMute(false);
+      });
+      await tester.binding.setSurfaceSize(const Size(960, 620));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      final start = Completer<void>();
+      final seams = _Seams(failContent: false, createGate: start);
+      await tester.pumpWidget(
+        _scope(
+          perTab: 4,
+          child: MaterialApp(
+            home: seams.page(
+              directoryLoader: (id, tab) async => [
+                [Chapter(itemId: '$id-1', title: '第1集', volumeName: '剧集')],
+              ],
+            ),
+          ),
+        ),
+      );
+      await _flush(tester);
+      final player = seams.players.single;
+      final button = find.byKey(const ValueKey('desktop-volume-button'));
+      expect(button.hitTestable(), findsOneWidget);
+      expect(player.isCreated, isFalse);
+      await tester.tap(button);
+      await _flush(tester);
+      expect(PlayerPanelPreferences.defaultMute, true);
+      start.complete();
+      await tester.pumpAndSettle();
+      expect(player.calls, containsAllInOrder(['volume:0.0', 'play']));
+      await tester.pump(const Duration(milliseconds: 450));
+      await tester.pumpWidget(const SizedBox.shrink());
+      await _flush(tester);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.macOS),
   );
 
   // P1-15：feed 的 inactive（通知栏/控制中心）继续播，hidden 暂停，
@@ -725,17 +838,31 @@ void main() {
       _scope(perTab: 1, child: MaterialApp(home: _Seams().page())),
     );
     await _flush(tester);
-    const labels = ['推荐', '看剧', '漫剧', '最近', '收藏'];
+    const labels = ['推荐', '看剧', '漫剧', '真人剧', '最近', '收藏'];
     for (final width in [360.0, 430.0]) {
       await tester.binding.setSurfaceSize(Size(width, 800));
       await tester.pumpAndSettle();
-      final cellWidth =
-          (width - 2 * ClassicHomeTabBar.sidePadding) / labels.length;
-      for (var index = 0; index < labels.length; index++) {
-        expect(
-          tester.getCenter(find.text(labels[index])).dx,
-          closeTo(ClassicHomeTabBar.sidePadding + (index + .5) * cellWidth, .1),
-        );
+      // 360dp 下含 3 字「真人剧」按剩余留白均分，430dp 下六槽严格等分；
+      // 两种宽度均铺满整条、不挤向左侧且无需横向滚动。
+      final firstLeft = tester.getTopLeft(find.text(labels.first)).dx;
+      final lastRight = tester.getTopRight(find.text(labels.last)).dx;
+      expect(firstLeft, greaterThanOrEqualTo(ClassicHomeTabBar.sidePadding));
+      expect(
+        lastRight,
+        lessThanOrEqualTo(width - ClassicHomeTabBar.sidePadding + 0.5),
+      );
+      if (width >= 430.0) {
+        final cellWidth =
+            (width - 2 * ClassicHomeTabBar.sidePadding) / labels.length;
+        for (var index = 0; index < labels.length; index++) {
+          expect(
+            tester.getCenter(find.text(labels[index])).dx,
+            closeTo(
+              ClassicHomeTabBar.sidePadding + (index + .5) * cellWidth,
+              .1,
+            ),
+          );
+        }
       }
       await tester.tap(find.text('漫剧'));
       await tester.pumpAndSettle();
@@ -2052,7 +2179,7 @@ void main() {
     expect(playerPage.initialSeriesDetail?.title, '2-0 作品');
   });
 
-  testWidgets('桌面宽屏 feed：停靠面板带选集与简介，标题栏剧名让位', (tester) async {
+  testWidgets('Windows 双翼首页进入推荐后显示短剧 feed 与计数', (tester) async {
     SharedPreferences.setMockInitialValues({});
     debugDefaultTargetPlatformOverride = TargetPlatform.windows;
     await tester.binding.setSurfaceSize(const Size(1280, 800));
@@ -2066,14 +2193,10 @@ void main() {
       ),
     );
     await _flush(tester);
+    await _leaveWindowsOrbit(tester, channel: '推荐');
 
-    // 停靠面板：选集段头 + 简介（来自卡片 intro）；计数条是桌面 feed 底栏。
-    expect(find.text('选集'), findsOneWidget);
-    expect(find.text('桌面简介甲'), findsOneWidget);
+    expect(find.byKey(const ValueKey('desktop-feed-player')), findsOneWidget);
     expect(find.text('1 / 3'), findsOneWidget);
-    // 剧名只在面板头部出现一份（标题栏在停靠时不再重复）。
-    expect(find.text('16-0 作品'), findsOneWidget);
-    expect(find.byTooltip('收起面板'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
     debugDefaultTargetPlatformOverride = null;
   });
@@ -2088,6 +2211,7 @@ void main() {
       _scope(perTab: 3, child: MaterialApp(home: _Seams().page())),
     );
     await _flush(tester);
+    await _leaveWindowsOrbit(tester, channel: '推荐');
     expect(find.text('1 / 3'), findsOneWidget);
 
     final pointer = TestPointer(1, PointerDeviceKind.mouse);
@@ -2098,7 +2222,7 @@ void main() {
     await tester.sendEventToBinding(pointer.scroll(const Offset(0, 240)));
     await _flush(tester);
     expect(find.text('2 / 3'), findsOneWidget);
-    expect(find.text('16-1 作品'), findsOneWidget);
+    expect(find.text('16-1 作品'), findsWidgets);
 
     // 紧接着的第二格滚轮落在冷却内：不切。
     await tester.sendEventToBinding(pointer.scroll(const Offset(0, 240)));
@@ -2145,15 +2269,32 @@ void main() {
         ),
       ),
     );
-    await tester.pumpAndSettle();
+    await _flush(tester);
+    await _leaveWindowsOrbit(tester, channel: '推荐');
+    for (var attempt = 0; attempt < 30 && seams.players.isEmpty; attempt++) {
+      await _flush(tester);
+    }
+    expect(seams.players, hasLength(1));
     final player = seams.players.single;
     expect(player.isPlaying, true);
 
-    // 用户手动暂停：桌面 chrome 的暂停钮就是直接对播放器下 pause，
-    // 会话的 playing 随播放器事件跟随到 false。
-    await player.pause();
+    DesktopPlatform.fullscreen.value = true;
+    addTearDown(() => DesktopPlatform.fullscreen.value = false);
+    await _flush(tester);
+    final toggle = find.byTooltip('播放 / 暂停（空格）').hitTestable();
+    await tester.tap(toggle);
     await _flush(tester);
     expect(player.isPlaying, false);
+    // 暂停后即使超过 3 秒自动隐藏时间，播放按钮也应保持可见。
+    await tester.pump(const Duration(seconds: 4));
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(toggle, findsOneWidget);
+    expect(
+      find.descendant(of: toggle, matching: find.byIcon(Icons.play_arrow)),
+      findsOneWidget,
+    );
+    DesktopPlatform.fullscreen.value = false;
+    await _flush(tester);
     final playsAfterManualPause = player.calls
         .where((call) => call == 'play')
         .length;
@@ -2207,7 +2348,12 @@ void main() {
         ),
       ),
     );
-    await tester.pumpAndSettle();
+    await _flush(tester);
+    await _leaveWindowsOrbit(tester, channel: '推荐');
+    for (var attempt = 0; attempt < 30 && seams.players.isEmpty; attempt++) {
+      await _flush(tester);
+    }
+    expect(seams.players, hasLength(1));
     final player = seams.players.single;
     expect(player.isPlaying, true);
 
@@ -2237,9 +2383,16 @@ void main() {
       _scope(perTab: 2, child: MaterialApp(home: _Seams().page())),
     );
     await _flush(tester);
+    await _leaveWindowsOrbit(tester, channel: '推荐');
 
-    expect(find.text('选集'), findsNothing);
+    // The Hongguo control bar keeps its episode entry visible, while the
+    // narrow layout opens the catalog as an overlay instead of a docked panel.
+    expect(
+      find.byKey(const Key('windows-hongguo-player-drawer')),
+      findsNothing,
+    );
     expect(find.byTooltip('收起面板'), findsNothing);
+    expect(find.widgetWithText(TextButton, '选集'), findsOneWidget);
     expect(find.text('1 / 2'), findsOneWidget);
     expect(find.text('16-0 作品'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
@@ -2257,8 +2410,12 @@ void main() {
       _scope(perTab: 2, child: MaterialApp(home: _Seams().page())),
     );
     await _flush(tester);
+    await _leaveWindowsOrbit(tester, channel: '推荐');
 
-    expect(find.text('选集'), findsNothing);
+    expect(
+      find.byKey(const Key('windows-hongguo-player-drawer')),
+      findsNothing,
+    );
     expect(find.byKey(const Key('drama_search_button')), findsNothing);
     expect(find.text('1 / 2'), findsNothing);
     // 先退全屏再拆树，避免 dispose 走 window_manager 通道。
@@ -2291,6 +2448,7 @@ void main() {
       _scope(perTab: 2, child: MaterialApp(home: _Seams().page())),
     );
     await _flush(tester);
+    await _leaveWindowsOrbit(tester, channel: '推荐');
 
     // 搜索行不渲染；分区搜索只剩频道条右端的图标一处。
     expect(find.byKey(const Key('drama_search_button')), findsNothing);
@@ -2344,7 +2502,13 @@ void main() {
 
     // 往右：漫剧 → 看剧。
     await tester.drag(
-      find.byKey(const Key('drama_manju_grid')),
+      find.descendant(
+        of: find.byType(TabSwipeArea),
+        matching: find.byWidgetPredicate(
+          (widget) =>
+              widget is PageView && widget.scrollDirection == Axis.horizontal,
+        ),
+      ),
       const Offset(260, 0),
     );
     await _settleSwipe(tester);
@@ -2450,7 +2614,13 @@ void main() {
 
     // 往右滑回去：看剧 → 推荐，双向一致。
     await tester.drag(
-      find.byKey(const Key('drama_episode_grid')),
+      find.descendant(
+        of: find.byType(TabSwipeArea),
+        matching: find.byWidgetPredicate(
+          (widget) =>
+              widget is PageView && widget.scrollDirection == Axis.horizontal,
+        ),
+      ),
       const Offset(260, 0),
     );
     await _settleSwipe(tester);

@@ -1,6 +1,5 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -26,9 +25,11 @@ import 'package:fqapp/widgets/desktop_settings_body.dart';
 import 'package:fqapp/widgets/desktop_shell_scope.dart';
 import 'package:fqapp/widgets/home/home_back_button.dart';
 import 'package:fqapp/widgets/wenku/wenku_ui.dart';
+
 import 'support/app_ui_host.dart';
 import 'support/controlled_player.dart';
 import 'support/fakes.dart';
+import 'support/flutter_test_compat.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -46,6 +47,7 @@ void main() {
   });
 
   tearDown(() {
+    debugDefaultTargetPlatformOverride = null;
     desktopTab.value = 0;
     DesktopPlatform.fullscreen.value = false;
     DesktopPlatform.maximized.value = false;
@@ -318,101 +320,112 @@ void main() {
     }
   });
 
-  testWidgets('Windows DramaPage browse grid auto-fills beyond 6 items', (
-    tester,
-  ) async {
-    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
-    await tester.binding.setSurfaceSize(const Size(1280, 800));
-    DramaChannelPreferences.reset();
-    DramaChannelPreferences.load(await SharedPreferences.getInstance());
-    final requestedOffsets = <int>[];
+  testWidgets(
+    'Windows Hongguo browse-all resolves the drama feed and auto-fills',
+    (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      await tester.binding.setSurfaceSize(const Size(1280, 800));
+      DramaChannelPreferences.reset();
+      DramaChannelPreferences.load(await SharedPreferences.getInstance());
+      final requestedOffsets = <int>[];
 
-    HomeNotifier makeNotifier({int initialTabIndex = 0}) => HomeNotifier(
-      initialTabIndex: initialTabIndex,
-      homepageLoader:
-          ({int tabType = 2, int offset = 0, String? sessionId}) async {
-            if (tabType == kChannelVideoEpisode) {
-              requestedOffsets.add(offset);
-              const pageSize = 6;
-              final items = [
-                for (var i = 0; i < pageSize; i++)
+      HomeNotifier makeNotifier({int initialTabIndex = 0}) => HomeNotifier(
+        initialTabIndex: initialTabIndex,
+        homepageLoader:
+            ({int tabType = 2, int offset = 0, String? sessionId}) async {
+              if (tabType == kChannelVideoEpisode) {
+                requestedOffsets.add(offset);
+                const pageSize = 6;
+                final items = [
+                  for (var i = 0; i < pageSize; i++)
+                    MediaItem(
+                      id: 'ep-${offset + i}',
+                      title: '短剧 ${offset + i}',
+                      cover: '',
+                      author: '演员',
+                      badge: '',
+                      ep: '全20集',
+                      kind: 'video',
+                    ),
+                ];
+                return HomepagePage(
+                  items: items,
+                  nextOffset: offset + pageSize < 24 ? offset + pageSize : null,
+                  sessionId: 'sess-1',
+                );
+              }
+              return HomepagePage(
+                items: [
                   MediaItem(
-                    id: 'ep-${offset + i}',
-                    title: '短剧 ${offset + i}',
+                    id: 'feed-1',
+                    title: '推荐剧 1',
                     cover: '',
                     author: '演员',
                     badge: '',
-                    ep: '全20集',
+                    ep: '全12集',
                     kind: 'video',
                   ),
-              ];
-              return HomepagePage(
-                items: items,
-                nextOffset: offset + pageSize < 24 ? offset + pageSize : null,
-                sessionId: 'sess-1',
-              );
-            }
-            return HomepagePage(
-              items: [
-                MediaItem(
-                  id: 'feed-1',
-                  title: '推荐剧 1',
-                  cover: '',
-                  author: '演员',
-                  badge: '',
-                  ep: '全12集',
-                  kind: 'video',
-                ),
-              ],
-              nextOffset: null,
-              sessionId: null,
-            );
-          },
-      searchLoader: (query, {int page = 1}) async => const [],
-    );
-
-    try {
-      await tester.pumpWidget(
-        ProviderScope(
-          overrides: [
-            homeProvider.overrideWith(() => makeNotifier()),
-            dramaProvider.overrideWith(
-              () => makeNotifier(initialTabIndex: dramaTabIndex),
-            ),
-          ],
-          child: MaterialApp(
-            home: DramaPage(
-              channelLoader: () async => const ChannelTable(
-                tabs: [
-                  ChannelTab(type: kChannelVideoFeed, title: '推荐'),
-                  ChannelTab(type: kChannelVideoEpisode, title: '看剧'),
                 ],
+                nextOffset: null,
+                sessionId: null,
+              );
+            },
+        searchLoader: (query, {int page = 1}) async => const [],
+      );
+
+      try {
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              homeProvider.overrideWith(() => makeNotifier()),
+              dramaProvider.overrideWith(
+                () => makeNotifier(initialTabIndex: dramaTabIndex),
               ),
-              contentLoader: (itemId, tab) async =>
-                  throw const ApiException('offline test'),
-              historyStore: ControlledReaderStore(),
-              playerFactory: () => ControlledNativePlayer(),
+            ],
+            child: MaterialApp(
+              home: DramaPage(
+                channelLoader: () async => const ChannelTable(
+                  tabs: [
+                    ChannelTab(type: kChannelVideoFeed, title: '推荐'),
+                    ChannelTab(type: kChannelDynamicComic, title: '漫剧'),
+                    ChannelTab(type: kChannelVideoEpisode, title: '看剧'),
+                  ],
+                ),
+                contentLoader: (itemId, tab) async =>
+                    throw const ApiException('offline test'),
+                historyStore: ControlledReaderStore(),
+                playerFactory: () => ControlledNativePlayer(),
+              ),
             ),
           ),
-        ),
-      );
-      await tester.pumpAndSettle();
+        );
+        expect(find.byKey(const Key('windows-hongguo-home')), findsOneWidget);
+        expect(requestedOffsets, isEmpty);
+        await tester.ensureVisible(find.text('浏览全部短剧与漫剧'));
+        await tester.tap(find.text('浏览全部短剧与漫剧'));
+        for (
+          var attempt = 0;
+          attempt < 30 &&
+              (requestedOffsets.length < 2 ||
+                  find.text('短剧 6').evaluate().isEmpty);
+          attempt++
+        ) {
+          await tester.pump(const Duration(milliseconds: 16));
+        }
 
-      await tester.tap(find.text('看剧'));
-      await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(find.byKey(const Key('drama_episode_grid')), findsOneWidget);
+        expect(requestedOffsets, containsAll(<int>[0, 6]));
+        expect(find.text('短剧 0'), findsOneWidget);
+        expect(find.text('短剧 6'), findsOneWidget);
 
-      expect(tester.takeException(), isNull);
-      expect(find.byKey(const Key('drama_episode_grid')), findsOneWidget);
-      expect(requestedOffsets, containsAll(<int>[0, 6]));
-      expect(find.text('短剧 0'), findsOneWidget);
-      expect(find.text('短剧 6'), findsOneWidget);
-
-      await tester.pumpWidget(const SizedBox.shrink());
-    } finally {
-      DramaChannelPreferences.reset();
-      await tester.binding.setSurfaceSize(null);
-      DesktopShellState.reset();
-      debugDefaultTargetPlatformOverride = null;
-    }
-  });
+        await tester.pumpWidget(const SizedBox.shrink());
+      } finally {
+        DramaChannelPreferences.reset();
+        await tester.binding.setSurfaceSize(null);
+        DesktopShellState.reset();
+        debugDefaultTargetPlatformOverride = null;
+      }
+    },
+  );
 }

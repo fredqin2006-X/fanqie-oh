@@ -13,7 +13,7 @@ extension _PlayerPagePreload on _PlayerPageState {
   /// 的一段（见 [_trimAutoCache]）。
   /// 用户手动下载的一律不碰：那批记录的 `auto` 是 false。
   void _scheduleAutoCache(NativePlayer player) {
-    if (!widget.shortSeries || widget.bookId.isEmpty) return;
+    if (!_page.shortSeries || _page.bookId.isEmpty) return;
     if (_autoCacheFor == _index) return;
     // 同一集的首帧会来好几次（起播、换流、重试），别每次都把 2 秒推后。
     if (_autoCacheTimer != null && _autoCacheTimerIndex == _index) return;
@@ -54,13 +54,13 @@ extension _PlayerPagePreload on _PlayerPageState {
   }
 
   Future<void> _autoCacheNext() async {
-    if (!hasCompleteEpisodeCatalogue(widget.eps)) return;
+    if (!hasCompleteEpisodeCatalogue(_page.eps)) return;
     final index = _index;
     final prefs = DramaCachePreferences.instance;
     final ahead = prefs.ahead.value;
     if (ahead <= 0) return;
     final upcoming = autoCacheEpisodes(
-      episodes: widget.eps,
+      episodes: _page.eps,
       currentIndex: index,
       ahead: ahead,
     );
@@ -76,10 +76,11 @@ extension _PlayerPagePreload on _PlayerPageState {
     try {
       await _downloader.enqueue(
         drama: CachedDrama(
-          id: widget.bookId,
+          id: _page.bookId,
+          kind: _page.kind,
           title: _seriesTitle,
-          cover: widget.cover,
-          episodes: widget.eps,
+          cover: _page.cover,
+          episodes: _page.eps,
         ),
         episodes: upcoming,
         auto: true,
@@ -110,7 +111,7 @@ extension _PlayerPagePreload on _PlayerPageState {
     try {
       final summaries = await store.dramas();
       for (final summary in summaries) {
-        if (summary.drama.id != widget.bookId) continue;
+        if (summary.drama.id != _page.bookId) continue;
         if (!hasCompleteEpisodeCatalogue(summary.drama.episodes)) continue;
         // 集记录里的 index 是「入队时的相对序号」，不能当全集位置用；
         // 目录 `drama.episodes` 的顺序才是权威的。
@@ -140,14 +141,14 @@ extension _PlayerPagePreload on _PlayerPageState {
   void _updateWarmNext() {
     final player = _player;
     if (player == null || !_canPrefetch(_loadGeneration, player)) return;
-    final next = widget.eps[_index + 1];
+    final next = _page.eps[_index + 1];
     if (_warm?.itemId == next.itemId) return;
     final total = player.duration;
     if (total <= Duration.zero || total - player.position > _warmLead) return;
     _dropWarm();
     final warm = _warm = _WarmEpisode(
       next.itemId,
-      widget.playerFactory?.call() ?? NativePlayer(),
+      _page.playerFactory?.call() ?? NativePlayer(),
     );
     // 不在播放器自己的事件回调里销毁它。
     warm.errors = warm.player.errorStream.listen(
@@ -212,7 +213,7 @@ extension _PlayerPagePreload on _PlayerPageState {
   /// 第二次再换一档清晰度。CDN 偶发卡住、某一档流坏掉时，用户只是多等
   /// 一会儿，看不到「播放失败」。已经在播的集中途出错不在这里重来：那时
   /// 续播点还在异步落盘，重建会从旧进度开始。返回 true 表示已接手。
-  bool _retrySilently({bool backoff = false}) {
+  bool _retrySilently({required Object error, bool backoff = false}) {
     if (_silentRetriesLeft <= 0 ||
         DateTime.now().isAfter(_silentRetryUntil) ||
         _hasDisplayed ||
@@ -221,6 +222,10 @@ extension _PlayerPagePreload on _PlayerPageState {
       return false;
     }
     final second = _silentRetriesLeft == 1;
+    final decoderRetry =
+        _decoderRetry != null || PlaybackIssue.needsCodecFallback(error)
+        ? DecoderRetry(error, _currentSource, _decoderRetry)
+        : null;
     _silentRetriesLeft--;
     final generation = _loadGeneration;
     void retry() {
@@ -231,7 +236,10 @@ extension _PlayerPagePreload on _PlayerPageState {
           refresh: true,
           autoplay: _lastAutoplay,
           silent: true,
-          avoidVariant: second ? _currentVariantName() : null,
+          decoderRetry: decoderRetry,
+          avoidVariant: second && decoderRetry == null
+              ? _currentVariantName()
+              : null,
         ),
       );
     }
@@ -264,27 +272,44 @@ extension _PlayerPagePreload on _PlayerPageState {
   Future<(EpisodeSource, int?)> _episodeSource(
     Chapter episode, {
     bool refresh = false,
+    DecoderRetry? decoderRetry,
     String? avoidVariant,
     PlayerLoadTrace? trace,
   }) async {
+    final generation = _loadGeneration;
     final offline = await _offlineSource(episode);
+    if (decoderRetry != null && !_current(generation)) {
+      // A late refresh must not invalidate the newer episode's cache entry.
+      throw decoderRetry.error;
+    }
     if (offline != null) {
       trace?.source = 'offline';
       return (offline, null);
     }
-    final request = _sources.request(episode, refresh: refresh);
+    final request = _sources.request(
+      episode,
+      refresh: refresh,
+      decoderRetry: decoderRetry,
+    );
     trace?.source = request.origin.name;
     var online = await request.future;
-    online = online.withPreferredResolution(
-      await PlayerPreferences.loadDefaultResolution(),
-    );
+    // 解码失败重试已经自己选好了备用档，不能再换回默认分辨率。
+    if (decoderRetry == null) {
+      online = online.withPreferredResolution(
+        await PlayerPreferences.loadDefaultResolution(),
+      );
+    }
     int? qualityHeight;
     // 会话内记住的画质选择（官方=引擎当前档）：按画质名在本集自己
     // 的 variants 里找，找到就用，找不到回默认（#60：换下一集不
     // 应变回默认画质）。记忆由 [QualityMemory] 在 Feed 与播放页
     // 之间共享；只记名、不搬 variant 对象——variant 的 URL 属于
     // 它自己的集，搬过来会播错集的流。
-    final chosenName = QualityMemory.nameFor(widget.bookId);
+    // Decoder recovery uses the selected default, even on the final refresh.
+    // The next normal episode still uses the user's unchanged preference.
+    final chosenName = decoderRetry == null
+        ? QualityMemory.nameFor(_page.bookId)
+        : null;
     if (chosenName != null) {
       for (final variant in online.variants) {
         if (variant.name == chosenName) {

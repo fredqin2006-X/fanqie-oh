@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../../models/chapter_ideas.dart';
@@ -9,6 +10,7 @@ import '../../services/chapter_text_formatter.dart';
 import '../../services/reader_underline_store.dart';
 import '../../services/text_replacement_engine.dart';
 import 'reader_chapter_layout.dart';
+import 'reader_rule_rendering.dart';
 import 'reader_scroll_anchor.dart';
 import 'reader_joined_chapter_end.dart';
 
@@ -20,8 +22,10 @@ class JoinedReaderChapter {
     this.layout, {
     this.ideas = ChapterIdeas.empty,
     this.underlines = const {},
+    this.paragraphUnderlineColors = const {},
     this.rangeUnderlines = const [],
     this.displayRevision = -1,
+    this.sceneRevision = 0,
     this.aiView,
   });
   final String text;
@@ -30,11 +34,13 @@ class JoinedReaderChapter {
   final ReaderChapterLayout layout;
   final ChapterIdeas ideas;
   final Set<int> underlines;
+  final Map<int, Color> paragraphUnderlineColors;
   final List<ReaderRangeUnderline> rangeUnderlines;
 
   /// Content-derived AI display revision (mode + formal result + protection +
   /// custom rules). Used to decide whether a cached neighbor layout is stale.
   final int displayRevision;
+  final int sceneRevision;
 
   /// Travels with the content/layout so adopting a neighbor also adopts its
   /// chapter-specific snapshot, rather than reusing the previously read one.
@@ -48,11 +54,67 @@ class JoinedReaderChapter {
         value,
         ideas: ideas,
         underlines: underlines,
+        paragraphUnderlineColors: paragraphUnderlineColors,
         rangeUnderlines: rangeUnderlines,
         displayRevision: displayRevision,
+        sceneRevision: sceneRevision,
         aiView: aiView,
       );
+
+  JoinedReaderChapter withMarks({
+    Set<int>? underlines,
+    Map<int, Color>? paragraphUnderlineColors,
+    List<ReaderRangeUnderline>? rangeUnderlines,
+  }) => JoinedReaderChapter(
+    text,
+    content,
+    replacement,
+    layout,
+    ideas: ideas,
+    underlines: underlines ?? this.underlines,
+    paragraphUnderlineColors:
+        paragraphUnderlineColors ?? this.paragraphUnderlineColors,
+    rangeUnderlines: rangeUnderlines ?? this.rangeUnderlines,
+    displayRevision: displayRevision,
+    sceneRevision: sceneRevision,
+    aiView: aiView,
+  );
 }
+
+bool _sameJoinedRanges(
+  List<ReaderRangeUnderline> left,
+  List<ReaderRangeUnderline> right,
+) {
+  if (identical(left, right)) return true;
+  if (left.length != right.length) return false;
+  for (var i = 0; i < left.length; i++) {
+    final a = left[i];
+    final b = right[i];
+    if (a.bookId != b.bookId ||
+        a.chapterId != b.chapterId ||
+        a.start != b.start ||
+        a.end != b.end ||
+        a.text != b.text ||
+        a.createdAt != b.createdAt ||
+        a.color != b.color ||
+        a.note != b.note ||
+        a.dashed != b.dashed ||
+        a.deletion != b.deletion ||
+        a.payload != b.payload) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool _sameJoinedMarks(JoinedReaderChapter a, JoinedReaderChapter b) =>
+    setEquals(a.underlines, b.underlines) &&
+    mapEquals(a.paragraphUnderlineColors, b.paragraphUnderlineColors) &&
+    _sameJoinedRanges(a.rangeUnderlines, b.rangeUnderlines);
+
+bool _joinedRulesDiffer(ReaderChapterLayout a, ReaderChapterLayout b) =>
+    a.highlightRuleRevision != b.highlightRuleRevision ||
+    a.characterRuleRevision != b.characterRuleRevision;
 
 class JoinedReaderPosition {
   const JoinedReaderPosition(this.index, this.chapter, this.scroll, this.start);
@@ -72,6 +134,8 @@ class ReaderJoinedScroll extends StatefulWidget {
     required this.chapter,
     required this.chapterCount,
     required this.loader,
+    this.cancellableLoader,
+    this.marksRefresher,
     required this.onPosition,
     required this.onDragStart,
     required this.blockBuilder,
@@ -84,6 +148,19 @@ class ReaderJoinedScroll extends StatefulWidget {
   final JoinedReaderChapter chapter;
   final int chapterCount;
   final Future<JoinedReaderChapter> Function(int, ReaderLayoutSpec) loader;
+  final Future<JoinedReaderChapter> Function(
+    int,
+    ReaderLayoutSpec,
+    bool Function(),
+  )?
+  cancellableLoader;
+  final Future<JoinedReaderChapter?> Function(
+    int,
+    ReaderLayoutSpec,
+    JoinedReaderChapter,
+    bool Function(),
+  )?
+  marksRefresher;
   final ValueChanged<JoinedReaderPosition> onPosition;
   final VoidCallback onDragStart;
   final bool showParagraphBubbles;
@@ -98,8 +175,9 @@ class ReaderJoinedScroll extends StatefulWidget {
 class ReaderJoinedScrollState extends State<ReaderJoinedScroll> {
   static const _dividerHeight = 56.0;
   final _chapters = <int, JoinedReaderChapter>{};
-  final _pending = <int>{};
+  final _pending = <int, Completer<void>>{};
   final _errors = <int>{};
+  final _heights = Expando<double>();
   int _generation = 0;
   bool _adjusting = false;
   bool _scheduled = false;
@@ -107,14 +185,43 @@ class ReaderJoinedScrollState extends State<ReaderJoinedScroll> {
   int _restoreRevision = 0;
   double _pendingCorrection = 0;
   bool _refreshing = false;
+  bool _refreshQueued = false;
+  bool _refreshQueuedMarksOnly = false;
 
   List<int> get _indices => _chapters.keys.toList()..sort();
   JoinedReaderChapter? chapterAt(int index) => _chapters[index];
 
-  double _height(JoinedReaderChapter chapter) =>
-      chapter.layout.contentHeight +
-      chapter.layout.spec.verticalPadding * 2 +
-      _endHeight(chapter);
+  bool get nextChapterLoadFailed =>
+      _chapters.isNotEmpty && _errors.contains(_indices.last + 1);
+
+  List<({int index, ReaderContentBlock? block, double height})> _rows(
+    int index,
+    JoinedReaderChapter chapter,
+  ) {
+    final layout = chapter.layout;
+    final spec = layout.spec;
+    return [
+      (index: index, block: null, height: spec.verticalPadding),
+      for (final block in layout.blocks)
+        (
+          index: index,
+          block: block,
+          height: block.lines.isEmpty
+              ? 0
+              : block.height + spec.spacingAfter(block),
+        ),
+      (
+        index: index,
+        block: null,
+        height: spec.verticalPadding + _endHeight(chapter),
+      ),
+    ];
+  }
+
+  double _height(JoinedReaderChapter chapter) => _heights[chapter] ??= _rows(
+    0,
+    chapter,
+  ).fold<double>(0, (sum, row) => sum + row.height);
 
   double _endHeight(JoinedReaderChapter chapter) =>
       ReaderJoinedChapterEnd.height(
@@ -163,6 +270,7 @@ class ReaderJoinedScrollState extends State<ReaderJoinedScroll> {
   @override
   void dispose() {
     ++_generation;
+    _cancelPending();
     widget.controller.removeListener(_schedulePosition);
     super.dispose();
   }
@@ -175,14 +283,35 @@ class ReaderJoinedScrollState extends State<ReaderJoinedScroll> {
     final textChanged =
         oldWidget.index == widget.index &&
         oldWidget.chapter.text != widget.chapter.text;
-    if (oldWidget.chapter.layout.spec != spec ||
+    final activeRulesChanged =
+        oldWidget.index == widget.index &&
+        _joinedRulesDiffer(oldWidget.chapter.layout, widget.chapter.layout);
+    var neighboursHaveStaleRules = _chapters.entries.any(
+      (entry) =>
+          entry.key != widget.index &&
+          _joinedRulesDiffer(entry.value.layout, widget.chapter.layout),
+    );
+    final geometryChanged =
+        oldWidget.chapter.layout.spec != spec ||
         oldWidget.showParagraphBubbles != widget.showParagraphBubbles ||
-        textChanged) {
+        textChanged;
+    var rulesRestyleable = false;
+    if (!geometryChanged &&
+        oldWidget.index == widget.index &&
+        (activeRulesChanged || neighboursHaveStaleRules)) {
+      rulesRestyleable = _restyleNeighboursForPaintOnlyRules(
+        widget.chapter.layout,
+      );
+      if (rulesRestyleable) neighboursHaveStaleRules = false;
+    }
+    if (geometryChanged ||
+        (activeRulesChanged && !rulesRestyleable) ||
+        neighboursHaveStaleRules) {
       // A font/width/text change invalidates adjacent measurements. An AI
       // replacement on the current chapter does NOT: keep the measured
       // neighbors and only swap the current chapter's layout.
       ++_generation;
-      _pending.clear();
+      _cancelPending();
       _errors.clear();
       _pendingCorrection = 0;
       _chapters.clear();
@@ -192,14 +321,38 @@ class ReaderJoinedScrollState extends State<ReaderJoinedScroll> {
         final textOffset = before!.chapter.layout.textOffsetAtScroll(
           before.scroll,
         );
+        final sourceOffset = before.chapter.layout.sourceOffsetForDisplay(
+          textOffset,
+        );
         _correctBy(
-          widget.chapter.layout.scrollForTextOffset(textOffset) +
+          widget.chapter.layout.scrollForTextOffset(
+                widget.chapter.layout.displayOffsetForSource(sourceOffset),
+              ) +
               before.scroll -
               before.chapter.layout.scrollForTextOffset(textOffset) -
               widget.controller.offset,
         );
       }
     } else {
+      // A paint-only rule edit (colour, background, underline) keeps both the
+      // active and cached neighbour measurements; neighbours were restyled in
+      // `_restyleNeighboursForPaintOnlyRules` above.
+      if (rulesRestyleable) {
+        ++_generation;
+        _cancelPending();
+        _errors.clear();
+      }
+      // Paint-only changes (theme, text/title colours) keep the measured
+      // geometry. Restyle the cached neighbours so they match the new palette
+      // without discarding them or re-reading their text.
+      for (final entry in _chapters.entries.toList(growable: false)) {
+        if (entry.key == widget.index) continue;
+        final layout = entry.value.layout;
+        if (layout.spec != spec || layout.spec.sameVisual(spec)) continue;
+        _chapters[entry.key] = entry.value.withLayout(
+          layout.withVisualSpec(spec),
+        );
+      }
       // Keep outgoing bubbles and measurements: changing the active chapter
       // or applying an AI result to only that chapter must not change the
       // geometry of neighbors already on screen.
@@ -217,10 +370,14 @@ class ReaderJoinedScrollState extends State<ReaderJoinedScroll> {
           final textOffset = before.chapter.layout.textOffsetAtScroll(
             before.scroll,
           );
+          final sourceOffset = before.chapter.layout.sourceOffsetForDisplay(
+            textOffset,
+          );
+          final nextLayout = _chapters[before.index]!.layout;
           _correctBy(
             chapterStart(before.index) +
-                _chapters[before.index]!.layout.scrollForTextOffset(
-                  textOffset,
+                nextLayout.scrollForTextOffset(
+                  nextLayout.displayOffsetForSource(sourceOffset),
                 ) +
                 before.scroll -
                 before.chapter.layout.scrollForTextOffset(textOffset) -
@@ -232,38 +389,125 @@ class ReaderJoinedScrollState extends State<ReaderJoinedScroll> {
     _schedulePosition();
   }
 
+  /// Attempts to reuse the measured geometry of cached neighbours after a
+  /// paint-only rule edit. Returns false when any neighbour needs a real
+  /// re-measure, leaving [_chapters] untouched for the caller's invalidation.
+  bool _restyleNeighboursForPaintOnlyRules(ReaderChapterLayout active) {
+    final resolver = ReaderRuleResolver(preferences: active.spec.preferences);
+    if (resolver.highlightRuleRevision != active.highlightRuleRevision ||
+        resolver.characterRuleRevision != active.characterRuleRevision) {
+      return false;
+    }
+    final restyled = <int, JoinedReaderChapter>{};
+    for (final entry in _chapters.entries) {
+      if (entry.key == widget.index) continue;
+      final chapter = entry.value;
+      if (!_joinedRulesDiffer(chapter.layout, active)) continue;
+      var layout = chapter.layout;
+      if (layout.spec != active.spec) return false;
+      if (!layout.spec.sameVisual(active.spec)) {
+        layout = layout.withVisualSpec(active.spec);
+      }
+      final next = layout.withRuleRestyle(resolver);
+      if (next == null) return false;
+      restyled[entry.key] = chapter.withLayout(next);
+    }
+    _chapters.addAll(restyled);
+    return true;
+  }
+
   /// Loads already-cached neighboring chapters again and swaps only those
-  /// whose AI display revision changed. The visible chapter is owned by the
-  /// host through `didUpdateWidget`; this method never replaces it.
-  Future<void> refreshChapters() async {
-    if (!mounted || _chapters.isEmpty || _refreshing) return;
+  /// whose display, rule or underline data changed. The visible chapter is
+  /// owned by the host through `didUpdateWidget`; this method never replaces it.
+  Future<void> refreshChapters({
+    bool invalidatePending = false,
+    bool marksOnly = false,
+  }) async {
+    if (!mounted || _chapters.isEmpty) return;
+    if (invalidatePending) {
+      ++_generation;
+      _cancelPending();
+      _errors.clear();
+      _schedulePosition();
+    }
+    if (_refreshing) {
+      if (!_refreshQueued) {
+        _refreshQueued = true;
+        _refreshQueuedMarksOnly = marksOnly;
+      } else {
+        _refreshQueuedMarksOnly = _refreshQueuedMarksOnly && marksOnly;
+      }
+      return;
+    }
     _refreshing = true;
+    var nextMarksOnly = marksOnly;
     try {
-      final generation = _generation;
-      final indices = _chapters.keys
-          .where((index) => index != widget.index)
-          .toList(growable: false);
-      for (final index in indices) {
-        final old = _chapters[index];
-        if (old == null) continue;
-        JoinedReaderChapter fresh;
-        try {
-          fresh = await widget.loader(index, old.layout.spec);
-        } catch (_) {
-          continue;
+      while (true) {
+        final generation = _generation;
+        final indices = _chapters.keys
+            .where((index) => index != widget.index)
+            .toList(growable: false);
+        for (final index in indices) {
+          if (!mounted || generation != _generation) break;
+          final old = _chapters[index];
+          if (old == null) continue;
+          bool isCancelled() => !mounted || generation != _generation;
+          JoinedReaderChapter? fresh;
+          try {
+            if (nextMarksOnly && widget.marksRefresher != null) {
+              fresh = await widget.marksRefresher!(
+                index,
+                old.layout.spec,
+                old,
+                isCancelled,
+              );
+            } else {
+              fresh = await _loadChapter(index, old.layout.spec, isCancelled);
+            }
+          } catch (_) {
+            continue;
+          }
+          if (!mounted || generation != _generation) break;
+          if (fresh == null || index == widget.index) continue;
+          final current = _chapters[index];
+          if (current == null) continue;
+          final currentSpec = widget.chapter.layout.spec;
+          if (fresh.layout.spec == currentSpec &&
+              !fresh.layout.spec.sameVisual(currentSpec)) {
+            fresh = fresh.withLayout(fresh.layout.withVisualSpec(currentSpec));
+          }
+          final unchanged =
+              fresh.displayRevision == current.displayRevision &&
+              fresh.sceneRevision == current.sceneRevision &&
+              !_joinedRulesDiffer(fresh.layout, current.layout) &&
+              _sameJoinedMarks(fresh, current);
+          if (unchanged) continue;
+          _replaceChapter(index, fresh);
         }
-        if (!mounted ||
-            generation != _generation ||
-            !_chapters.containsKey(index)) {
-          return;
-        }
-        if (index == widget.index) continue;
-        if (fresh.displayRevision == old.displayRevision) continue;
-        _replaceChapter(index, fresh);
+        if (!mounted || !_refreshQueued) break;
+        nextMarksOnly = _refreshQueuedMarksOnly;
+        _refreshQueued = false;
       }
     } finally {
       _refreshing = false;
+      if (_refreshQueued && mounted) {
+        final queuedMarksOnly = _refreshQueuedMarksOnly;
+        _refreshQueued = false;
+        unawaited(refreshChapters(marksOnly: queuedMarksOnly));
+      }
     }
+  }
+
+  Future<JoinedReaderChapter> _loadChapter(
+    int index,
+    ReaderLayoutSpec spec,
+    bool Function() isCancelled,
+  ) {
+    final cancellable = widget.cancellableLoader;
+    if (cancellable != null) {
+      return cancellable(index, spec, isCancelled);
+    }
+    return widget.loader(index, spec);
   }
 
   void _replaceChapter(int index, JoinedReaderChapter chapter) {
@@ -285,14 +529,50 @@ class ReaderJoinedScrollState extends State<ReaderJoinedScroll> {
         final textOffset = before.chapter.layout.textOffsetAtScroll(
           before.scroll,
         );
+        final sourceOffset = before.chapter.layout.sourceOffsetForDisplay(
+          textOffset,
+        );
         _correctBy(
           chapterStart(index) +
-              chapter.layout.scrollForTextOffset(textOffset) -
+              chapter.layout.scrollForTextOffset(
+                chapter.layout.displayOffsetForSource(sourceOffset),
+              ) +
+              before.scroll -
+              before.chapter.layout.scrollForTextOffset(textOffset) -
               (before.start + before.scroll),
         );
       }
     }
     _schedulePosition();
+  }
+
+  void _cancelPending() {
+    for (final pending in _pending.values) {
+      pending.complete();
+    }
+    _pending.clear();
+  }
+
+  // A history target straddling a chapter boundary needs actual following
+  // content. Reuse the pending load rather than jumping against a short list.
+  Future<void> ensureScrollExtent(int index, double offset) async {
+    final generation = _generation;
+    while (mounted &&
+        generation == _generation &&
+        widget.controller.hasClients &&
+        _chapters.containsKey(index) &&
+        chapterStart(index) + offset >
+            widget.controller.position.maxScrollExtent) {
+      final next = _indices.last + 1;
+      if (next >= widget.chapterCount) return;
+      await (_pending[next]?.future ?? _load(next));
+      if (!mounted ||
+          generation != _generation ||
+          !_chapters.containsKey(next)) {
+        return;
+      }
+      await WidgetsBinding.instance.endOfFrame;
+    }
   }
 
   void jumpToChapterOffset(int index, double offset) {
@@ -374,16 +654,28 @@ class ReaderJoinedScrollState extends State<ReaderJoinedScroll> {
         index >= widget.chapterCount ||
         (index < active - 2 || index > active + 2 && !needsMoreText) ||
         _chapters.containsKey(index) ||
-        _pending.contains(index) ||
+        _pending.containsKey(index) ||
         _errors.contains(index)) {
       return;
     }
     final generation = _generation;
     final spec = widget.chapter.layout.spec;
-    setState(() => _pending.add(index));
+    final pending = Completer<void>();
+    setState(() => _pending[index] = pending);
     try {
-      final chapter = await widget.loader(index, spec);
+      var chapter = await _loadChapter(
+        index,
+        spec,
+        () => !mounted || generation != _generation,
+      );
       if (!mounted || generation != _generation) return;
+      final currentSpec = widget.chapter.layout.spec;
+      if (chapter.layout.spec == currentSpec &&
+          !chapter.layout.spec.sameVisual(currentSpec)) {
+        chapter = chapter.withLayout(
+          chapter.layout.withVisualSpec(currentSpec),
+        );
+      }
       final before = position;
       final oldStart = before?.start ?? 0;
       setState(() {
@@ -416,6 +708,8 @@ class ReaderJoinedScrollState extends State<ReaderJoinedScroll> {
         _pending.remove(index);
         _errors.add(index);
       });
+    } finally {
+      if (!pending.isCompleted) pending.complete();
     }
   }
 
@@ -423,7 +717,7 @@ class ReaderJoinedScrollState extends State<ReaderJoinedScroll> {
     if (index < 0 || index >= widget.chapterCount) {
       return Center(child: Text(index < 0 ? '全书开始' : '全书完'));
     }
-    if (_pending.contains(index)) {
+    if (_pending.containsKey(index)) {
       return const Center(
         child: SizedBox.square(
           dimension: 20,
@@ -449,7 +743,7 @@ class ReaderJoinedScrollState extends State<ReaderJoinedScroll> {
     if (row.height == 0) return const SizedBox.shrink();
     if (row.block case final block?) {
       return Padding(
-        padding: EdgeInsets.only(bottom: spec.paragraphSpacing),
+        padding: EdgeInsets.only(bottom: spec.spacingAfter(block)),
         child: widget.blockBuilder(
           row.index,
           _chapters[row.index]!.layout,
@@ -474,26 +768,9 @@ class ReaderJoinedScrollState extends State<ReaderJoinedScroll> {
   Widget build(BuildContext context) {
     final indices = _indices;
     final spec = widget.chapter.layout.spec;
-    final rows = <({int index, ReaderContentBlock? block, double height})>[];
-    // The upper boundary occupies zero scroll space unless it needs an action.
-    for (final index in indices) {
-      final layout = _chapters[index]!.layout;
-      rows.add((index: index, block: null, height: spec.verticalPadding));
-      for (final block in layout.blocks) {
-        rows.add((
-          index: index,
-          block: block,
-          height: block.lines.isEmpty
-              ? 0
-              : block.height + spec.paragraphSpacing,
-        ));
-      }
-      rows.add((
-        index: index,
-        block: null,
-        height: spec.verticalPadding + _endHeight(_chapters[index]!),
-      ));
-    }
+    final chapters = {
+      for (final index in indices) index: _rows(index, _chapters[index]!),
+    };
     return NotificationListener<ScrollStartNotification>(
       onNotification: (notification) {
         if (notification.depth == 0 && notification.dragDetails != null) {
@@ -509,33 +786,39 @@ class ReaderJoinedScrollState extends State<ReaderJoinedScroll> {
             slivers: [
               ReaderScrollAnchor(
                 takeCorrection: _takeCorrection,
+                hasPendingCorrection: _pendingCorrection != 0,
                 sliver: SliverPadding(
                   padding: EdgeInsets.symmetric(
                     horizontal: spec.horizontalPadding,
                   ),
-                  sliver: SliverVariedExtentList(
-                    itemExtentBuilder: (i, _) =>
-                        i < rows.length ? rows[i].height : _dividerHeight,
-                    delegate: _MeasuredChapterDelegate(
-                      (context, i) {
-                        if (i == rows.length) {
-                          return _boundary(indices.last + 1);
-                        }
-                        return _buildRow(rows[i], spec);
-                      },
-                      childCount: rows.length + 1,
-                      extent: rows.fold<double>(
-                        _dividerHeight,
-                        (sum, row) => sum + row.height,
+                  // Keep row offsets chapter-local. Prepending must not change
+                  // the floating-point additions used to paint existing rows.
+                  sliver: SliverMainAxisGroup(
+                    slivers: [
+                      for (final entry in chapters.entries)
+                        SliverVariedExtentList(
+                          key: ValueKey(entry.key),
+                          itemExtentBuilder: (i, _) => entry.value[i].height,
+                          delegate: _MeasuredChapterDelegate(
+                            (context, i) => _buildRow(entry.value[i], spec),
+                            childCount: entry.value.length,
+                            extent: _height(_chapters[entry.key]!),
+                          ),
+                        ),
+                      SliverToBoxAdapter(
+                        child: SizedBox(
+                          height: _dividerHeight,
+                          child: _boundary(indices.last + 1),
+                        ),
                       ),
-                    ),
+                    ],
                   ),
                 ),
               ),
             ],
           ),
           if (_errors.contains(indices.first - 1) ||
-              _pending.contains(indices.first - 1))
+              _pending.containsKey(indices.first - 1))
             Positioned(
               top: 0,
               left: 0,

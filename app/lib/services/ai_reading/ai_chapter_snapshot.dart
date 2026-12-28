@@ -6,6 +6,58 @@ import 'package:crypto/crypto.dart';
 import '../chapter_text_formatter.dart';
 import 'ai_models.dart';
 
+/// 把章节正文解析成段落列表，供跨章比对使用。
+///
+/// 取段规则与 [AiChapterSnapshotBuilder.fromContent] 完全一致（同一套正文
+/// 快照：含图注、保留原始空白与空段，传 [chapterTitle] 时同样剔除标题），
+/// 避免跨章重复报告的段号跟正文错位。跨章比对只是报告，解析失败不该影响
+/// 阅读，所以这里不抛异常、退回按行切分。
+List<String> aiParagraphsFromChapterText(
+  String text, {
+  String chapterTitle = '',
+}) {
+  if (text.trim().isEmpty) return const [];
+  try {
+    final content = ChapterContent.isStructuredCache(text)
+        ? ChapterContent.fromCacheText(text)
+        : parseChapterContent(text);
+    return AiChapterSnapshotBuilder.fromContent(
+      content,
+      chapterTitle,
+    ).paragraphs;
+  } catch (_) {
+    // 落到下面的按行切分。
+  }
+  return text
+      .split('\n')
+      .map((line) => line.trim())
+      .where((line) => line.isNotEmpty)
+      .toList();
+}
+
+/// 上游段评编号（`ChapterParagraph.paraIndex`）到快照段落下标的映射。
+///
+/// 段评接口的 `paraIndex` 是正文块上的 `<p idx="N">` 编号，而快照会剔除
+/// 章节标题、保留图注等，两套下标并不总是一致。未命中引文的读者留言需要
+/// 用这个映射把上游段号换算成模型看到的快照段号；映射不到的段落不放进
+/// 结果，调用方据此省略段号而不是给出错误段号。
+Map<int, int> aiSnapshotParaIndexMap(
+  ChapterContent content,
+  AiChapterSnapshot snapshot,
+) {
+  final map = <int, int>{};
+  for (var i = 0; i < snapshot.paragraphBlockIndices.length; i++) {
+    final blockIndex = snapshot.paragraphBlockIndices[i];
+    if (blockIndex < 0 || blockIndex >= content.blocks.length) continue;
+    final block = content.blocks[blockIndex];
+    if (block is! ChapterParagraph) continue;
+    final paraIndex = block.paraIndex;
+    if (paraIndex == null) continue;
+    map.putIfAbsent(paraIndex, () => i);
+  }
+  return map;
+}
+
 class AiSnapshotException implements Exception {
   const AiSnapshotException(this.message);
   final String message;
@@ -13,12 +65,11 @@ class AiSnapshotException implements Exception {
   String toString() => message;
 }
 
-/// Builds the immutable `canonical_text_v1` view of one chapter.
+/// 构建单章的不可变 `canonical_text_v1` 视图。
 ///
-/// The reader's parser already normalises newlines, NBSP, edge whitespace and
-/// empty lines, so paragraphs are the actual rendered body view. Titles and
-/// images never enter the hash. An edit is located in [requestText] (paragraphs
-/// joined by `\n`) and must stay within a single paragraph.
+/// 阅读器的正文解析已经把换行、NBSP、首尾空白与空行规整成实际渲染的正文，
+/// 所以这里拿到的段落就是章节正文的真实视图。标题与图片不进入哈希；修改
+/// 必须落在 [requestText]（各段用 `\n` 连接）的单个段落内。
 class AiChapterSnapshotBuilder {
   const AiChapterSnapshotBuilder._();
 
@@ -26,9 +77,8 @@ class AiChapterSnapshotBuilder {
     ChapterContent content,
     String chapterTitle,
   ) {
-    // Keep block indices relative to the original content: AiApply writes
-    // edits back by block index, so removing the title must not renumber the
-    // remaining blocks.
+    // 保留原始正文块下标：AiApply 按块下标把修改写回正文，剔除标题不能
+    // 重新编号其余块。
     final titleKey = chapterTitle.replaceAll(RegExp(r'\s+'), '');
     var titleIndex = -1;
     if (titleKey.isNotEmpty) {

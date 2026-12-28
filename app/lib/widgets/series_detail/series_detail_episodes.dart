@@ -3,7 +3,10 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 
+import '../../services/desktop_platform.dart';
 import '../../models/media_item.dart' show Chapter;
+import '../app_ui/app_ui_scope.dart';
+import '../drama_batch_download_button.dart';
 import '../home/home_cell_blocks.dart' show HomeBlockMore;
 import '../home/home_design.dart';
 import '../player/story_player_panel.dart' show episodeTileLabel;
@@ -30,6 +33,7 @@ class SeriesDetailEpisodes extends StatefulWidget {
     required this.failed,
     required this.onRetry,
     required this.onSelect,
+    this.onDownload,
   });
 
   /// 一段先展示的格子数（版式稿 4 行 × 6 列）。
@@ -49,13 +53,16 @@ class SeriesDetailEpisodes extends StatefulWidget {
   final bool failed;
   final VoidCallback onRetry;
   final ValueChanged<int> onSelect;
+  final VoidCallback? onDownload;
 
   @override
   State<SeriesDetailEpisodes> createState() => _SeriesDetailEpisodesState();
 }
 
 class _SeriesDetailEpisodesState extends State<SeriesDetailEpisodes> {
-  static const _columns = 6;
+  int get _columns => isWindowsDesktop ? 14 : 6;
+  int get _collapsedCount =>
+      isWindowsDesktop ? widget.pageSize : SeriesDetailEpisodes.collapsedCount;
 
   late int _range = widget.initialRange;
   bool _reversed = false;
@@ -93,7 +100,34 @@ class _SeriesDetailEpisodesState extends State<SeriesDetailEpisodes> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          SeriesSectionHeader(title: '选集', action: _headerAction(palette)),
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final status = _headerAction(palette);
+              return SeriesSectionHeader(
+                title: '选集',
+                action: widget.onDownload == null
+                    ? status
+                    : ConstrainedBox(
+                        constraints: BoxConstraints(
+                          maxWidth: constraints.maxWidth * .72,
+                        ),
+                        child: Wrap(
+                          alignment: WrapAlignment.end,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            ?status,
+                            DramaBatchDownloadButton(
+                              key: const ValueKey(
+                                'series-detail-batch-download',
+                              ),
+                              onPressed: widget.onDownload!,
+                            ),
+                          ],
+                        ),
+                      ),
+              );
+            },
+          ),
           widget.episodes.isEmpty
               ? _emptyBody(palette)
               : _catalogBody(palette, range, rangeCount),
@@ -187,7 +221,7 @@ class _SeriesDetailEpisodesState extends State<SeriesDetailEpisodes> {
           const SizedBox(height: 10),
         ],
         _grid(palette, _order(start, end)),
-        if (!_expanded && end - start > SeriesDetailEpisodes.collapsedCount)
+        if (!_expanded && end - start > _collapsedCount)
           _expandLink(palette, start, end),
       ],
     );
@@ -196,8 +230,8 @@ class _SeriesDetailEpisodesState extends State<SeriesDetailEpisodes> {
   List<int> _order(int start, int end) {
     final order = [for (var i = start; i < end; i++) i];
     if (_reversed) order.setAll(0, order.reversed.toList());
-    if (!_expanded && order.length > SeriesDetailEpisodes.collapsedCount) {
-      return order.take(SeriesDetailEpisodes.collapsedCount).toList();
+    if (!_expanded && order.length > _collapsedCount) {
+      return order.take(_collapsedCount).toList();
     }
     return order;
   }
@@ -212,7 +246,7 @@ class _SeriesDetailEpisodesState extends State<SeriesDetailEpisodes> {
           child: Padding(
             padding: const EdgeInsets.only(top: 8),
             child: Text(
-              '展开 ${start + SeriesDetailEpisodes.collapsedCount + 1}–$end 集',
+              '展开 ${start + _collapsedCount + 1}–$end 集',
               textAlign: TextAlign.center,
               style: TextStyle(fontSize: 12, color: palette.muted),
             ),
@@ -243,34 +277,37 @@ class _SeriesDetailEpisodesState extends State<SeriesDetailEpisodes> {
     );
   }
 
-  Widget _rangeChip(HomePalette palette, int page, bool selected) => Container(
-    key: selected ? _selectedRangeKey : null,
-    margin: const EdgeInsets.only(right: 6),
-    child: GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: () => setState(() {
-        _range = page;
-        _expanded = false;
-      }),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 3),
-        decoration: BoxDecoration(
-          color: selected ? palette.ink : palette.soft,
-          borderRadius: BorderRadius.circular(99),
-        ),
-        child: Text(
-          '${page * widget.pageSize + 1}–'
-          '${((page + 1) * widget.pageSize).clamp(0, widget.episodes.length)}',
-          style: TextStyle(
-            fontSize: 12,
-            height: 1.5,
-            fontWeight: selected ? FontWeight.w500 : FontWeight.normal,
-            color: selected ? palette.canvas : palette.muted,
+  Widget _rangeChip(HomePalette palette, int page, bool selected) {
+    final cardMode = !isWindowsDesktop && AppUiScope.isClassic(context);
+    return Container(
+      key: selected ? _selectedRangeKey : null,
+      margin: const EdgeInsets.only(right: 6),
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () => setState(() {
+          _range = page;
+          _expanded = false;
+        }),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 3),
+          decoration: BoxDecoration(
+            color: selected ? palette.ink : palette.soft,
+            borderRadius: BorderRadius.circular(cardMode ? 10 : 99),
+          ),
+          child: Text(
+            '${page * widget.pageSize + 1}–'
+            '${((page + 1) * widget.pageSize).clamp(0, widget.episodes.length)}',
+            style: TextStyle(
+              fontSize: 12,
+              height: 1.5,
+              fontWeight: selected ? FontWeight.w500 : FontWeight.normal,
+              color: selected ? palette.canvas : palette.muted,
+            ),
           ),
         ),
       ),
-    ),
-  );
+    );
+  }
 
   Widget _reverseToggle(HomePalette palette) {
     final color = _reversed ? palette.accentText : palette.muted;
@@ -322,9 +359,11 @@ class _SeriesDetailEpisodesState extends State<SeriesDetailEpisodes> {
   Widget _grid(HomePalette palette, List<int> order) => LayoutBuilder(
     builder: (context, constraints) {
       final scale = MediaQuery.textScalerOf(context).scale(14) / 14;
-      final columns = ((constraints.maxWidth + 6) / (44 * scale + 6))
-          .floor()
-          .clamp(3, _columns);
+      final columns =
+          ((constraints.maxWidth + 6) /
+                  ((isWindowsDesktop ? 76 : 44) * scale + 6))
+              .floor()
+              .clamp(3, _columns);
       return GridView.builder(
         key: const ValueKey('series-episode-grid'),
         shrinkWrap: true,
@@ -366,6 +405,10 @@ class _SeriesDetailEpisodesState extends State<SeriesDetailEpisodes> {
           ? BorderSide(color: seriesAccent(palette))
           : const BorderSide(color: Colors.transparent);
     }
+    final cardMode = !isWindowsDesktop && AppUiScope.isClassic(context);
+    final tileColor = isCurrent
+        ? seriesCurrentFill(palette)
+        : (cardMode && !palette.eink ? palette.soft : palette.surface);
     return Semantics(
       key: ValueKey('series-episode-$index'),
       label: episode.hasKnownIndex ? '第 ${index + 1} 集' : '当前视频',
@@ -375,7 +418,7 @@ class _SeriesDetailEpisodesState extends State<SeriesDetailEpisodes> {
       excludeSemantics: true,
       onTap: episode.disabled ? null : () => widget.onSelect(index),
       child: Material(
-        color: isCurrent ? seriesCurrentFill(palette) : palette.surface,
+        color: tileColor,
         shape: RoundedRectangleBorder(
           borderRadius: const BorderRadius.all(Radius.circular(8)),
           side: border,

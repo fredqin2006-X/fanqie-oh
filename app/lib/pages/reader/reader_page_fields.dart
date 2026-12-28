@@ -3,8 +3,16 @@ part of '../reader_page.dart';
 /// State storage for [ReaderPage]: chapter text, paging layout, selection,
 /// listening and device state.
 mixin _ReaderPageFields on State<ReaderPage> {
-  final _joinedKey = GlobalKey<ReaderJoinedScrollState>();
+  var _joinedKey = GlobalKey<ReaderJoinedScrollState>();
   late int _index;
+  late List<Chapter> _sourceChapters;
+  late List<Chapter> _chapters;
+  bool _isLocalTxtBook = false;
+  int _chapterOrderRevision = 0;
+  VoidCallback? _unsubscribeChapterOrder;
+  Future<Set<String>>? _tocCachedIdsFuture;
+  Future<List<AiChapterCheckStatus>>? _tocAiStatusesFuture;
+  final _tocWordCounts = <String, int>{};
   final ScrollController _scrollController = ScrollController();
   Timer? _saveTimer;
   // 小米公平运行内存 KILL 广播的刷盘注销函数：dispose 时注销，避免 KILL
@@ -25,6 +33,8 @@ mixin _ReaderPageFields on State<ReaderPage> {
   TextReplacementResult? _replacement;
   AiChapterView? _aiView;
   int _aiRevision = -1;
+  int _readerSceneRevision = 0;
+  int _layoutSceneRevision = -1;
   bool _aiChangeRunning = false;
   bool _aiChangeQueued = false;
   bool _aiTemporaryOriginal = false;
@@ -41,26 +51,97 @@ mixin _ReaderPageFields on State<ReaderPage> {
 
   ChapterIdeas _ideas = ChapterIdeas.empty;
   final _ideasCache = <String, ({String version, ChapterIdeas ideas})>{};
+
+  /// Per-book comment switch cached from `comment/user_config/get`: one call
+  /// per book, and a failed call must keep the entry points visible.
+  String? _commentConfigBookId;
+  bool _commentConfigShow = true;
+
+  /// 已拉到的读者评论正文：校对请求与面板共用同一份，不重复请求。
+  /// 版本 / 段落上限 / 空结果不入缓存的约定见 [AiChapterCommentsCache]。
+  /// 使用进程内共享实例，书级校对与阅读页也不重复请求段评接口。
+  final _aiCommentsCache = AiChapterCommentsCache.shared;
   final _underlineCache =
       <
         String,
-        ({String version, Set<int> ids, List<ReaderRangeUnderline> ranges})
+        ({
+          int revision,
+          String version,
+          Set<int> ids,
+          Map<int, int> paragraphColors,
+          List<ReaderRangeUnderline> ranges,
+        })
       >{};
+  int _underlineLoadGeneration = 0;
+  ReaderUnderlineStore? _listenedUnderlineStore;
+
+  /// Decorations that arrived while a chapter-boundary animation was on
+  /// screen. Applying them re-measures the whole layout and would swallow the
+  /// animation, so they wait for `_onChapterTurnCompleted`.
+  ChapterIdeas? _pendingTurnIdeas;
+  ({
+    Set<int> ids,
+    Map<int, int> paragraphColors,
+    List<ReaderRangeUnderline> ranges,
+  })?
+  _pendingTurnUnderlines;
+
+  /// Layouts measured ahead of time (in slices) for neighbouring chapters.
+  final _preparedLayouts = <String, _PreparedChapterLayout>{};
+  _PreparedLayoutJob? _preparedLayoutJob;
+
+  /// Foreground chapter measurement spread over frames after a chapter switch
+  /// or an input change that cannot reuse the previous layout.
+  _PreparedLayoutJob? _foregroundLayoutJob;
+  bool _foregroundLayoutPumpScheduled = false;
+
+  /// Chapters still waiting for a sliced pre-build, nearest first.
+  final _layoutPrebuildQueue = <Chapter>[];
+  bool _prebuildStarting = false;
+  bool _preparedLayoutPumpScheduled = false;
+
+  /// Parsed chapter bodies for the current and neighbouring chapters, so the
+  /// chapter switch does not parse the same text again.
+  final _preparedContents = <String, ({String text, ChapterContent content})>{};
 
   /// True after entering a chapter backwards. Keeps the chapter end pinned
   /// while late idea/underline data changes the page count.
   bool _keepChapterEndAnchor = false;
   bool _loading = true;
   bool _progressReady = false;
+  bool _initialListenHandled = false;
   double _lastPosition = 0;
   double _lastMaxScroll = 0;
   String? _error;
   ReaderPreferences _preferences = const ReaderPreferences();
+  ReaderMenuSettings _menuSettings = const ReaderMenuSettings();
+  bool _narrationParagraphJumping = false;
+  bool _isEpub = false;
+  ReaderEpubDocument? _epubDocument;
+  ReaderConfigValues _epubFeatures = const ReaderConfigValues();
+  final _epubController = ReaderEpubController();
+  ReaderEpubPosition? _epubPosition;
+  String? _epubPositionChapterId;
+  ReaderChapterLayout? _epubProjectionLayout;
+  final _epubRuleRanges =
+      Expando<({Record key, List<Map<String, dynamic>> ranges})>();
+  String _epubWindowShape = '';
+  Future<_ReaderEpubPreparedWindow>? _epubWindowFuture;
+  _ReaderEpubPreparedWindow? _epubPreparedWindow;
+  final _epubPreparedChapters = <int, _ReaderEpubPreparedChapter>{};
+  int _epubContentRevision = 0;
+  int _epubWindowGeneration = 0;
+  Size _epubViewport = Size.zero;
+  bool _epubGesture = false;
+  String? _epubRenderError;
+  String _bookAuthor = '';
+  Timer? _keepLightTimer;
+  String? _titleFontFamily;
   ReaderThemePreset _dayTheme = ReaderThemePreset.light;
   final ValueNotifier<bool> _controlsVisibility = ValueNotifier(false);
   bool get _controlsVisible => _controlsVisibility.value;
   late final AnimationController _chrome;
-  bool _reduceReaderMotion = false;
+  bool _ambientReduceReaderMotion = false;
   bool _settingsPreviewActive = false;
   int? _settingsPreviewSourceOffset;
   int _settingsPreviewRevision = 0;
@@ -68,14 +149,46 @@ mixin _ReaderPageFields on State<ReaderPage> {
   Future<void>? _bookmarkNavigationTask;
   bool _progressPreviewActive = false;
   bool _readerPanelOpen = false;
+  bool _poppingRoute = false;
+  bool _leavingForChildRoute = false;
+  bool _findSheetOpen = false;
+  ReaderFindPanelSelection? _chapterFindSession;
+  ReaderFullSearchPanelSelection? _bookFindSession;
+  ReaderTextSelection? _searchHighlight;
+  int _searchNavigationGeneration = 0;
   final Object _desktopShellOwner = Object();
+  final _desktopHover = ValueNotifier<bool>(false);
+  bool _desktopListeningMenuOpen = false;
+  ({bool fullscreen, bool controls})? _desktopImmersion;
+  Timer? _desktopExitHint;
+  Timer? _desktopFontHint;
+  ({int generation, int source})? _desktopFontAnchor;
+  Offset? _desktopPointer;
+  bool get _desktopImmersive => _desktopImmersion != null;
+  _DesktopComments? _desktopComments;
+  final _desktopCommentMemory =
+      <(String, String, int?, int), ReaderIdeasMemory>{};
+  final _desktopBack = <_DesktopAnchor>[];
+  final _desktopForward = <_DesktopAnchor>[];
+  Timer? _desktopReturnTimer;
+  bool _desktopRestoring = false;
+  bool _canDockDesktopComments = false;
+  bool _desktopDirectoryDocked = false;
+  bool _canDockDesktopDirectory = false;
+  int? _desktopSeek;
+  final FocusNode _desktopFocusNode = FocusNode(debugLabel: 'reader-desktop');
   bool _desktopCanToggleSidebar = false;
   bool _desktopCanToggleFullscreen = false;
+  bool _desktopCanToggleMiniWindow = false;
   double? _pendingChapterPreview;
   bool _chapterPreviewScheduled = false;
   int? _previewLoadGeneration;
   double? _chapterPreviewFraction;
+  int? _pagePreviewIndex;
+  int? _pagePreviewStartPage;
   ReaderTextSelection? _locationHighlight;
+  String _readerSearchQuery = '';
+  ReaderSearchOptions _readerSearchOptions = const ReaderSearchOptions();
   Timer? _locationHighlightTimer;
   ReaderVideoMatch? _videoMatch;
   BackendRequest? _videoMatchRequest;
@@ -86,10 +199,18 @@ mixin _ReaderPageFields on State<ReaderPage> {
   BackendRequest? _readerTonesRequest;
   DateTime? _readerTonesAttempt;
 
-  /// 自动翻页: a repeating timer flips forward every [ReaderPreferences.autoTurnSeconds]
-  /// seconds; any tap or drag stops it. See
-  /// .agents/notes/implemented/feature/2026-09-11-reader-paragraph-bubble.md
-  Timer? _autoTurnTimer;
+  final _autoReadProgress = ValueNotifier<double>(0);
+  final _autoReadPanelRoutes = <TransitionRoute<dynamic>>{};
+  ModalRoute<dynamic>? _autoReadSheetRoute;
+  bool _autoReadCommitting = false;
+  bool _autoReadResumeAfterGesture = false;
+  bool _autoReadGestureCheckScheduled = false;
+  int _autoReadManualTurns = 0;
+  final _autoReadPointers = <int>{};
+  int _autoReadRevision = 0;
+  int? _autoReadNextIndex;
+  ReaderChapterLayout? _autoReadNextLayout;
+  Future<void>? _autoReadNextRequest;
 
   /// 听书跟随翻页: the audio page is narrating this chapter, so land on the
   /// page holding the estimated playback position. Instant jumps — the
@@ -136,18 +257,21 @@ mixin _ReaderPageFields on State<ReaderPage> {
   final _cueTrackRequests = <String, Future<SubtitleTrack>>{};
 
   int _loadGeneration = 0;
+  int _chapterPrefetchGeneration = 0;
   // Legado-style reading time: deltas are settled at scroll stops, chapter
   // switches and dispose, so no background timer is needed.
   DateTime _readStart = DateTime.now();
   bool _sessionActive = false;
   bool _appActive = true;
+  // A focused system window can make the reader inactive while still visible.
+  // Keep its native window session until hidden/paused/detached, not focus loss.
+  bool _deviceActive = true;
   bool _routeCurrent = false;
+  ({bool enabled, bool showStatusBar, bool showNavigationBar})?
+  _lastSystemBarsRequest;
   bool _changingChapter = false;
   Completer<void>? _chapterNavigationCompletion;
 
-  /// 墨水屏整屏刷新计数器：每翻一页 +1，达到 [_ReaderState._einkRefreshInterval]
-  /// 阈值（来自 [_preferences.einkRefreshInterval]）就调用一次海信 EPD 全刷压残影，
-  /// 然后归零。仅在全局墨水屏模式开启时累加。
   int _einkPageCounter = 0;
 
   /// 墨水屏软件白闪显隐：[EinkRefreshService] 在厂商接口不可用时发请求，
@@ -159,6 +283,11 @@ mixin _ReaderPageFields on State<ReaderPage> {
   /// 每滚够约 3 屏刷一次，避免滚动模式残影只增不减。
   double _einkScrollDistance = 0;
   double _einkLastScrollOffset = 0;
+
+  Timer? _einkScrollSettleTimer;
+  int _einkScrollTurnsInFlight = 0;
+  EinkRefreshMode? _requestedEinkRefreshMode;
+  bool _einkRefreshScheduled = false;
 
   /// 上一次已触发过切章刷新的章节 id：首章打开不闪，只有切章才刷。
   String? _lastEinkRefreshChapterId;
@@ -176,7 +305,9 @@ mixin _ReaderPageFields on State<ReaderPage> {
   final Map<String, Future<_LoadedChapter>> _chapterRequests = {};
   final Map<String, int> _chapterCacheRevisions = {};
   final Map<String, Future<void>> _chapterRefreshes = {};
+  final Set<String> _manualChapterRefreshes = {};
   Future<void>? _catalogFuture;
+  ChapterCacheWriteToken? _catalogWriteToken;
   late final ReaderHistory _history = ReaderHistory(_readerStore);
   late final ReaderDevice _device = widget.readerDevice ?? ReaderDevice();
   late final Future<void> _preferencesFuture;
@@ -189,6 +320,8 @@ mixin _ReaderPageFields on State<ReaderPage> {
   int _brightnessGeneration = 0;
   int _fontGeneration = 0;
   String? _fontFamily;
+  final _readingBackgroundKey = GlobalKey();
+  Size _readingBackgroundSize = Size.zero;
   final _viewportKey = GlobalKey();
   final _bottomControlsKey = GlobalKey();
   final _classicControlsKey = GlobalKey();
@@ -198,7 +331,10 @@ mixin _ReaderPageFields on State<ReaderPage> {
   bool _readerToastImmediateDismiss = false;
   Timer? _readerToastTimer;
   bool? _readerNoticeClassic;
+  bool _pageBoundaryNotice = false;
   final _pagedKey = GlobalKey<ReaderPagedViewState>();
+  final _playerPillHostKey = GlobalKey<ReaderPlayerPillHostState>();
+  final _fullPageTurnController = ReaderFullPageTurnController();
   ReaderChapterLayout? _chapterLayout;
   int _layoutDisplayRevision = -1;
   ReaderPageMode? _layoutMode;
@@ -218,6 +354,9 @@ mixin _ReaderPageFields on State<ReaderPage> {
   /// Paragraph ids of this chapter carrying a locally saved 划线.
   Set<int> _underlines = const {};
 
+  /// Explicit per-paragraph colors; absent ids follow the active theme color.
+  Map<int, int> _paragraphUnderlineColors = const {};
+
   /// Locally saved character-range 划线 of this chapter (the selection-model
   /// records; paragraph ones live in [_underlines]).
   List<ReaderRangeUnderline> _rangeUnderlines = const [];
@@ -228,6 +367,8 @@ mixin _ReaderPageFields on State<ReaderPage> {
   // Note: 选区模型（坐标空间、几何注册表、非模态操作条）—
   // 见 .agents/notes/implemented/feature/2026-09-19-reader-selection-model.md
   ReaderTextSelection? _selection;
+  bool _mouseSelection = false;
+  double? _mouseSelectionScroll;
 
   /// Palette plus hit-test registry, rebuilt per layout so stale blocks can
   /// never answer a drag from the previous chapter.
@@ -240,14 +381,8 @@ mixin _ReaderPageFields on State<ReaderPage> {
   /// while it shows, and a tap outside it cancels the selection.
   bool _selectionBarOpen = false;
 
-  /// The anchor (window coordinates) the bar was opened with: the long-press
-  /// point or the handle position at drag end, with y re-based onto the
-  /// selection's bottom so the bar can never cover the selected lines.
+  /// The long-press point or the handle position at drag end.
   Offset _selectionBarAnchor = Offset.zero;
-
-  /// The selection's top edge (window coordinates) — the flip reference when
-  /// the bar has to move above the selection instead of below it.
-  Offset? _selectionBarTopAnchor;
 
   /// True while a long-press drag is reshaping the selection without the
   /// finger ever having grabbed a handle (官方不抬手拖动).
@@ -268,6 +403,9 @@ mixin _ReaderPageFields on State<ReaderPage> {
   ReaderBookmarkStore get _bookmarkStore =>
       widget.bookmarkStore ?? ReaderBookmarkStore.instance;
 
+  ReaderUnderlineStore get _underlineStore =>
+      widget.underlineStore ?? ReaderUnderlineStore.instance;
+
   ReaderStore get _readerStore => widget.readerStore ?? LibraryStore.instance;
 
   // Note: Route/lifecycle ownership and SDK 36 compatibility; see
@@ -279,4 +417,84 @@ mixin _ReaderPageFields on State<ReaderPage> {
   bool _ideasSheetOpen = false;
 
   DateTime _desktopWheelAt = DateTime.fromMillisecondsSinceEpoch(0);
+}
+
+/// A neighbouring chapter whose layout was measured while the reader was on
+/// another chapter. The signature fields let `_prepareLayout` reject a stale
+/// entry instead of trusting the key alone.
+class _PreparedChapterLayout {
+  const _PreparedChapterLayout({
+    required this.chapterId,
+    required this.version,
+    required this.spec,
+    required this.bubblesVisible,
+    required this.contentText,
+    required this.replacement,
+    required this.replacementSignature,
+    required this.ideas,
+    required this.underlines,
+    required this.paragraphUnderlineColors,
+    required this.layout,
+  });
+
+  final String chapterId;
+  final String version;
+  final ReaderLayoutSpec spec;
+  final bool bubblesVisible;
+  final String contentText;
+  final TextReplacementResult? replacement;
+  final String replacementSignature;
+  final ChapterIdeas ideas;
+  final Set<int> underlines;
+  final Map<int, int> paragraphUnderlineColors;
+  final ReaderChapterLayout layout;
+
+  /// Builds the reusable entry from a finished slice job.
+  factory _PreparedChapterLayout.fromJob(
+    _PreparedLayoutJob job,
+    ReaderChapterLayout layout,
+  ) => _PreparedChapterLayout(
+    chapterId: job.chapterId,
+    version: job.version,
+    spec: job.spec,
+    bubblesVisible: job.bubblesVisible,
+    contentText: job.contentText,
+    replacement: job.replacement,
+    replacementSignature: job.replacementSignature,
+    ideas: job.ideas,
+    underlines: job.underlines,
+    paragraphUnderlineColors: job.paragraphUnderlineColors,
+    layout: layout,
+  );
+}
+
+/// An in-progress, slice-by-slice layout measurement of one chapter.
+class _PreparedLayoutJob {
+  _PreparedLayoutJob({
+    required this.key,
+    required this.chapterId,
+    required this.version,
+    required this.spec,
+    required this.bubblesVisible,
+    required this.contentText,
+    required this.replacement,
+    required this.replacementSignature,
+    required this.ideas,
+    required this.underlines,
+    required this.paragraphUnderlineColors,
+    required this.builder,
+  });
+
+  final String key;
+  final String chapterId;
+  final String version;
+  final ReaderLayoutSpec spec;
+  final bool bubblesVisible;
+  final String contentText;
+  final TextReplacementResult? replacement;
+  final String replacementSignature;
+  final ChapterIdeas ideas;
+  final Set<int> underlines;
+  final Map<int, int> paragraphUnderlineColors;
+  final ReaderChapterLayoutBuilder builder;
 }

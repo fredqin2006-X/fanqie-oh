@@ -12,13 +12,16 @@
 //   AppBar buttons. Both presentations share this page's State and downloader.
 // - Loading/error retain fqapp's store semantics; archive uses the shared
 //   `FeatureError` treatment and classic uses the original CacheErrorState.
+import 'dart:async';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 
+import '../models/media_item.dart';
 import '../services/chapter_cache_store.dart' show formatCacheBytes;
 import '../services/drama_download_store.dart';
 import '../services/drama_downloader.dart';
+import '../services/drama_feature_preferences.dart';
 import '../services/platform_capabilities.dart';
 import '../widgets/app_ui/app_ui_scope.dart';
 import '../widgets/cache/cache_list_anchor.dart';
@@ -27,6 +30,7 @@ import '../widgets/cache/cached_drama_widgets.dart';
 import '../widgets/home/home_design.dart';
 import '../widgets/settings/settings_widgets.dart';
 import '../widgets/wenku/wenku_ui.dart';
+import 'player_page.dart';
 
 enum _CacheAction { pause, resume, clear }
 
@@ -147,6 +151,13 @@ class _CachedDramasPageState extends State<CachedDramasPage> {
         destructive: true,
       );
 
+  void _message(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text(message)));
+  }
+
   Future<void> _deleteDrama(CachedDramaSummary summary) async {
     if (!await _confirm(
       '删除《${summary.drama.title}》的缓存',
@@ -154,21 +165,81 @@ class _CachedDramasPageState extends State<CachedDramasPage> {
     )) {
       return;
     }
-    await _store.removeDrama(summary.drama.id);
+    await _downloader.removeSeriesAndWait(
+      itemIdsBySeries: {
+        summary.drama.id: summary.episodes.map((episode) => episode.itemId),
+      },
+      removeStore: () => _store.removeDrama(summary.drama.id),
+    );
   }
 
   Future<void> _deleteEpisode(CachedEpisode episode) async {
     if (!await _confirm('删除这一集', '联网后可重新缓存。')) return;
-    await _store.removeEpisode(episode.itemId);
+    await _downloader.removeEpisodeAndWait(episode);
+  }
+
+  Future<void> _playEpisode(
+    CachedDramaSummary summary,
+    CachedEpisode episode,
+  ) async {
+    if (!DramaFeaturePreferences.visible) {
+      _message(DramaFeaturePreferences.hiddenReason);
+      return;
+    }
+    final chapters = List<Chapter>.of(summary.drama.episodes);
+    var index = chapters.indexWhere(
+      (chapter) => chapter.itemId == episode.itemId,
+    );
+    if (index < 0) {
+      chapters.add(
+        Chapter(
+          itemId: episode.itemId,
+          title: episode.title,
+          volumeName: '',
+          hasKnownIndex: false,
+        ),
+      );
+      index = chapters.length - 1;
+    }
+    await Navigator.push<void>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => PlayerPage(
+          bookId: summary.drama.id,
+          title: summary.drama.title,
+          cover: summary.drama.cover,
+          kind: summary.drama.kind ?? 'video',
+          eps: chapters,
+          startIndex: index,
+          shortSeries: true,
+          store: _store,
+        ),
+      ),
+    );
+  }
+
+  void _pauseTask(DramaDownloadTask task) => _downloader.pause(task.itemId);
+
+  Future<void> _cancelTask(DramaDownloadTask task) async {
+    try {
+      final cancelled = await _downloader.cancelPending(task.itemId);
+      if (!cancelled) _message('该集已完成，请使用删除操作清理缓存');
+    } catch (_) {
+      _message('取消下载失败，请重试');
+    }
   }
 
   Future<void> _clearAll() async {
     if (!await _confirm('清空全部离线缓存', '所有已下载的剧集会从设备删除，联网后可重新缓存。')) {
       return;
     }
-    for (final summary in _dramas) {
-      await _store.removeDrama(summary.drama.id);
-    }
+    await _downloader.clearAllAndWait(
+      removeStore: () async {
+        for (final summary in _dramas) {
+          await _store.removeDrama(summary.drama.id);
+        }
+      },
+    );
   }
 
   Future<void> _openActions(BuildContext anchor) async {
@@ -336,6 +407,8 @@ class _CachedDramasPageState extends State<CachedDramasPage> {
               DownloadTaskCard(
                 task: task,
                 onRetry: () => _downloader.resume(task.itemId),
+                onPause: () => _pauseTask(task),
+                onCancel: () => unawaited(_cancelTask(task)),
               ),
             ),
           for (final item in _dramas)
@@ -347,7 +420,11 @@ class _CachedDramasPageState extends State<CachedDramasPage> {
                 tasks: _pendingTasks(item),
                 onDeleteDrama: () => _deleteDrama(item),
                 onDeleteEpisode: _deleteEpisode,
+                onPlayEpisode: (episode) =>
+                    unawaited(_playEpisode(item, episode)),
                 onRetry: (task) => _downloader.resume(task.itemId),
+                onPause: _pauseTask,
+                onCancel: (task) => unawaited(_cancelTask(task)),
               ),
             ),
         ],
@@ -415,6 +492,8 @@ class _CachedDramasPageState extends State<CachedDramasPage> {
               DownloadTaskCard(
                 task: task,
                 onRetry: () => _downloader.resume(task.itemId),
+                onPause: () => _pauseTask(task),
+                onCancel: () => unawaited(_cancelTask(task)),
               ),
             ),
           for (final item in _dramas)
@@ -426,7 +505,11 @@ class _CachedDramasPageState extends State<CachedDramasPage> {
                 tasks: _pendingTasks(item),
                 onDeleteDrama: () => _deleteDrama(item),
                 onDeleteEpisode: _deleteEpisode,
+                onPlayEpisode: (episode) =>
+                    unawaited(_playEpisode(item, episode)),
                 onRetry: (task) => _downloader.resume(task.itemId),
+                onPause: _pauseTask,
+                onCancel: (task) => unawaited(_cancelTask(task)),
               ),
             ),
         ],

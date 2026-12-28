@@ -3,12 +3,14 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 
+import '../../../widgets/app_popup_menu.dart';
 import '../../../services/ai_reading/ai_chapter_snapshot.dart';
 import '../../../services/ai_reading/ai_controller.dart';
 import '../../../services/ai_reading/ai_feedback.dart';
 import '../../../services/ai_reading/ai_models.dart';
 import '../../../services/chapter_cache_store.dart';
 import '../../../services/chapter_text_formatter.dart';
+import '../../../services/reader_chapter_order.dart';
 import '../../../widgets/home/home_chip.dart';
 import '../../../widgets/home/home_design.dart';
 import '../../../widgets/home/home_feed_states.dart';
@@ -62,11 +64,24 @@ class _AiFeedbackManagePageState extends State<AiFeedbackManagePage> {
   bool _loadingChapters = false;
   bool _selecting = false;
   final _selected = <String>{};
+  VoidCallback? _unsubscribeOrder;
 
   @override
   void initState() {
     super.initState();
+    _unsubscribeOrder = ReaderChapterOrder.instance.subscribe(
+      widget.bookId,
+      () async {
+        if (mounted) await _loadChapters();
+      },
+    );
     unawaited(_load());
+  }
+
+  @override
+  void dispose() {
+    _unsubscribeOrder?.call();
+    super.dispose();
   }
 
   List<AiFeedbackCase> get _cases => [
@@ -117,6 +132,7 @@ class _AiFeedbackManagePageState extends State<AiFeedbackManagePage> {
     setState(() => _loadingChapters = true);
     CachedBook? book;
     try {
+      await ReaderChapterOrder.instance.load();
       final store = ChapterCacheStore.instance;
       book = await store.savedCatalogue(widget.bookId);
       book ??= await store.cachedBook(widget.bookId);
@@ -127,11 +143,8 @@ class _AiFeedbackManagePageState extends State<AiFeedbackManagePage> {
       if (mounted) setState(() => _loadingChapters = false);
       return;
     }
-    final order = <String, int>{};
     final titles = <String, String>{};
-    for (var i = 0; i < book.chapters.length; i++) {
-      final chapter = book.chapters[i];
-      order[chapter.itemId] = i;
+    for (final chapter in book.chapters) {
       titles[chapter.itemId] = chapter.title.trim();
     }
     final snapshots = <String, AiChapterSnapshot>{..._snapshots};
@@ -155,6 +168,13 @@ class _AiFeedbackManagePageState extends State<AiFeedbackManagePage> {
       }
     }
     if (!mounted) return;
+    final chapters = ReaderChapterOrder.instance.chapters(
+      widget.bookId,
+      book.chapters,
+    );
+    final order = {
+      for (var i = 0; i < chapters.length; i++) chapters[i].itemId: i,
+    };
     setState(() {
       _chapterOrder = order;
       _chapterTitles = titles;
@@ -603,7 +623,21 @@ class _AiFeedbackManagePageState extends State<AiFeedbackManagePage> {
                     else
                       const SizedBox(width: 4),
                     AiFeedbackKindBadge(kind: feedback.kind),
-                    const Spacer(),
+                    if (feedback.source != AiFeedbackSource.edit) ...[
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          aiFeedbackSourceLabel(feedback),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            color: palette.muted,
+                          ),
+                        ),
+                      ),
+                    ] else
+                      const Spacer(),
                     Text(
                       aiFeedbackTimeLabel(feedback.updatedAt),
                       maxLines: 1,
@@ -611,7 +645,7 @@ class _AiFeedbackManagePageState extends State<AiFeedbackManagePage> {
                       style: TextStyle(fontSize: 12, color: palette.muted),
                     ),
                     if (!_selecting)
-                      PopupMenuButton<_CardAction>(
+                      AppPopupMenuButton<_CardAction>(
                         tooltip: '更多操作',
                         icon: Icon(
                           LucideIcons.ellipsis_vertical,
@@ -627,18 +661,25 @@ class _AiFeedbackManagePageState extends State<AiFeedbackManagePage> {
                               feedback.status == AiFeedbackStatus.superseded)
                             const PopupMenuItem(
                               value: _CardAction.archive,
-                              child: Text('归档'),
+                              child: AppMenuLabel(LucideIcons.archive, '归档'),
                             ),
                           if (feedback.status == AiFeedbackStatus.archived ||
                               feedback.status == AiFeedbackStatus.deleted)
                             const PopupMenuItem(
                               value: _CardAction.restore,
-                              child: Text('恢复'),
+                              child: AppMenuLabel(
+                                LucideIcons.archive_restore,
+                                '恢复',
+                              ),
                             ),
                           if (feedback.status != AiFeedbackStatus.deleted)
                             const PopupMenuItem(
                               value: _CardAction.delete,
-                              child: Text('删除'),
+                              child: AppMenuLabel(
+                                LucideIcons.trash,
+                                '删除',
+                                destructive: true,
+                              ),
                             ),
                         ],
                       ),

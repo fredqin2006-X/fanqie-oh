@@ -366,12 +366,26 @@ void main() {
         'title': '在听的书',
         'kind': 'audio',
         'lastChapterTitle': '第9集',
-        'progress': 0.4,
+        'episode': 3,
+        'chapterCount': 10,
+        'progress': 1.0,
       });
       expect(now.verb, '继续收听');
       expect(now.detail, '听到 第9集');
       expect(now.progress, closeTo(0.4, 1e-9));
       expect(now.item.id, 'a1');
+
+      // 缺少总章数时不把单集内播放进度误当整书进度。
+      final legacy = ReadingNow.fromHistory({
+        'id': 'a2',
+        'title': '旧版听书记录',
+        'kind': 'audio',
+        'lastChapterTitle': '第9集',
+        'progress': 0.4,
+      });
+      expect(legacy.verb, '继续收听');
+      expect(legacy.detail, '听到 第9集');
+      expect(legacy.progress, 0.0);
     });
   });
 

@@ -11,13 +11,18 @@ void main() {
     SharedPreferences.setMockInitialValues({});
   });
 
-  test('default zones match the historical tap behavior', () {
-    expect(defaultReaderTapZones, hasLength(9));
-    for (var row = 0; row < 3; row++) {
-      expect(defaultReaderTapZones[row * 3], ReaderTapZoneAction.prevPage);
-      expect(defaultReaderTapZones[row * 3 + 1], ReaderTapZoneAction.menu);
-      expect(defaultReaderTapZones[row * 3 + 2], ReaderTapZoneAction.nextPage);
-    }
+  test('default zones match the fixed Legado snapshot', () {
+    expect(defaultReaderTapZones, [
+      ReaderTapZoneAction.prevPage,
+      ReaderTapZoneAction.prevPage,
+      ReaderTapZoneAction.nextPage,
+      ReaderTapZoneAction.prevPage,
+      ReaderTapZoneAction.menu,
+      ReaderTapZoneAction.nextPage,
+      ReaderTapZoneAction.prevPage,
+      ReaderTapZoneAction.nextPage,
+      ReaderTapZoneAction.nextPage,
+    ]);
   });
 
   test('one-hand preset turns both sides into next page', () {
@@ -55,7 +60,8 @@ void main() {
     expect(at(10, 10), ReaderTapZoneAction.prevPage);
     expect(at(150, 300), ReaderTapZoneAction.menu);
     expect(at(290, 590), ReaderTapZoneAction.nextPage);
-    expect(at(150, 10), ReaderTapZoneAction.menu);
+    expect(at(150, 10), ReaderTapZoneAction.prevPage);
+    expect(at(150, 590), ReaderTapZoneAction.nextPage);
     expect(at(10, 590), ReaderTapZoneAction.prevPage);
     // Out-of-range coordinates clamp to the edge cell.
     expect(at(-50, -50), ReaderTapZoneAction.prevPage);

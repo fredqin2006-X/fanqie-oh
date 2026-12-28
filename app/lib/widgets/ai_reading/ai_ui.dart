@@ -192,7 +192,7 @@ Future<bool> showAiConsentDialog(
     barrierDismissible: false,
     builder: (context) => AlertDialog(
       backgroundColor: palette.surface,
-      title: const Text('把章节正文发给第三方？'),
+      title: const Text('把章节正文和读者评论发给第三方？'),
       content: SingleChildScrollView(
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -201,6 +201,12 @@ Future<bool> showAiConsentDialog(
             Text(
               '开启后，每次校对会把当前章节的完整正文发送到 $host'
               '${model == null ? '' : '（模型 $model）'}。',
+              style: TextStyle(color: palette.ink, height: 1.5),
+            ),
+            const SizedBox(height: 12),
+            Text(
+              '如果这一章有读者评论，也会把评论正文一起发送，'
+              '用来帮你定位作者可能写错的地方。',
               style: TextStyle(color: palette.ink, height: 1.5),
             ),
             const SizedBox(height: 12),
@@ -331,58 +337,6 @@ Future<String?> showAiTextInputDialog(
   );
   await removed.future;
   return result;
-}
-
-/// A compact row used by the AI pages when the existing SettingsRow is too
-/// tall or needs a custom trailing widget.
-class AiMiniRow extends StatelessWidget {
-  const AiMiniRow({
-    super.key,
-    required this.label,
-    required this.value,
-    this.onTap,
-    this.trailing,
-  });
-
-  final String label;
-  final String value;
-  final VoidCallback? onTap;
-  final Widget? trailing;
-
-  @override
-  Widget build(BuildContext context) {
-    final palette = HomePalette.of(context);
-    final content = Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-      child: Row(
-        children: [
-          Expanded(
-            child: Text(
-              label,
-              style: TextStyle(fontSize: 13, color: palette.ink, height: 1.3),
-            ),
-          ),
-          if (trailing != null)
-            trailing!
-          else
-            Text(
-              value,
-              style: TextStyle(
-                fontSize: 12.5,
-                color: palette.muted,
-                height: 1.3,
-              ),
-            ),
-          if (onTap != null) ...[
-            const SizedBox(width: 4),
-            Icon(Icons.chevron_right, size: 16, color: palette.muted),
-          ],
-        ],
-      ),
-    );
-    if (onTap == null) return content;
-    return InkWell(onTap: onTap, child: content);
-  }
 }
 
 class AiInfoCard extends StatelessWidget {

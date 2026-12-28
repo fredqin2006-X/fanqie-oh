@@ -1,8 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:meta/meta.dart';
-import 'package:liquid_glass_easy/src/controllers/liquid_glass_controller.dart';
 import 'package:liquid_glass_easy/src/widgets/utils/liquid_glass_position.dart';
-import 'package:liquid_glass_easy/src/widgets/utils/liquid_glass_touch.dart';
 import 'package:liquid_glass_easy/src/widgets/utils/liquid_glass_shape.dart';
 import 'package:liquid_glass_easy/src/widgets/components/liquid_glass_shadow.dart';
 import 'package:liquid_glass_easy/src/widgets/liquid_glass_style.dart';
@@ -334,41 +332,21 @@ class LiquidGlassAppearance {
 /// {@macro liquid_glass_internal}
 @internal
 class LiquidGlassBehavior {
-  /// Whether the lens can be dragged by the user.
   final bool draggable;
-
-  /// Whether the lens is currently visible.
   final bool visibility;
-
-  /// Programmatic controller for show/hide/reposition.
-  final LiquidGlassController? controller;
-
-  /// Makes the lens deform under touch without moving it — press and it
-  /// compresses, drag and it elongates along the pull, pinches in the cross
-  /// axis and leans after the finger, then springs back with a wobble.
-  ///
-  /// `null` (the default) disables it completely: no gesture listener, no
-  /// ticker, and the lens config reaches the renderer untouched.
-  final LiquidGlassTouch? touch;
 
   const LiquidGlassBehavior({
     this.draggable = false,
     this.visibility = true,
-    this.controller,
-    this.touch,
   });
 
   LiquidGlassBehavior copyWith({
     bool? draggable,
     bool? visibility,
-    LiquidGlassController? controller,
-    LiquidGlassTouch? touch,
   }) {
     return LiquidGlassBehavior(
       draggable: draggable ?? this.draggable,
       visibility: visibility ?? this.visibility,
-      controller: controller ?? this.controller,
-      touch: touch ?? this.touch,
     );
   }
 }

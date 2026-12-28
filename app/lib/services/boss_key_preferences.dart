@@ -409,8 +409,10 @@ class BossKeyPreferences {
 
   static const enabledKey = 'boss_key_enabled';
   static const shortcutKey = 'boss_key_shortcut';
+  static const pauseWhenHiddenKey = 'boss_key_pause_when_hidden';
 
   final ValueNotifier<bool> enabled = ValueNotifier<bool>(false);
+  final ValueNotifier<bool> pauseWhenHidden = ValueNotifier<bool>(true);
   final ValueNotifier<BossKeyShortcut> shortcut =
       ValueNotifier<BossKeyShortcut>(BossKeyShortcut.defaultShortcut);
 
@@ -426,6 +428,7 @@ class BossKeyPreferences {
     try {
       final sp = await SharedPreferences.getInstance();
       enabled.value = sp.getBool(enabledKey) ?? false;
+      pauseWhenHidden.value = sp.getBool(pauseWhenHiddenKey) ?? true;
       shortcut.value =
           BossKeyShortcut.tryDecode(sp.getString(shortcutKey)) ??
           BossKeyShortcut.defaultShortcut;
@@ -476,11 +479,23 @@ class BossKeyPreferences {
 
   Future<bool> resetShortcut() => setShortcut(BossKeyShortcut.defaultShortcut);
 
+  Future<bool> setPauseWhenHidden(bool value) async {
+    try {
+      final sp = await SharedPreferences.getInstance();
+      if (!await sp.setBool(pauseWhenHiddenKey, value)) return false;
+      pauseWhenHidden.value = value;
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   @visibleForTesting
   void resetForTest() {
     _loaded = false;
     _loading = null;
     enabled.value = false;
+    pauseWhenHidden.value = true;
     shortcut.value = BossKeyShortcut.defaultShortcut;
   }
 }

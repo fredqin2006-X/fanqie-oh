@@ -1,17 +1,19 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart';
 import 'package:flutter/material.dart';
 
 import '../models/media_item.dart';
 import '../services/drama_cache_preferences.dart';
 import '../services/episode_source_cache.dart';
 import '../widgets/drama_group_picker.dart';
+import '../services/cached_library.dart';
 import '../services/drama_download_store.dart';
 import '../services/drama_downloader.dart';
 import '../services/connectivity_status.dart';
 import '../widgets/home/home_chip.dart';
 import '../widgets/home/home_design.dart';
-import 'cached_dramas_page.dart';
+import 'cached_library_page.dart';
 
 /// 选集下载弹窗（官方 `lm3.q0`/ShortSeriesDownloadDialog 形态）：30 集一组
 /// 的区间 tab + 集数网格复选 + 全选 + 下载按钮；已缓存集置灰打勾，任务
@@ -24,6 +26,7 @@ class DramaDownloadSheet extends StatefulWidget {
     required this.title,
     required this.cover,
     required this.episodes,
+    this.kind = 'video',
     this.currentIndex = 0,
     this.qualities = const [],
     this.downloader,
@@ -35,6 +38,7 @@ class DramaDownloadSheet extends StatefulWidget {
   final String title;
   final String cover;
   final List<Chapter> episodes;
+  final String kind;
 
   /// 这部剧**实际可选**的清晰度（来自当前集的取流结果）。
   ///
@@ -58,6 +62,7 @@ class DramaDownloadSheet extends StatefulWidget {
     required String title,
     required String cover,
     required List<Chapter> episodes,
+    String kind = 'video',
     int currentIndex = 0,
     List<EpisodeVariant> qualities = const [],
     DramaDownloader? downloader,
@@ -79,6 +84,7 @@ class DramaDownloadSheet extends StatefulWidget {
       title: title,
       cover: cover,
       episodes: episodes,
+      kind: kind,
       currentIndex: currentIndex,
       qualities: qualities,
       downloader: downloader,
@@ -101,6 +107,11 @@ class _DramaDownloadSheetState extends State<DramaDownloadSheet> {
 
   final Set<String> _downloaded = {};
   final Set<String> _selected = {};
+  Map<String, DramaDownloadTask> _tasks = {};
+  bool _submitting = false;
+  bool _ready = false;
+  String? _notice;
+  late final _complete = hasCompleteEpisodeCatalogue(widget.episodes);
 
   /// 当前所在的 30 集区间；默认落在正在看的那一集里。
   late int _group = widget.currentIndex ~/ _groupSize;
@@ -126,6 +137,7 @@ class _DramaDownloadSheetState extends State<DramaDownloadSheet> {
     });
     unawaited(DramaCachePreferences.instance.load());
     _downloader.addListener(_onTasksChanged);
+    _syncTasks();
     _store.changes.addListener(_onStoreChanged);
     _refresh();
   }
@@ -138,7 +150,12 @@ class _DramaDownloadSheetState extends State<DramaDownloadSheet> {
   }
 
   void _onTasksChanged() {
-    if (mounted) setState(() {});
+    if (mounted) setState(_syncTasks);
+  }
+
+  void _syncTasks() {
+    _tasks = {for (final task in _downloader.value) task.itemId: task};
+    _selected.removeWhere(_tasks.containsKey);
   }
 
   /// 管理页删集后重新核对已缓存集。
@@ -158,13 +175,24 @@ class _DramaDownloadSheetState extends State<DramaDownloadSheet> {
   Future<void> _refresh() async {
     final generation = ++_refreshGeneration;
     final downloaded = <String>{};
-    for (final episode in widget.episodes) {
-      if (await _store.isDownloaded(episode.itemId)) {
-        downloaded.add(episode.itemId);
+    try {
+      for (final episode in widget.episodes) {
+        if (!mounted || generation != _refreshGeneration) return;
+        if (await _store.isDownloaded(episode.itemId)) {
+          downloaded.add(episode.itemId);
+        }
       }
+    } catch (_) {
+      if (!mounted || generation != _refreshGeneration) return;
+      setState(() {
+        _ready = false;
+        _notice = '无法读取缓存，请重新打开下载面板';
+      });
+      return;
     }
     if (!mounted || generation != _refreshGeneration) return;
     setState(() {
+      _ready = true;
       _downloaded
         ..clear()
         ..addAll(downloaded);
@@ -180,21 +208,84 @@ class _DramaDownloadSheetState extends State<DramaDownloadSheet> {
   int get _groupCount =>
       (widget.episodes.length + _groupSize - 1) ~/ _groupSize;
 
-  DramaDownloadTask? _taskOf(String itemId) {
-    for (final task in _downloader.value) {
-      if (task.itemId == itemId) return task;
-    }
-    return null;
+  bool _selectable(Chapter episode) =>
+      !episode.disabled &&
+      episode.itemId.isNotEmpty &&
+      widget.episodes.isNotEmpty &&
+      (_complete ||
+          widget
+                  .episodes[widget.currentIndex.clamp(
+                    0,
+                    widget.episodes.length - 1,
+                  )]
+                  .itemId ==
+              episode.itemId) &&
+      !_downloaded.contains(episode.itemId) &&
+      !_tasks.containsKey(episode.itemId);
+
+  Set<String> _available(Iterable<Chapter> episodes) =>
+      episodes.where(_selectable).map((episode) => episode.itemId).toSet();
+
+  void _toggle(Set<String> ids) {
+    if (ids.isEmpty || _submitting) return;
+    setState(() {
+      if (_selected.containsAll(ids)) {
+        _selected.removeAll(ids);
+      } else {
+        _selected.addAll(ids);
+      }
+      _notice = null;
+    });
   }
 
-  Future<void> _confirmDownload() async {
-    final selected = _selected
-        .map((itemId) => widget.episodes.firstWhere((e) => e.itemId == itemId))
-        .toList(growable: false);
-    if (selected.isEmpty) return;
+  Future<void> _chooseRange() async {
+    final range = await showDialog<(int, int)>(
+      context: context,
+      builder: (_) => _EpisodeRangeDialog(
+        total: widget.episodes.length,
+        start: _group * _groupSize + 1,
+        end: _groupEnd(_group),
+      ),
+    );
+    if (range == null || !mounted) return;
+    final ids = _available(widget.episodes.getRange(range.$1 - 1, range.$2));
+    setState(() {
+      _group = (range.$1 - 1) ~/ _groupSize;
+      _selected.addAll(ids);
+      _notice = ids.isEmpty ? '此范围没有可新增的下载任务' : null;
+    });
+  }
+
+  Future<void> _confirmDownload([Set<String>? quick]) async {
+    if (_submitting || !_ready) return;
+    final ids = Set.of(quick ?? _selected);
+    if (ids.isEmpty) return;
+    setState(() {
+      _submitting = true;
+      _notice = null;
+    });
+    try {
+      await _enqueue(ids);
+    } catch (_) {
+      if (mounted) setState(() => _notice = '加入下载队列失败，请在管理中检查或重试');
+    } finally {
+      if (mounted) setState(() => _submitting = false);
+    }
+  }
+
+  Future<void> _enqueue(Set<String> ids) async {
     final connectivity =
         await (widget.connectivityProbe?.call() ?? currentConnectivity());
-    if (connectivity.metered && mounted) {
+    if (!mounted) return;
+    final offline = widget.connectivityProbe != null
+        ? !connectivity.online
+        : await videoNetworkIsOffline(probe: () async => connectivity);
+    if (offline) {
+      if (mounted) setState(() => _notice = '网络已断开，请联网后重试');
+      return;
+    }
+    if (!mounted) return;
+    if (connectivity.metered) {
       final proceed = await showDialog<bool>(
         context: context,
         builder: (dialogContext) => AlertDialog(
@@ -212,12 +303,18 @@ class _DramaDownloadSheetState extends State<DramaDownloadSheet> {
           ],
         ),
       );
-      if (proceed != true) return;
+      if (!mounted || proceed != true) return;
     }
+    final selected = [
+      for (final episode in widget.episodes)
+        if (_selectable(episode) && ids.remove(episode.itemId)) episode,
+    ];
+    if (selected.isEmpty) return;
     final qualityHeight = DramaCachePreferences.instance.downloadHeight.value;
     await _downloader.enqueue(
       drama: CachedDrama(
         id: widget.seriesId,
+        kind: widget.kind,
         title: widget.title,
         cover: widget.cover,
         episodes: widget.episodes,
@@ -226,7 +323,7 @@ class _DramaDownloadSheetState extends State<DramaDownloadSheet> {
       // 0 = 最高档，交给引擎在每集实际给到的档位里挑。
       maxHeight: qualityHeight == 0 ? null : qualityHeight,
     );
-    if (mounted) setState(_selected.clear);
+    if (mounted) setState(() => _notice = '已加入下载队列 ${selected.length} 集');
   }
 
   /// 从正在看的那一集往后选 [count] 集并直接开始下载。
@@ -234,18 +331,17 @@ class _DramaDownloadSheetState extends State<DramaDownloadSheet> {
   /// 小说缓存面板是「往后 20/50/100 章 + 整本」，这里按短剧的体积给了
   /// 更小的档位；不足 [count] 集时按剩余算。已经缓存好的集跳过。
   Future<void> _cacheAhead(int count) async {
-    final start = widget.currentIndex + 1;
+    final start = widget.currentIndex.clamp(0, widget.episodes.length - 1) + 1;
     if (start >= widget.episodes.length || count <= 0) return;
     final end = start + count > widget.episodes.length
         ? widget.episodes.length
         : start + count;
-    setState(() {
-      for (final episode in widget.episodes.sublist(start, end)) {
-        if (_downloaded.contains(episode.itemId)) continue;
-        _selected.add(episode.itemId);
-      }
-    });
-    await _confirmDownload();
+    final ids = _available(widget.episodes.getRange(start, end));
+    if (ids.isEmpty) {
+      setState(() => _notice = '此范围没有可新增的下载任务');
+      return;
+    }
+    await _confirmDownload(ids);
   }
 
   /// 标题 + 「管理」入口。
@@ -269,7 +365,16 @@ class _DramaDownloadSheetState extends State<DramaDownloadSheet> {
           key: const ValueKey('download-open-management'),
           onPressed: () => Navigator.push(
             context,
-            MaterialPageRoute<void>(builder: (_) => const CachedDramasPage()),
+            MaterialPageRoute<void>(
+              builder: (_) => widget.store == null && widget.downloader == null
+                  ? const CachedLibraryPage()
+                  : CachedLibraryPage(
+                      library: CachedLibrary(
+                        videos: widget.store,
+                        dramaDownloader: widget.downloader,
+                      ),
+                    ),
+            ),
           ),
           child: const Text('管理'),
         ),
@@ -281,14 +386,14 @@ class _DramaDownloadSheetState extends State<DramaDownloadSheet> {
   Widget build(BuildContext context) {
     final groupEpisodes = _groupEpisodes;
     final palette = HomePalette.of(context);
-    final pendingCount = widget.episodes
-        .where((episode) => !_downloaded.contains(episode.itemId))
-        .length;
+    final groupIds = _available(groupEpisodes);
+    final canSelect = _ready && !_submitting;
+    final compact = MediaQuery.sizeOf(context).height < 580;
     return SafeArea(
       top: false,
       child: ConstrainedBox(
         constraints: BoxConstraints(
-          maxHeight: MediaQuery.sizeOf(context).height * 0.75,
+          maxHeight: MediaQuery.sizeOf(context).height * (compact ? 1 : 0.85),
         ),
         child: Column(
           key: const ValueKey('download-sheet'),
@@ -296,7 +401,7 @@ class _DramaDownloadSheetState extends State<DramaDownloadSheet> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             _header(palette),
-            if (_groupCount > 1)
+            if (_complete && _groupCount > 1)
               DramaGroupPicker(
                 groupCount: _groupCount,
                 group: _group,
@@ -304,9 +409,13 @@ class _DramaDownloadSheetState extends State<DramaDownloadSheet> {
                 rangeOf: (index) => (index * _groupSize + 1, _groupEnd(index)),
                 onSelected: _selectGroup,
               ),
-            _aheadBar(),
-            _qualityBar(palette),
-            _autoCacheBar(palette),
+            if (compact)
+              SizedBox(
+                height: 64,
+                child: SingleChildScrollView(child: _options(palette)),
+              )
+            else
+              _options(palette),
             Flexible(
               child: GridView.count(
                 // 换段时换 key，让网格重建：GridView 会保留滚动位置，
@@ -336,41 +445,36 @@ class _DramaDownloadSheetState extends State<DramaDownloadSheet> {
                 ],
               ),
             ),
+            if (_notice case final message?)
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                child: Text(message, style: TextStyle(color: palette.ink)),
+              ),
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
               child: Row(
                 children: [
-                  TextButton(
-                    key: const ValueKey('download-select-all'),
-                    onPressed: pendingCount == 0
-                        ? null
-                        : () => setState(() {
-                            final groupIds = groupEpisodes
-                                .map((episode) => episode.itemId)
-                                .where(
-                                  (itemId) => !_downloaded.contains(itemId),
-                                )
-                                .toSet();
-                            final allSelected = groupIds.every(
-                              _selected.contains,
-                            );
-                            if (allSelected) {
-                              _selected.removeAll(groupIds);
-                            } else {
-                              _selected.addAll(groupIds);
-                            }
-                          }),
-                    child: Text(
-                      _groupAllSelected(groupEpisodes) ? '取消全选' : '全选',
+                  if (_complete)
+                    TextButton(
+                      key: const ValueKey('download-select-all'),
+                      onPressed: !canSelect || groupIds.isEmpty
+                          ? null
+                          : () => _toggle(groupIds),
+                      child: Text(
+                        groupIds.isNotEmpty && _selected.containsAll(groupIds)
+                            ? (_groupCount > 1 ? '取消本组' : '取消全选')
+                            : (_groupCount > 1 ? '本组全选' : '全选'),
+                      ),
                     ),
-                  ),
                   const Spacer(),
                   FilledButton(
                     key: const ValueKey('download-confirm'),
                     style: FilledButton.styleFrom(
                       backgroundColor: const Color(0xFFFA6725),
                     ),
-                    onPressed: _selected.isEmpty ? null : _confirmDownload,
+                    onPressed: !canSelect || _selected.isEmpty
+                        ? null
+                        : () => _confirmDownload(),
                     child: Text('下载 (${_selected.length})'),
                   ),
                 ],
@@ -387,21 +491,56 @@ class _DramaDownloadSheetState extends State<DramaDownloadSheet> {
     setState(() => _group = index);
   }
 
+  Widget _options(HomePalette palette) => Column(
+    mainAxisSize: MainAxisSize.min,
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      if (!_complete)
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+          child: Text(
+            '完整目录暂不可用，仅能缓存当前集',
+            style: TextStyle(fontSize: 12, color: palette.muted),
+          ),
+        ),
+      if (_complete) _aheadBar(),
+      _qualityBar(palette),
+      _autoCacheBar(palette),
+    ],
+  );
+
   /// 「往后 N 集」快捷缓存：起点是正在看的那一集后面，不是第 1 集。
   Widget _aheadBar() {
-    final start = widget.currentIndex + 1;
+    final start = widget.currentIndex.clamp(0, widget.episodes.length - 1) + 1;
     final remaining = widget.episodes.length - start;
-    if (remaining <= 0) return const SizedBox.shrink();
+    final ids = _available(widget.episodes);
+    final all = ids.isNotEmpty && _selected.containsAll(ids);
+    final enabled = _ready && !_submitting && ids.isNotEmpty;
     final counts = <int>{
       for (final count in const [3, 5, 10])
         if (remaining >= count) count,
-      remaining,
+      if (remaining > 0) remaining,
     }.toList()..sort();
     return SingleChildScrollView(
       scrollDirection: Axis.horizontal,
       padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
       child: Row(
         children: [
+          HomeChip(
+            key: const ValueKey('download-whole-series'),
+            label: all ? '取消全剧选择' : '全剧未下载',
+            selected: all,
+            onTap: enabled ? () => _toggle(ids) : null,
+          ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+            child: HomeChip(
+              key: const ValueKey('download-range'),
+              label: '选择范围',
+              selected: false,
+              onTap: enabled ? _chooseRange : null,
+            ),
+          ),
           for (final count in counts)
             Padding(
               padding: const EdgeInsets.only(right: 8),
@@ -409,7 +548,7 @@ class _DramaDownloadSheetState extends State<DramaDownloadSheet> {
                 key: ValueKey('download-ahead-$count'),
                 label: count == remaining ? '剩余 $count 集' : '往后 $count 集',
                 selected: false,
-                onTap: () => unawaited(_cacheAhead(count)),
+                onTap: enabled ? () => unawaited(_cacheAhead(count)) : null,
               ),
             ),
         ],
@@ -553,14 +692,6 @@ class _DramaDownloadSheetState extends State<DramaDownloadSheet> {
     return end > widget.episodes.length ? widget.episodes.length : end;
   }
 
-  bool _groupAllSelected(List<Chapter> groupEpisodes) {
-    final selectable = groupEpisodes
-        .map((episode) => episode.itemId)
-        .where((itemId) => !_downloaded.contains(itemId))
-        .toList(growable: false);
-    return selectable.isNotEmpty && selectable.every(_selected.contains);
-  }
-
   Widget _episodeCell(Chapter episode, HomePalette palette, int number) {
     final itemId = episode.itemId;
     // 未选中的格子：浅色是 6% 黑，深色 / OLED 换成字段色。
@@ -577,7 +708,7 @@ class _DramaDownloadSheetState extends State<DramaDownloadSheet> {
         onTap: null,
       );
     }
-    final task = _taskOf(itemId);
+    final task = _tasks[itemId];
     if (task != null) {
       final progress = task.progress;
       final cell = _cellContainer(
@@ -616,6 +747,14 @@ class _DramaDownloadSheetState extends State<DramaDownloadSheet> {
       }
       return cell;
     }
+    if (!_selectable(episode)) {
+      return _cellContainer(
+        key: ValueKey('download-cell-$itemId'),
+        label: '不可下载',
+        foreground: palette.muted,
+        background: idleBackground,
+      );
+    }
     final selected = _selected.contains(itemId);
     return _cellContainer(
       key: ValueKey('download-cell-$itemId'),
@@ -624,9 +763,12 @@ class _DramaDownloadSheetState extends State<DramaDownloadSheet> {
       background: selected ? const Color(0x14FA6725) : idleBackground,
       border: selected ? const Color(0xFFFA6725) : Colors.transparent,
       trailing: selected ? Icons.check : null,
-      onTap: () => setState(() {
-        selected ? _selected.remove(itemId) : _selected.add(itemId);
-      }),
+      onTap: !_ready || _submitting
+          ? null
+          : () => setState(() {
+              _notice = null;
+              selected ? _selected.remove(itemId) : _selected.add(itemId);
+            }),
     );
   }
 
@@ -665,4 +807,75 @@ class _DramaDownloadSheetState extends State<DramaDownloadSheet> {
       ),
     ),
   );
+}
+
+class _EpisodeRangeDialog extends StatefulWidget {
+  const _EpisodeRangeDialog({
+    required this.total,
+    required this.start,
+    required this.end,
+  });
+
+  final int total;
+  final int start;
+  final int end;
+
+  @override
+  State<_EpisodeRangeDialog> createState() => _EpisodeRangeDialogState();
+}
+
+class _EpisodeRangeDialogState extends State<_EpisodeRangeDialog> {
+  late int _start = widget.start;
+  late int _end = widget.end;
+
+  Widget _field(String label, int initial, ValueChanged<int> onChanged) =>
+      Expanded(
+        child: TextFormField(
+          initialValue: '$initial',
+          keyboardType: TextInputType.number,
+          inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+          decoration: InputDecoration(labelText: label, suffixText: '集'),
+          onChanged: (text) =>
+              setState(() => onChanged(int.tryParse(text) ?? 0)),
+        ),
+      );
+
+  @override
+  Widget build(BuildContext context) {
+    final valid = _start > 0 && _start <= _end && _end <= widget.total;
+    return AlertDialog(
+      scrollable: true,
+      title: const Text('选择下载范围'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              _field('起始', widget.start, (value) => _start = value),
+              const SizedBox(width: 20),
+              _field('结束', widget.end, (value) => _end = value),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Text(
+            valid
+                ? '保留原有勾选，跳过已下载和队列中的集数'
+                : '请输入 1–${widget.total} 集，起始集不能大于结束集',
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('取消'),
+        ),
+        FilledButton(
+          onPressed: valid
+              ? () => Navigator.pop(context, (_start, _end))
+              : null,
+          child: const Text('加入选择'),
+        ),
+      ],
+    );
+  }
 }

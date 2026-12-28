@@ -6,53 +6,85 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/services/audio_download_transfer.dart';
 
 void main() {
-  group('isRetryableAudioDownloadFailure', () {
+  group('DownloadTransferFailure', () {
     test('network-side and timeout failures are retried', () {
-      for (final reason in [
-        '下载超时',
-        '下载不完整',
-        '续传响应范围无效',
-        'SocketException: 连接被重置',
-        '下载失败（HTTP 408）',
-        '下载失败（HTTP 429）',
-        '下载失败（HTTP 503）',
+      for (final error in [
+        TimeoutException('HTTP 404'),
+        const SocketException('HTTP 404'),
+        const FileSystemException('HTTP 404'),
+        const DownloadTransferFailure.retryable('HTTP 404'),
       ]) {
         expect(
-          isRetryableAudioDownloadFailure(reason),
-          isTrue,
-          reason: '$reason 值得再试',
+          DownloadTransferFailure.fromError(error).disposition,
+          DownloadFailureDisposition.retry,
+          reason: '$error 的展示文案不应改变重试策略',
         );
       }
     });
 
-    test('permanent and deterministic failures are not', () {
-      for (final reason in [
-        '无效的章节或音色',
-        '取流结果与章节不匹配',
-        '该章没有可下载的音频地址',
-        '下载失败（HTTP 404）',
-        '下载失败（HTTP 416）',
-      ]) {
-        expect(
-          isRetryableAudioDownloadFailure(reason),
-          isFalse,
-          reason: '$reason 重试也是同一个结果',
-        );
-      }
-    });
-  });
+    test(
+      'HTTP status determines retry policy without parsing display text',
+      () {
+        for (final status in [408, 429, 503]) {
+          final failure = DownloadTransferFailure.http(
+            status,
+            reason: 'HTTP 404',
+          );
+          expect(failure.disposition, DownloadFailureDisposition.retry);
+          expect(failure.statusCode, status);
+        }
+        for (final status in [400, 403, 404, 410, 416]) {
+          final failure = DownloadTransferFailure.http(
+            status,
+            reason: 'HTTP 503',
+          );
+          expect(failure.disposition, DownloadFailureDisposition.stop);
+          expect(failure.statusCode, status);
+        }
+      },
+    );
 
-  group('audioDownloadFailureReason', () {
+    test('only expired CDN addresses request a source refresh', () {
+      for (final status in [403, 410]) {
+        final failure = DownloadTransferFailure.sourceHttp(status);
+        expect(failure.disposition, DownloadFailureDisposition.refreshSource);
+        expect(failure.statusCode, status);
+      }
+      expect(
+        DownloadTransferFailure.sourceHttp(404).disposition,
+        DownloadFailureDisposition.stop,
+      );
+    });
+
+    test(
+      'a discarded out-of-range part can retry while retaining HTTP status',
+      () {
+        const failure = DownloadTransferFailure.rangeRestart();
+        expect(failure.statusCode, HttpStatus.requestedRangeNotSatisfiable);
+        expect(failure.disposition, DownloadFailureDisposition.retry);
+      },
+    );
+
+    test('permanent failures retain their policy when normalized', () {
+      const failure = DownloadTransferFailure.permanent('HTTP 503');
+      expect(DownloadTransferFailure.fromError(failure), same(failure));
+      expect(failure.disposition, DownloadFailureDisposition.stop);
+    });
+
     test('turns a transport timeout into a readable reason', () {
       expect(
-        audioDownloadFailureReason(TimeoutException('Future not completed')),
+        DownloadTransferFailure.fromError(
+          TimeoutException('Future not completed'),
+        ).reason,
         '下载超时',
       );
     });
 
     test('keeps other exception text for the task panel', () {
       expect(
-        audioDownloadFailureReason(const FileSystemException('写入失败')),
+        DownloadTransferFailure.fromError(
+          const FileSystemException('写入失败'),
+        ).reason,
         contains('写入失败'),
       );
     });

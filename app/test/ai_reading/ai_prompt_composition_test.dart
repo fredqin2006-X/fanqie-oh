@@ -151,6 +151,46 @@ void main() {
       );
     });
 
+    test(
+      'repeat segment sits between the behaviour prompt and the protocol',
+      () {
+        final system = aiBuildSystemPrompt(
+          behaviorPrompt: _behavior,
+          outputMode: AiOutputMode.jsonObject,
+          repeatSegment: aiBuildRepeatCheckPrompt([
+            '1. 【重复表达】第2段「它终于经过不懈的努力a升到了15级」与第1段重复。',
+          ]),
+        );
+        final behavior = _indexOf(system, _behavior);
+        // 优先级声明里也提到这一段的名字，要用段内独有的句子定位。
+        final repeat = _indexOf(system, '程序在正文里做了本地比对，确认下面这些位置存在重复或啰嗦：');
+        final protocol = _indexOf(system, kAiJsonObjectProtocol.trim());
+        expect(behavior, lessThan(repeat));
+        expect(repeat, lessThan(protocol));
+        expect(system, contains('第2段'));
+
+        // 没有本地重复时仍带这一段：语义层面的重复本地比不出来。
+        final plain = aiBuildSystemPrompt(
+          behaviorPrompt: _behavior,
+          outputMode: AiOutputMode.jsonObject,
+          repeatSegment: aiBuildRepeatCheckPrompt([]),
+        );
+        expect(plain, contains('【重复检测】'));
+        expect(plain, contains('语义层面的重复'));
+        expect(aiBuildRepeatCheckPrompt([]), isNotEmpty);
+      },
+    );
+
+    test('repeat segment always carries the semantic redundancy rule', () {
+      final segment = aiBuildRepeatCheckPrompt([]);
+      expect(segment, contains('【重复检测】'));
+      expect(segment, contains('语义层面的重复'));
+      expect(segment, contains('宁可漏改'));
+      expect(segment, isNot(contains('{hints}')));
+      // The empty case says so instead of leaving a hole in the prompt.
+      expect(segment, contains('没有在章内找到可以确定的重复位置'));
+    });
+
     test('real chat messages use the same builder and keep body as data', () {
       final messages = aiBuildChatMessages(
         behaviorPrompt: _behavior,

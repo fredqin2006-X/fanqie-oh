@@ -1,15 +1,23 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/pages/about_page.dart';
+import 'package:fqapp/services/app_build_info.dart';
 import 'package:fqapp/services/app_theme.dart';
+import 'package:fqapp/services/windows_update_check.dart';
 import 'package:fqapp/widgets/settings/settings_widgets.dart';
-import 'package:fqapp/widgets/wenku/wenku_ui.dart';
+
+import 'support/flutter_test_compat.dart';
 
 /// 关于页改版后的结构与交互：全部信息行齐备、版本行点按复制、开源许可
 /// 打开框架许可页、微信赞赏打开赞赏码弹窗。
 void main() {
-  Future<void> pumpAbout(WidgetTester tester) async {
+  Future<void> pumpAbout(
+    WidgetTester tester, {
+    WindowsUpdateCheck? update,
+  }) async {
     // 页面内容高于默认 800x600 视口，ListView 外的行不会被构建；
     // 拉高测试视口让整页一次排完，断言才能覆盖每一行。
     tester.view.devicePixelRatio = 1.0;
@@ -18,7 +26,9 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(
         theme: AppTheme.createTheme(Brightness.light),
-        home: const AboutPage(),
+        home: update == null
+            ? const AboutPage()
+            : AboutPage(windowsUpdate: update),
       ),
     );
     await tester.pump();
@@ -28,13 +38,13 @@ void main() {
     await pumpAbout(tester);
 
     expect(find.text('番茄OH'), findsOneWidget);
-    expect(find.text('小说 / 短剧 / 漫剧 / 漫画 / 听书聚合客户端'), findsOneWidget);
+    expect(find.text('小说 / 短剧 / 漫剧 / 漫画 / 听书聚合客户端'), findsNothing);
     // 介绍是一段正文，不再是「项目介绍」标题行。
     expect(find.textContaining('所有签名与解密都在你的手机本地完成'), findsOneWidget);
     expect(find.text('项目介绍'), findsNothing);
 
     expect(find.text('当前版本'), findsOneWidget);
-    expect(find.text(AboutPage.versionText), findsOneWidget);
+    expect(find.text(AppBuildInfo.label), findsOneWidget);
     expect(find.text('检查更新'), findsOneWidget);
     expect(find.text('前往 GitHub 发布页查看新版本'), findsOneWidget);
     expect(find.text('开源许可'), findsOneWidget);
@@ -42,21 +52,20 @@ void main() {
     expect(find.text('Source Code'), findsNothing);
     expect(find.text('源代码'), findsOneWidget);
     expect(find.text('问题反馈'), findsOneWidget);
-    // 信息行统一走档案面板，不再使用设置卡片或 Material ListTile。
-    final panel = find.byType(ContentPanel);
-    expect(panel, findsOneWidget);
-    expect(find.byType(SettingsRow), findsNothing);
+    // 手机关于页在两种外观下共用设置外壳，五个信息行保持独立点按。
+    expect(find.byType(SettingsScaffold), findsOneWidget);
+    expect(find.byType(SettingsGroupCard), findsNothing);
+    final rows = find.byType(SettingsRow);
+    expect(rows, findsNWidgets(5));
     expect(find.byType(ListTile), findsNothing);
-    // Five tappable rows, in the documented order. ContentPanel owns one
-    // InkWell of its own, so the panel subtree has six in total.
     expect(
-      find.descendant(of: panel, matching: find.byType(InkWell)),
-      findsNWidgets(6),
+      find.descendant(of: rows, matching: find.byType(InkWell)),
+      findsNWidgets(5),
     );
     const infoRows = ['当前版本', '检查更新', '开源许可', '源代码', '问题反馈'];
     var previousTop = double.negativeInfinity;
     for (final title in infoRows) {
-      final row = find.descendant(of: panel, matching: find.text(title));
+      final row = find.widgetWithText(SettingsRow, title);
       expect(row, findsOneWidget);
       final top = tester.getTopLeft(row).dy;
       expect(top, greaterThan(previousTop), reason: '$title 的行顺序');
@@ -67,6 +76,82 @@ void main() {
     expect(find.text('前往爱发电'), findsOneWidget);
     expect(find.text('微信赞赏'), findsOneWidget);
     expect(find.textContaining('仅限个人学习研究使用'), findsOneWidget);
+  });
+
+  testWidgets('Windows 只在点击时查询一次，回退时显示两个提交并且不提示升级', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    final check = _PreviewCheck();
+    await pumpAbout(tester, update: check);
+    expect(check.calls, 0);
+    expect(find.text('检查 Windows 预览版更新'), findsOneWidget);
+    await tester.tap(find.text('检查更新'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(find.byType(LinearProgressIndicator), findsOneWidget);
+    check.result.complete((
+      status: UpdateStatus.behind,
+      target: '1.0.207 · 811a1be',
+    ));
+    await tester.pumpAndSettle();
+    expect(check.calls, 1);
+    expect(find.textContaining('建议保留当前版本'), findsOneWidget);
+    expect(find.textContaining('f209901'), findsOneWidget);
+    expect(find.textContaining('811a1be'), findsOneWidget);
+    expect(find.text('查看发布页'), findsOneWidget);
+    await tester.tap(find.text('关闭'));
+    await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsNothing);
+  });
+
+  testWidgets('Windows 关闭检查后不再弹出结果', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    final check = _PreviewCheck();
+    await pumpAbout(tester, update: check);
+    await tester.tap(find.text('检查更新'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+    await tester.tap(find.text('关闭'));
+    await tester.pumpAndSettle();
+    check.result.complete((
+      status: UpdateStatus.available,
+      target: '1.0.207 · 811a1be',
+    ));
+    await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Windows 发现预览版更新后，确认才打开对应发布页', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    const launcher = MethodChannel('plugins.flutter.io/url_launcher');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    final opened = <String>[];
+    messenger.setMockMethodCallHandler(launcher, (call) async {
+      if (call.method == 'launch') {
+        opened.add((call.arguments as Map)['url'] as String);
+      }
+      return true;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(launcher, null));
+    final check = _PreviewCheck();
+    check.result.complete((
+      status: UpdateStatus.available,
+      target: '1.0.208 · abcdef0',
+    ));
+    await pumpAbout(tester, update: check);
+    await tester.tap(find.text('检查更新'));
+    await tester.pumpAndSettle();
+    expect(find.text('发现新的 Windows 预览版'), findsOneWidget);
+    expect(opened, isEmpty);
+    await tester.tap(find.text('查看发布页'));
+    await tester.pumpAndSettle();
+    expect(opened, [
+      'https://github.com/ch6vip/novel-sound/releases/tag/preview',
+    ]);
+    expect(find.byType(AlertDialog), findsNothing);
   });
 
   testWidgets('点当前版本行复制版本号并提示', (tester) async {
@@ -91,7 +176,7 @@ void main() {
     await tester.tap(find.text('当前版本'));
     await tester.pump();
 
-    expect(copied, AboutPage.versionText);
+    expect(copied, AppBuildInfo.label);
     expect(find.text('已复制版本号'), findsOneWidget);
   });
 
@@ -125,7 +210,7 @@ void main() {
     );
   });
 
-  testWidgets('墨水屏下 logo 不投彩色阴影，浅色仍保留', (tester) async {
+  testWidgets('手机浅色与墨水屏下 logo 均不投彩色阴影', (tester) async {
     final original = einkModeNotifier.value;
     addTearDown(() => einkModeNotifier.value = original);
     tester.view.devicePixelRatio = 1.0;
@@ -153,6 +238,24 @@ void main() {
     expect((await logoDecoration()).boxShadow, isNull);
 
     einkModeNotifier.value = false;
-    expect((await logoDecoration()).boxShadow, isNotEmpty);
+    expect((await logoDecoration()).boxShadow, isNull);
   });
+}
+
+class _PreviewCheck extends WindowsUpdateCheck {
+  _PreviewCheck()
+    : super(
+        repository: 'ch6vip/novel-sound',
+        channel: 'preview',
+        version: '1.0.207 (213)',
+        revision: 'f209901e7b4c7c42e7bc1bc4750dfd5659a9876d',
+      );
+  final result = Completer<WindowsUpdateResult>();
+  int calls = 0;
+
+  @override
+  Future<WindowsUpdateResult> check() {
+    calls++;
+    return result.future;
+  }
 }

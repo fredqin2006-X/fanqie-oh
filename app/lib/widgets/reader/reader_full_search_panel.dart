@@ -6,9 +6,24 @@ import 'package:flutter/material.dart';
 import '../../models/media_item.dart';
 import '../../services/reader_full_search.dart';
 import '../../services/reader_preferences.dart';
+import '../../services/reader_search_options.dart';
 import 'reader_theme.dart';
 
 enum _SearchOrder { combined, mentions, chapter }
+
+class ReaderFullSearchPanelSelection {
+  const ReaderFullSearchPanelSelection({
+    required this.query,
+    required this.options,
+    required this.hits,
+    required this.selectedIndex,
+  });
+
+  final String query;
+  final ReaderSearchOptions options;
+  final List<ReaderFullSearchHit> hits;
+  final int selectedIndex;
+}
 
 /// Classic reader's full-book search. The controller keeps only bounded
 /// excerpts; chapters are loaded sequentially through the reader's cache API.
@@ -19,12 +34,16 @@ class ReaderFullSearchPanel extends StatefulWidget {
     required this.loadChapter,
     this.loadChapterForSearch,
     required this.preset,
+    this.initialQuery = '',
+    this.initialOptions = const ReaderSearchOptions(),
   });
 
   final List<Chapter> chapters;
   final ReaderFullSearchLoader loadChapter;
   final ReaderFullSearchCancellableLoader? loadChapterForSearch;
   final ReaderThemePreset preset;
+  final String initialQuery;
+  final ReaderSearchOptions initialOptions;
 
   @override
   State<ReaderFullSearchPanel> createState() => _ReaderFullSearchPanelState();
@@ -43,6 +62,8 @@ class _ReaderFullSearchPanelState extends State<ReaderFullSearchPanel> {
   );
   Timer? _debounce;
   _SearchOrder _order = _SearchOrder.combined;
+  ReaderSearchOptions _options = const ReaderSearchOptions();
+  String? _queryError;
   String _lastQuery = '';
   bool _lastComposing = false;
 
@@ -52,8 +73,10 @@ class _ReaderFullSearchPanelState extends State<ReaderFullSearchPanel> {
   @override
   void initState() {
     super.initState();
+    _options = widget.initialOptions;
     _query.addListener(_edited);
     _search.addListener(_updated);
+    if (widget.initialQuery.isNotEmpty) _query.text = widget.initialQuery;
   }
 
   void _updated() {
@@ -79,12 +102,23 @@ class _ReaderFullSearchPanelState extends State<ReaderFullSearchPanel> {
   void _submit() {
     _debounce?.cancel();
     if (_composing) return;
-    unawaited(_search.search(_query.text));
+    try {
+      if (_query.text.trim().isNotEmpty) {
+        compileReaderSearchPattern(_query.text.trim(), _options);
+      }
+      _queryError = null;
+      unawaited(_search.search(_query.text, searchOptions: _options));
+    } on FormatException catch (error) {
+      _queryError = error.message;
+      unawaited(_search.search(''));
+      if (mounted) setState(() {});
+    }
   }
 
   String get _status {
     final state = _search.state;
     if (_composing) return '完成输入后搜索';
+    if (_queryError != null) return '正则表达式无效：$_queryError';
     if (_query.text.trim().isEmpty) return '搜索全书正文，点击结果跳转原文';
     if (_query.text.trim().length > 120) return '搜索文字请控制在 120 字以内';
     if (state.query.isEmpty) return '准备搜索…';
@@ -136,7 +170,7 @@ class _ReaderFullSearchPanelState extends State<ReaderFullSearchPanel> {
     return Theme(
       data: preset.theme(Theme.of(context)),
       child: Material(
-        color: preset.sheetColor,
+        color: preset.paletteOf(context).sheetColor,
         borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
         clipBehavior: Clip.antiAlias,
         // showJellySheet already constrains the surface above the keyboard.
@@ -158,7 +192,7 @@ class _ReaderFullSearchPanelState extends State<ReaderFullSearchPanel> {
                           textInputAction: TextInputAction.search,
                           onSubmitted: (_) => _submit(),
                           style: TextStyle(
-                            color: preset.textColor,
+                            color: preset.paletteOf(context).textColor,
                             fontSize: 16,
                           ),
                           decoration: InputDecoration(
@@ -166,10 +200,10 @@ class _ReaderFullSearchPanelState extends State<ReaderFullSearchPanel> {
                             labelText: '全文搜索',
                             floatingLabelBehavior: FloatingLabelBehavior.never,
                             filled: true,
-                            fillColor: preset.fieldColor,
+                            fillColor: preset.paletteOf(context).fieldColor,
                             prefixIcon: Icon(
                               Icons.search,
-                              color: preset.mutedTextColor,
+                              color: preset.paletteOf(context).mutedTextColor,
                             ),
                             suffixIcon: _query.text.isEmpty
                                 ? null
@@ -193,7 +227,7 @@ class _ReaderFullSearchPanelState extends State<ReaderFullSearchPanel> {
                         key: const ValueKey('reader-full-search-close'),
                         onPressed: () => Navigator.of(context).pop(),
                         style: TextButton.styleFrom(
-                          foregroundColor: preset.textColor,
+                          foregroundColor: preset.paletteOf(context).textColor,
                           minimumSize: const Size(56, 48),
                         ),
                         child: const Text('取消'),
@@ -219,18 +253,29 @@ class _ReaderFullSearchPanelState extends State<ReaderFullSearchPanel> {
                               _SearchOrder.chapter => '按章节顺序',
                             }),
                             selected: order == _order,
-                            selectedColor: preset.accentColor.withValues(
-                              alpha: .12,
-                            ),
+                            selectedColor: preset
+                                .paletteOf(context)
+                                .accentColor
+                                .withValues(alpha: .12),
                             labelStyle: TextStyle(
                               color: order == _order
-                                  ? preset.accentColor
-                                  : preset.textColor,
+                                  ? preset.paletteOf(context).accentColor
+                                  : preset.paletteOf(context).textColor,
                             ),
                             onSelected: (_) => setState(() => _order = order),
                           ),
                         ),
                     ],
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  child: ReaderSearchOptionControls(
+                    value: _options,
+                    onChanged: (value) {
+                      setState(() => _options = value);
+                      _submit();
+                    },
                   ),
                 ),
                 Padding(
@@ -244,7 +289,7 @@ class _ReaderFullSearchPanelState extends State<ReaderFullSearchPanel> {
                             _status,
                             key: const ValueKey('reader-full-search-status'),
                             style: TextStyle(
-                              color: preset.mutedTextColor,
+                              color: preset.paletteOf(context).mutedTextColor,
                               fontSize: 12,
                             ),
                           ),
@@ -270,7 +315,7 @@ class _ReaderFullSearchPanelState extends State<ReaderFullSearchPanel> {
                     value: state.total == 0
                         ? null
                         : state.scanned / state.total,
-                    color: preset.accentColor,
+                    color: preset.paletteOf(context).accentColor,
                   ),
                 Expanded(
                   child: rows.isEmpty
@@ -281,7 +326,7 @@ class _ReaderFullSearchPanelState extends State<ReaderFullSearchPanel> {
                               _emptyMessage,
                               textAlign: TextAlign.center,
                               style: TextStyle(
-                                color: preset.mutedTextColor,
+                                color: preset.paletteOf(context).mutedTextColor,
                                 fontSize: 14,
                               ),
                             ),
@@ -300,7 +345,9 @@ class _ReaderFullSearchPanelState extends State<ReaderFullSearchPanel> {
                               child: Text(
                                 '${group.chapter.title} · ${group.count} 处',
                                 style: TextStyle(
-                                  color: preset.mutedTextColor,
+                                  color: preset
+                                      .paletteOf(context)
+                                      .mutedTextColor,
                                   fontSize: 13,
                                 ),
                               ),
@@ -315,7 +362,9 @@ class _ReaderFullSearchPanelState extends State<ReaderFullSearchPanel> {
                               child: Text(
                                 message,
                                 style: TextStyle(
-                                  color: preset.mutedTextColor,
+                                  color: preset
+                                      .paletteOf(context)
+                                      .mutedTextColor,
                                   fontSize: 12,
                                 ),
                               ),
@@ -342,17 +391,29 @@ class _ReaderFullSearchPanelState extends State<ReaderFullSearchPanel> {
     return '未找到相关内容，换个关键词试试';
   }
 
+  ReaderFullSearchPanelSelection _selectionFor(ReaderFullSearchHit selected) {
+    final hits = List<ReaderFullSearchHit>.unmodifiable(
+      _search.state.groups.expand((group) => group.hits),
+    );
+    return ReaderFullSearchPanelSelection(
+      query: _query.text.trim(),
+      options: _options,
+      hits: hits,
+      selectedIndex: hits.indexOf(selected),
+    );
+  }
+
   Widget _result(BuildContext context, ReaderFullSearchHit hit, int index) {
     final preset = widget.preset;
     return Padding(
       padding: const EdgeInsets.only(bottom: 10),
       child: Material(
-        color: preset.fieldColor,
+        color: preset.paletteOf(context).fieldColor,
         borderRadius: BorderRadius.circular(10),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
           key: ValueKey('reader-full-search-result-${hit.chapterIndex}-$index'),
-          onTap: () => Navigator.of(context).pop(hit),
+          onTap: () => Navigator.of(context).pop(_selectionFor(hit)),
           child: ConstrainedBox(
             constraints: const BoxConstraints(minHeight: 56),
             child: Padding(
@@ -360,7 +421,7 @@ class _ReaderFullSearchPanelState extends State<ReaderFullSearchPanel> {
               child: Text.rich(
                 TextSpan(
                   style: TextStyle(
-                    color: preset.textColor,
+                    color: preset.paletteOf(context).textColor,
                     fontSize: 16,
                     height: 1.65,
                   ),
@@ -372,7 +433,7 @@ class _ReaderFullSearchPanelState extends State<ReaderFullSearchPanel> {
                         hit.excerptEnd,
                       ),
                       style: TextStyle(
-                        color: preset.accentColor,
+                        color: preset.paletteOf(context).accentColor,
                         fontWeight: FontWeight.w600,
                       ),
                     ),

@@ -5,6 +5,8 @@ import 'package:flutter/material.dart';
 import '../../../services/ai_reading/ai_client.dart';
 import '../../../services/ai_reading/ai_models.dart';
 import '../../../services/ai_reading/ai_prompt.dart';
+import '../../../services/ai_reading/ai_punctuation.dart';
+import '../../../services/ai_reading/ai_text_quality.dart';
 import '../../../widgets/wenku/wenku_ui.dart';
 import 'ai_sandbox_style.dart';
 
@@ -33,11 +35,30 @@ class AiSandboxRequest {
       settings.modelId == other.settings.modelId &&
       jsonEncode(provider?.toJson()) == jsonEncode(other.provider?.toJson());
 
-  List<Map<String, String>> get messages => aiBuildChatMessages(
+  /// 请求体只在第一次访问时构造：`repeatSegment`/`punctuationSegment` 要跑
+  /// 整章重复与标点分析，重复访问不该重算。
+  late final List<Map<String, String>> messages = aiBuildChatMessages(
     behaviorPrompt: behavior,
     outputMode: mode,
     restoreCensoredWords: restore,
     userContent: source,
+    repeatSegment: repeatSegment,
+    punctuationSegment: punctuationSegment,
+  );
+
+  /// 与真实请求一致：本地比对出来的重复位置要带进请求预览。
+  ///
+  /// [source] 是快照的 requestText（段落用换行连接），所以按行切分就是
+  /// 真实请求用的那些段落。
+  late final String repeatSegment = aiBuildRepeatCheckPrompt(
+    aiRepeatHintLines(analyzeAiTextQuality(source.split('\n'))),
+  );
+
+  /// 与真实请求一致：本地比对出来的标点问题要带进请求预览。
+  ///
+  /// 读者留言那一段不会出现在这里：沙盒没有真实章节的评论。
+  late final String punctuationSegment = aiBuildPunctuationCheckPrompt(
+    aiPunctuationHintLines(analyzeAiPunctuation(source.split('\n'))),
   );
 }
 
@@ -49,9 +70,10 @@ class AiSandboxRequestPage extends StatelessWidget {
     final style = AiSandboxStyle(context);
     final padding = featurePadding(context);
     final wide = MediaQuery.sizeOf(context).width >= 720;
+    final messages = request.messages;
     final texts = [
-      request.messages.first['content']!,
-      request.messages.last['content']!,
+      messages.first['content']!,
+      messages.last['content']!,
       const JsonEncoder.withIndent(
         '  ',
       ).convert(AiChatCompletionsClient.responseFormat(request.mode)),

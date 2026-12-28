@@ -122,27 +122,44 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     await player.dispose();
   });
-  testWidgets('a single tap within 800ms of a double tap cannot pause', (
-    tester,
-  ) async {
-    final player = FakeNativePlayer()..isPlaying = true;
-    await tester.pumpWidget(MaterialApp(home: _chrome(player)));
-    await tester.pumpAndSettle();
-    final point = tester.getCenter(find.byKey(const ValueKey('video-surface')));
-    await tester.tapAt(point);
-    await tester.pump(const Duration(milliseconds: 80));
-    await tester.tapAt(point);
-    await tester.pump(const Duration(milliseconds: 80));
-    await tester.tapAt(point);
-    await tester.pump(const Duration(milliseconds: 400));
-    expect(player.calls.where((call) => call == 'pause'), isEmpty);
-    await tester.pump(const Duration(milliseconds: 400));
-    await tester.tapAt(point);
-    await tester.pump(const Duration(milliseconds: 400));
-    expect(player.calls.where((call) => call == 'pause'), hasLength(1));
-    await tester.pumpWidget(const SizedBox.shrink());
-    await player.dispose();
-  });
+  testWidgets(
+    'portrait double tap toggles once and a following single tap works',
+    (tester) async {
+      final player = FakeNativePlayer()..isPlaying = true;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: StreamBuilder<bool>(
+            stream: player.playingStream,
+            initialData: player.playing,
+            builder: (context, snapshot) =>
+                _chrome(player, playing: snapshot.data!),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final point = tester.getCenter(
+        find.byKey(const ValueKey('video-surface')),
+      );
+      await tester.tapAt(point);
+      await tester.pump(const Duration(milliseconds: 80));
+      await tester.tapAt(point);
+      await tester.pump(const Duration(milliseconds: 80));
+      expect(player.calls.where((call) => call == 'pause'), hasLength(1));
+      expect(player.calls.where((call) => call == 'play'), isEmpty);
+      // The two taps are consumed by the double-tap recognizer; there is no
+      // additional 800ms block on the next deliberate portrait single tap.
+      await tester.pump(const Duration(milliseconds: 301));
+      await tester.tapAt(point);
+      await tester.pump(const Duration(milliseconds: 301));
+      expect(player.calls.where((call) => call == 'pause'), hasLength(1));
+      expect(player.calls.where((call) => call == 'play'), hasLength(1));
+      await tester.tapAt(point);
+      await tester.pump(const Duration(milliseconds: 301));
+      expect(player.calls.where((call) => call == 'pause'), hasLength(2));
+      await tester.pumpWidget(const SizedBox.shrink());
+      await player.dispose();
+    },
+  );
 
   // 短剧横屏双击：中间三分之一切播放（实测反馈：双击中间应暂停）。
   testWidgets('landscape double tap in the center third toggles playback', (

@@ -5,7 +5,9 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'package:fqapp/models/category_front.dart';
 import 'package:fqapp/pages/category_page.dart';
-import 'package:fqapp/services/app_theme.dart' show einkModeNotifier;
+import 'package:fqapp/services/app_theme.dart';
+import 'package:fqapp/services/app_theme_style.dart';
+import 'package:fqapp/services/theme_package.dart';
 import 'package:fqapp/widgets/home/home_design.dart';
 import 'package:fqapp/widgets/home/home_feed_states.dart';
 
@@ -36,12 +38,19 @@ void main() {
     },
   });
 
-  Future<void> pump(WidgetTester tester, CategoryFront f) async {
+  Future<void> pump(
+    WidgetTester tester,
+    CategoryFront f, {
+    ThemeData? theme,
+  }) async {
     await tester.binding.setSurfaceSize(const Size(400, 800));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
     await tester.pumpWidget(
-      MaterialApp(home: CategoryPage(loader: ({int tab = 1}) async => f)),
+      MaterialApp(
+        theme: theme,
+        home: CategoryPage(loader: ({int tab = 1}) async => f),
+      ),
     );
     await tester.pumpAndSettle();
   }
@@ -81,6 +90,49 @@ void main() {
     expect(rects[2].left - rects[1].right, closeTo(7, 0.5));
     // 官方 chip 定高 30dp（上6下4 边距在 Padding 上，不含在 rect 内）。
     expect(rects[0].height, 30);
+  });
+
+  testWidgets('custom package colors category chips on a classic base', (
+    tester,
+  ) async {
+    const package = ThemePackage(
+      id: 'custom.category',
+      name: '海雾',
+      baseStyle: AppThemeStyle.classic,
+      light: ThemeColors(
+        accent: Color(0xff245d72),
+        background: Color(0xffe8f3f6),
+        card: Color(0xfff8fcfd),
+        text: Color(0xff173744),
+        muted: Color(0xff52717c),
+      ),
+      dark: ThemeColors(
+        accent: Color(0xff8fc9dc),
+        background: Color(0xff14262d),
+        card: Color(0xff203942),
+        text: Color(0xffe3f2f6),
+        muted: Color(0xffa5c1ca),
+      ),
+      radius: 16,
+    );
+    await pump(
+      tester,
+      front(),
+      theme: AppTheme.createTheme(Brightness.light, package: package),
+    );
+
+    final chipFinder = find.byKey(const ValueKey('category_tile_1_都市')).first;
+    final chip = tester.widget<Container>(chipFinder);
+    final decoration = chip.decoration! as BoxDecoration;
+    expect(decoration.color, package.light.card);
+    final border = decoration.border! as Border;
+    expect(
+      border.top.color,
+      Color.alphaBlend(
+        package.light.text.withValues(alpha: .16),
+        package.light.card,
+      ),
+    );
   });
 
   testWidgets('a desktop-width viewport adds columns instead of stretching', (
@@ -331,6 +383,63 @@ void main() {
     expect(find.textContaining('分类暂时没有内容'), findsOneWidget);
     expect(find.text('重试'), findsOneWidget);
     expect(find.byType(HomeStateView), findsOneWidget);
+  });
+
+  testWidgets('墨水屏同步过滤热门标签和分组里的视频分类，退出后恢复', (tester) async {
+    addTearDown(() => einkModeNotifier.value = false);
+    await pump(
+      tester,
+      const CategoryFront(
+        tabs: [CategoryTab(name: '男生', value: '1')],
+        dims: [
+          CategoryDim(name: '题材', value: '1'),
+          CategoryDim(name: '短剧', value: '2'),
+        ],
+        tiles: [
+          CategoryTile(name: '漫剧', dim: '1'),
+          CategoryTile(name: '都市', dim: '1'),
+          CategoryTile(name: '热播', dim: '2'),
+        ],
+      ),
+    );
+    expect(find.text('漫剧'), findsNWidgets(2));
+    einkModeNotifier.value = true;
+    await tester.pumpAndSettle();
+    expect(find.text('漫剧'), findsNothing);
+    expect(find.text('短剧'), findsNothing);
+    expect(find.text('热播'), findsNothing);
+    expect(find.text('都市'), findsNWidgets(2));
+    einkModeNotifier.value = false;
+    await tester.pumpAndSettle();
+    expect(find.text('漫剧'), findsNWidgets(2));
+    expect(find.text('热播'), findsNWidgets(2));
+  });
+
+  testWidgets('墨水屏移除短剧分类，当前频道回退且漫画仍可选', (tester) async {
+    addTearDown(() => einkModeNotifier.value = false);
+    final requests = <int>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: CategoryPage(
+          loader: ({int tab = 1}) async {
+            requests.add(tab);
+            return front();
+          },
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('短剧'));
+    await tester.pumpAndSettle();
+    einkModeNotifier.value = true;
+    await tester.pumpAndSettle();
+    expect(find.text('短剧'), findsNothing);
+    await tester.tap(find.text('漫画'));
+    await tester.pumpAndSettle();
+    expect(requests, [1, 6, 1, 5]);
+    einkModeNotifier.value = false;
+    await tester.pumpAndSettle();
+    expect(find.text('短剧'), findsOneWidget);
   });
 
   testWidgets('墨水屏：官方灰橙退化为纯黑白', (tester) async {

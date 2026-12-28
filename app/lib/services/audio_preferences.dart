@@ -4,15 +4,17 @@ import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/audio_extra.dart';
+import 'platform_capabilities.dart';
 
 /// 听书入口默认走哪条链路。
 ///
 /// - [smart] 智能朗读：作品音频，服务端合成，音色取自 `tts_tones`；
-/// - [system] 系统朗读：手机已装的 TTS 引擎，不联网。
+/// - [system] 系统朗读：手机已装的 TTS 引擎，不联网；
+/// - [http] HTTP 朗读：用户配置的 Legado JSON 在线朗读规则。
 ///
 /// 只决定「按下听书时开哪个播放器」，播放中在音色面板里选真人讲书 /
 /// 智能朗读不受它影响。
-enum ListenEngine { smart, system }
+enum ListenEngine { smart, system, http }
 
 /// 听书相关配置与持久化偏好设置。
 class AudioPreferences {
@@ -27,14 +29,45 @@ class AudioPreferences {
   static const _listenEngineKey = 'audio_listen_engine';
 
   static const _defaultVoiceKey = 'audio_default_listening_voice';
-  final defaultVoice = ValueNotifier(DefaultListeningVoice.automatic);
+  final defaultVoice = ValueNotifier(const DefaultVoicePreference.automatic());
+  static const defaultRateKey = 'audio_default_listening_rate';
+  static const playbackRates = <double>[
+    0.5,
+    0.75,
+    1,
+    1.25,
+    1.5,
+    1.75,
+    2,
+    2.5,
+    3,
+  ];
+  final defaultRate = ValueNotifier<double>(1);
 
-  Future<void> setDefaultVoice(DefaultListeningVoice voice) async {
+  Future<void> setDefaultRate(double rate) async {
+    if (!playbackRates.contains(rate)) throw ArgumentError.value(rate, 'rate');
     final preferences = await SharedPreferences.getInstance();
-    if (!await preferences.setString(_defaultVoiceKey, voice.name)) {
+    if (!await preferences.setDouble(defaultRateKey, rate)) {
+      throw StateError('Could not save default listening rate');
+    }
+    defaultRate.value = rate;
+  }
+
+  Future<void> setDefaultVoice(DefaultVoicePreference voice) async {
+    final normalized = voice.isAutomatic
+        ? const DefaultVoicePreference.automatic()
+        : DefaultVoicePreference.tone(
+            toneId: voice.normalizedToneId,
+            title: voice.normalizedTitle,
+          );
+    final preferences = await SharedPreferences.getInstance();
+    if (!await preferences.setString(
+      _defaultVoiceKey,
+      normalized.toStorageValue(),
+    )) {
       throw StateError('Could not save default listening voice');
     }
-    defaultVoice.value = voice;
+    defaultVoice.value = normalized;
   }
 
   /// 倍速锁定：锁定后点倍速项不再弹面板（官方 `a4g`「已经锁定2x倍速」）。
@@ -82,34 +115,77 @@ class AudioPreferences {
   final Set<String> _skipLoaded = <String>{};
 
   bool _loaded = false;
+  Future<void>? _loading;
 
-  Future<void> load() async {
-    if (_loaded) return;
-    _loaded = true;
+  Future<void> load() {
+    if (_loaded) return Future.value();
+    return _loading ??= _load();
+  }
+
+  Future<void> _load() async {
     try {
       final sp = await SharedPreferences.getInstance();
-      final voice = sp.getString(_defaultVoiceKey);
-      defaultVoice.value = DefaultListeningVoice.values.firstWhere(
-        (option) => option.name == voice,
-        orElse: () => DefaultListeningVoice.automatic,
+      // Read with `get` and validate every type: one corrupt or old-format
+      // value must not abort loading the rest of the listening preferences.
+      final rawVoice = sp.get(_defaultVoiceKey);
+      final voice = DefaultVoicePreference.decode(rawVoice);
+      defaultVoice.value = voice;
+      if (DefaultVoicePreference.isLegacyStoredValue(rawVoice)) {
+        try {
+          await sp.setString(_defaultVoiceKey, voice.toStorageValue());
+        } catch (_) {
+          // The migrated value is still active in memory for this session.
+        }
+      }
+      final rate = sp.get(defaultRateKey);
+      defaultRate.value = rate is num && playbackRates.contains(rate.toDouble())
+          ? rate.toDouble()
+          : 1;
+      final background = sp.get(_backgroundPlaybackKey);
+      backgroundPlayback.value = background is bool ? background : true;
+      final savedRateEngine = sp.get(_rateEngineKey);
+      rateEngine.value = AudioRateEngine.fromName(
+        savedRateEngine is String ? savedRateEngine : null,
       );
-      backgroundPlayback.value = sp.getBool(_backgroundPlaybackKey) ?? true;
-      rateEngine.value = AudioRateEngine.fromName(sp.getString(_rateEngineKey));
-      rateLocked = sp.getBool(_rateLockedKey) ?? false;
-      sleepAtChapterEnd = sp.getBool(_sleepAtChapterEndKey) ?? false;
-      listenEngine.value = sp.getString(_listenEngineKey) == 'system'
-          ? ListenEngine.system
-          : ListenEngine.smart;
+      final locked = sp.get(_rateLockedKey);
+      rateLocked = locked is bool ? locked : false;
+      final sleepAtEnd = sp.get(_sleepAtChapterEndKey);
+      sleepAtChapterEnd = sleepAtEnd is bool ? sleepAtEnd : false;
+      final rawEngine = sp.get(_listenEngineKey);
+      final savedEngine = rawEngine is String ? rawEngine : null;
+      listenEngine.value = switch (savedEngine) {
+        'http' => ListenEngine.http,
+        'system' when supportsSystemTts => ListenEngine.system,
+        _ => ListenEngine.smart,
+      };
+      if (!supportsSystemTts && savedEngine == 'system') {
+        try {
+          await sp.setString(_listenEngineKey, ListenEngine.smart.name);
+        } catch (_) {
+          // Keep smart in memory even if persisting the correction fails.
+        }
+      }
+      _loaded = true;
     } catch (_) {
       // 异常时退回默认值（后台播放开、系统变速、未锁定、分钟档）
+    } finally {
+      _loading = null;
     }
+  }
+
+  Future<void> reload() async {
+    _loaded = false;
+    _loading = null;
+    await load();
   }
 
   /// 重置测试状态，让下一次 [load] 重新读取 SharedPreferences。
   @visibleForTesting
   void resetForTest() {
     _loaded = false;
-    defaultVoice.value = DefaultListeningVoice.automatic;
+    _loading = null;
+    defaultVoice.value = const DefaultVoicePreference.automatic();
+    defaultRate.value = 1;
     backgroundPlayback.value = true;
     rateEngine.value = AudioRateEngine.fromName(null);
     rateLocked = false;
@@ -193,10 +269,13 @@ class AudioPreferences {
   }
 
   Future<void> setListenEngine(ListenEngine engine) async {
-    listenEngine.value = engine;
+    final available = engine == ListenEngine.system && !supportsSystemTts
+        ? ListenEngine.smart
+        : engine;
+    listenEngine.value = available;
     try {
       final sp = await SharedPreferences.getInstance();
-      await sp.setString(_listenEngineKey, engine.name);
+      await sp.setString(_listenEngineKey, available.name);
     } catch (_) {
       // 忽略持久化失败
     }

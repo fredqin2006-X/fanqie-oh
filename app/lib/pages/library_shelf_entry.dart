@@ -21,12 +21,22 @@ class _ShelfEntry implements ShelfProjectable {
   /// 加入书架时间，仅书架条目有值。
   @override
   final int addedAt;
+  @override
+  final int? pinnedAt;
+  @override
+  final String note;
+  final Set<String> editedFields;
   final double? progress;
   final int? episode;
+  final int? percent;
+  @override
+  final bool finished;
+  final bool isPdf;
 
   /// 目录总章数。旧历史没有这个字段（null），书架回退到百分比显示。
   final int? chapterCount;
   final int? latestChapterCount;
+  final int? fallbackEpCount;
   final bool importedResume;
 
   /// 番茄历史导入标记（fqapp 专有行为，tile meta 显示「番茄导入」）。
@@ -44,11 +54,18 @@ class _ShelfEntry implements ShelfProjectable {
     required this.item,
     required this.contentId,
     required this.addedAt,
+    this.pinnedAt,
+    this.note = '',
+    this.editedFields = const <String>{},
     this.readTime,
     this.progress,
     this.episode,
+    this.percent,
+    this.finished = false,
+    this.isPdf = false,
     this.chapterCount,
     this.latestChapterCount,
+    this.fallbackEpCount,
     this.importedResume = false,
     this.fanqieImported = false,
     this.cached = false,
@@ -60,22 +77,42 @@ class _ShelfEntry implements ShelfProjectable {
     Map<String, dynamic>? history, {
     int? latestChapterCount,
     bool cached = false,
-  }) => _ShelfEntry(
-    item: record.item,
-    contentId: record.item.seriesId ?? record.item.id,
-    addedAt: record.addedAt.millisecondsSinceEpoch,
-    readTime: _timeOf(history),
-    progress: _progressOf(history),
-    episode: _episodeOf(history),
-    chapterCount: _chapterCountOf(history),
-    latestChapterCount: latestChapterCount,
-    importedResume:
-        record.item.kind == 'book' &&
-        history?['fanqieImported'] == true &&
-        history?['chapterId'] != null,
-    fanqieImported: history?['fanqieImported'] == true,
-    cached: cached,
-  );
+  }) {
+    final chapterCount = _chapterCountOf(history);
+    final knownTotal = _preferredTotal(chapterCount, latestChapterCount);
+    final epTotal = parseTotalUnitCount(record.item.ep);
+    final snapshot = computeReadingProgress(
+      kind: record.item.kind,
+      history: history,
+      totalUnits: knownTotal,
+      fallbackEpTotal: epTotal,
+    );
+    return _ShelfEntry(
+      item: record.item,
+      contentId: record.item.seriesId ?? record.item.id,
+      addedAt: record.addedAt.millisecondsSinceEpoch,
+      pinnedAt: record.pinnedAt,
+      note: record.note,
+      editedFields: record.editedFields,
+      readTime: _timeOf(history),
+      progress: snapshot.wholeFraction != null && snapshot.wholeFraction! > 0
+          ? snapshot.wholeFraction
+          : null,
+      episode: snapshot.episode,
+      percent: snapshot.percent,
+      finished: snapshot.finished,
+      isPdf: snapshot.isPdf,
+      chapterCount: chapterCount,
+      latestChapterCount: latestChapterCount,
+      fallbackEpCount: knownTotal == null ? snapshot.total : null,
+      importedResume:
+          record.item.kind == 'book' &&
+          history?['fanqieImported'] == true &&
+          history?['chapterId'] != null,
+      fanqieImported: history?['fanqieImported'] == true,
+      cached: cached,
+    );
+  }
 
   factory _ShelfEntry.fromHistory(Map<String, dynamic> history) {
     final item = MediaItem(
@@ -90,14 +127,28 @@ class _ShelfEntry implements ShelfProjectable {
       seriesId: history['seriesId']?.toString(),
       episodeId: history['episodeId']?.toString(),
     );
+    final chapterCount = _chapterCountOf(history);
+    final epTotal = parseTotalUnitCount(item.ep);
+    final snapshot = computeReadingProgress(
+      kind: item.kind,
+      history: history,
+      totalUnits: chapterCount,
+      fallbackEpTotal: epTotal,
+    );
     return _ShelfEntry(
       item: item,
       contentId: historyContentId(history),
       addedAt: 0,
       readTime: _timeOf(history),
-      progress: _progressOf(history),
-      episode: _episodeOf(history),
-      chapterCount: _chapterCountOf(history),
+      progress: snapshot.wholeFraction != null && snapshot.wholeFraction! > 0
+          ? snapshot.wholeFraction
+          : null,
+      episode: snapshot.episode,
+      percent: snapshot.percent,
+      finished: snapshot.finished,
+      isPdf: snapshot.isPdf,
+      chapterCount: chapterCount,
+      fallbackEpCount: chapterCount == null ? snapshot.total : null,
       importedResume:
           item.kind == 'book' &&
           history['fanqieImported'] == true &&
@@ -131,56 +182,61 @@ class _ShelfEntry implements ShelfProjectable {
   @override
   String get author => item.author;
 
+  @override
+  String get intro => item.intro;
+
+  @override
+  List<String> get categories => item.categories;
+
+  bool get pinned => pinnedAt != null && pinnedAt! > 0;
+
+  ShelfRecord toShelfRecord() => ShelfRecord(
+    item: item,
+    addedAt: DateTime.fromMillisecondsSinceEpoch(addedAt),
+    pinnedAt: pinnedAt,
+    note: note,
+    editedFields: editedFields,
+  );
+
   bool get isLocal => ImportedBookStore.isLocalBookId(item.id);
 
-  /// 是否读到最后一章（含章内进度）。
-  ///
-  /// 官方用「共 N 章·已读完」（strings `bm6`）表达这个状态，而不是把百分比
-  /// 四舍五入成 100%——总章数多、剩余章数少时 100% 无法区分「差一点」和
-  /// 「读完了」（issue #110 第 3 条）。
-  @override
-  bool get finished {
-    final total = _totalChapterCount;
-    final chapter = episode;
-    if (total == null || chapter == null) return false;
-    if (chapter < total - 1) return false;
-    final value = progress;
-    return value == null || value >= 1;
-  }
+  String get _unit => progressUnitFor(item.kind, isPdf: isPdf);
 
   /// 新增章节优先显示「更新」，其余情况显示真实进度。
   ///
-  /// 读完时不再显示 100%，让「已读完」只由 [readingText] 表达一次。
+  /// 读/看/听完时不再显示 100%，让「已读完/已看完/已听完」只由 [readingText] 表达一次。
   String? get badgeText {
     if (_hasUpdate) return '更新';
     if (finished) return null;
     final total = _totalChapterCount;
     final chapter = episode;
-    // 有总章数时用章序号，读者能看出「还剩多少章」。
+    // 有总章/集数时用序号，用户能看出「还剩多少」。
     if (total != null && chapter != null && chapter >= 0) {
-      return '${chapter + 1}/$total';
+      return '${(chapter + 1).clamp(1, total)}/$total';
     }
-    final value = progress;
-    if (value == null || value <= 0) return null;
-    return '${(value * 100).round()}%';
+    final pct = percent;
+    if (pct == null || pct <= 0) return null;
+    return '$pct%';
   }
 
   /// 宫格副信息 / 列表进度行。
   ///
-  /// 有总章数时对齐官方：“第12章 · 共84章”，读完则是“共84章·已读完”
-  /// （strings `bm6`）。旧历史没有总章数，回退到原来的百分比。
+  /// 有总章/集数时按频道显示单位与动词：“第12集 · 共84集” / “共84集·已看完”；
+  /// 旧历史没有总数时，整本类（小说/漫画）回退到整本百分比，单集类（短剧/漫剧/听书）
+  /// 不把单集内进度误当全剧百分比展示。
   String? get readingText {
     final total = _totalChapterCount;
     final chapter = episode;
+    final unit = _unit;
     if (total != null && chapter != null && chapter >= 0) {
-      if (finished) return '共$total章·已读完';
-      return '${_hasUpdate ? '更新 · ' : ''}第${chapter + 1}章 · 共$total章';
+      if (finished) return '共$total$unit·${finishedLabelFor(item.kind)}';
+      return '${_hasUpdate ? '更新 · ' : ''}第${(chapter + 1).clamp(1, total)}$unit · 共$total$unit';
     }
     final parts = <String>[];
-    if (chapter != null && chapter >= 0) parts.add('第${chapter + 1}章');
-    final value = progress;
-    if (value != null && value > 0) {
-      parts.add('${(value * 100).round()}%');
+    if (chapter != null && chapter >= 0) parts.add('第${chapter + 1}$unit');
+    final pct = percent;
+    if (pct != null && pct > 0) {
+      parts.add('$pct%');
     }
     return parts.isEmpty ? null : parts.join(' · ');
   }
@@ -191,16 +247,37 @@ class _ShelfEntry implements ShelfProjectable {
       latestChapterCount! > chapterCount!;
 
   int? get _totalChapterCount =>
-      chapterCount != null &&
-          (latestChapterCount == null || latestChapterCount! < chapterCount!)
-      ? chapterCount
-      : latestChapterCount;
+      _preferredTotal(chapterCount, latestChapterCount) ?? fallbackEpCount;
 
   String? get metaText {
+    if (item.kind == 'book' &&
+        item.source != ShelfIdentity.fanqie &&
+        item.source != shuqiSourceId) {
+      final author = item.author.trim();
+      final source = _sourceLabel;
+      return author.isEmpty ? source : '$author · $source';
+    }
     if (item.author.trim().isNotEmpty) return item.author.trim();
     final relative = _relativeTime(readTime);
     if (relative != null) return relative;
     return bookshelfKindLabel(item.kind);
+  }
+
+  String get _sourceLabel {
+    if (PluginManager.instance.usesCore(item.source)) return '番茄';
+    if (item.source.startsWith('legado_')) {
+      return LegadoSourceStore.instance
+              .findByKey(item.source)
+              ?.bookSourceName ??
+          'Legado';
+    }
+    final plugin = PluginManager.instance.findById(item.source);
+    if (plugin != null) {
+      return plugin.isOfficial ? '${plugin.name} · 官方' : plugin.name;
+    }
+    // Keep a removed or unavailable plugin identifiable instead of collapsing
+    // its shelf badge to the same generic label as every other source.
+    return item.source;
   }
 
   String? get infoText =>
@@ -218,23 +295,23 @@ class _ShelfEntry implements ShelfProjectable {
     fraction: progress,
     chapterLabel: readingText,
     totalChapters: _totalChapterCount,
-    sourceLabel: archiveSourceLabel(item, local: isLocal),
+    sourceLabel: archiveSourceLabel(
+      item,
+      local: isLocal,
+      sourceLabel: _sourceLabel,
+    ),
     local: isLocal,
     cached: cached,
     updated: _hasUpdate,
+    pinned: pinned,
   );
 }
 
-double? _progressOf(Map<String, dynamic>? history) {
-  final value = history?['progress'];
-  if (value is! num || value <= 0) return null;
-  return value.toDouble().clamp(0, 1);
-}
-
-int? _episodeOf(Map<String, dynamic>? history) {
-  final value = history?['episode'];
-  return value is num && value >= 0 ? value.toInt() : null;
-}
+int? _preferredTotal(int? chapterCount, int? latestChapterCount) =>
+    chapterCount != null &&
+        (latestChapterCount == null || latestChapterCount < chapterCount)
+    ? chapterCount
+    : latestChapterCount;
 
 /// 目录总章数，用于区分「读到末尾」与「全书读完」（issue #110）。
 int? _chapterCountOf(Map<String, dynamic>? history) {

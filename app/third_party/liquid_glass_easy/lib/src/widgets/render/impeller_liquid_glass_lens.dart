@@ -94,10 +94,6 @@ class ImpellerLiquidGlassLens extends StatefulWidget {
   /// [LiquidGlassFlexDeform.none] when no press is configured.
   final LiquidGlassFlexDeform flexDeform;
 
-  /// Spring driver fed by this lens's pointer events. Null disables the
-  /// press behaviour entirely — no `Listener` is added to the tree.
-  final LiquidGlassFlexDriver? flexDriver;
-
   /// The lens's undeformed size, used to lay the child out at rest before
   /// scaling its pixels.
   final Size flexRestSize;
@@ -110,7 +106,6 @@ class ImpellerLiquidGlassLens extends StatefulWidget {
     required this.touch,
     required this.animation,
     this.flexDeform = LiquidGlassFlexDeform.none,
-    this.flexDriver,
     this.flexRestSize = Size.zero,
   });
 
@@ -301,31 +296,6 @@ class _ImpellerLiquidGlassLensState extends State<ImpellerLiquidGlassLens> {
     );
   }
 
-  /// Impeller path build — uses BackdropFilter + ImageFilter.shader so
-  /// the shader reads the live backdrop directly. No RepaintBoundary
-  /// capture required.
-  /// Feeds this lens's pointer events to the press springs. `Listener` (not
-  /// `GestureDetector`) so it never joins the gesture arena: it cannot steal
-  /// taps from the child's own buttons, nor fight the drag handler below it.
-  Widget _wrapFlex(Widget child) {
-    final driver = widget.flexDriver;
-    if (driver == null) return child;
-    final Size rest = widget.flexRestSize;
-    return Listener(
-      behavior: HitTestBehavior.translucent,
-      // Every event carries its pointer id: the driver holds one finger's
-      // worth of state, and a Listener reports all of them.
-      onPointerDown: (event) =>
-          driver.down(event.localPosition, rest, pointer: event.pointer),
-      // Deltas, not positions: the lens is deforming under the finger.
-      onPointerMove: (event) =>
-          driver.move(event.delta, pointer: event.pointer),
-      onPointerUp: (event) => driver.up(pointer: event.pointer),
-      onPointerCancel: (event) => driver.up(pointer: event.pointer),
-      child: child,
-    );
-  }
-
   Widget _buildImpellerLens(
       BuildContext context, Offset lensPosition, double animValue) {
     final config = widget.config;
@@ -437,25 +407,20 @@ class _ImpellerLiquidGlassLensState extends State<ImpellerLiquidGlassLens> {
             top: lensPosition.dy,
             width: config.geometry.width,
             height: config.geometry.height,
-            child: _wrapFlex(
-              GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onPanUpdate: config.behavior.draggable
-                    ? (details) {
-                        widget.touch.value += details.delta;
-                      }
-                    : null,
-                child: liquidGlassClip(
-                  shape: config.effectiveShape,
-                  shapeScale: clipScale,
-                  // Clip at the deformed bounds, scale the content inside:
-                  // the child stretches as pixels (never re-flows) and still
-                  // cannot spill past the glass edge.
-                  child: liquidGlassFlexChild(
-                    deform: widget.flexDeform,
-                    restSize: widget.flexRestSize,
-                    child: config.child ?? Container(color: Colors.transparent),
-                  ),
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onPanUpdate: config.behavior.draggable
+                  ? (details) {
+                      widget.touch.value += details.delta;
+                    }
+                  : null,
+              child: liquidGlassClip(
+                shape: config.effectiveShape,
+                shapeScale: clipScale,
+                child: liquidGlassFlexChild(
+                  deform: widget.flexDeform,
+                  restSize: widget.flexRestSize,
+                  child: config.child ?? Container(color: Colors.transparent),
                 ),
               ),
             ),

@@ -1,9 +1,11 @@
 import 'package:flutter/material.dart';
-import 'package:flutter_test/flutter_test.dart';
-import 'package:liquid_glass_easy/liquid_glass_easy.dart' show LiquidGlassLens;
+import 'package:liquid_glass_easy/liquid_glass_easy.dart'
+    show LiquidGlassLens, LiquidGlassLite;
 
 import 'package:fqapp/widgets/wenku/src/easy_glass.dart';
 import 'package:fqapp/widgets/wenku/src/glass_morph.dart';
+
+import 'support/flutter_test_compat.dart';
 
 Widget _wrap(Widget child) => MaterialApp(
   home: Scaffold(
@@ -26,6 +28,53 @@ EasyGlassSurface _surface({WenkuGlassMorph? morph, bool physical = true}) =>
     );
 
 void main() {
+  testWidgets('frosted fallback renders content with opt-in diagnostics', (
+    tester,
+  ) async {
+    final messages = <String>[];
+    final originalDebugPrint = debugPrint;
+    debugPrint = (String? message, {int? wrapWidth}) {
+      if (message != null) messages.add(message);
+    };
+    addTearDown(() => debugPrint = originalDebugPrint);
+
+    await tester.pumpWidget(
+      _wrap(
+        const LiquidGlassLens(
+          useImpellerBackdrop: false,
+          child: Text('frosted content'),
+        ),
+      ),
+    );
+
+    expect(find.byType(LiquidGlassLite), findsOneWidget);
+    expect(find.text('frosted content'), findsOneWidget);
+    final notices = messages.where(
+      (message) => message.contains('LiquidGlassLens: refraction unavailable'),
+    );
+    expect(
+      notices,
+      hasLength(const bool.fromEnvironment('GLASS_RENDER_DIAGNOSTIC') ? 1 : 0),
+    );
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpWidget(
+      _wrap(
+        const LiquidGlassLens(
+          useImpellerBackdrop: false,
+          child: Text('another frosted lens'),
+        ),
+      ),
+    );
+    expect(find.byType(LiquidGlassLite), findsOneWidget);
+    expect(find.text('another frosted lens'), findsOneWidget);
+    expect(
+      notices,
+      hasLength(const bool.fromEnvironment('GLASS_RENDER_DIAGNOSTIC') ? 1 : 0),
+    );
+    expect(tester.takeException(), isNull);
+  });
+
   test('resolve interpolates the material from control to overlay', () {
     final controller = AnimationController(
       vsync: const TestVSync(),

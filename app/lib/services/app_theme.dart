@@ -1,9 +1,11 @@
 import 'dart:ui' show PlatformDispatcher;
 
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'app_style_tokens.dart';
 import 'app_theme_style.dart';
+import 'theme_package.dart';
 
 /// Persisted theme-mode preference key: 'theme_mode' = 'light'|'dark'|'system'.
 /// 墨水屏是第四种外观，单独存 [einkModeKey]。
@@ -18,6 +20,12 @@ const appSeedColor = Color(0xFFEF5038);
 final ValueNotifier<ThemeMode> themeModeNotifier = ValueNotifier(
   ThemeMode.system,
 );
+
+const themeTransitionEnabledKey = 'theme_transition_enabled';
+
+/// Device-local preference; e-ink and reduced motion override it without
+/// changing the saved choice.
+final ValueNotifier<bool> themeTransitionEnabledNotifier = ValueNotifier(true);
 
 /// Persisted e-ink mode key: 'eink_mode' = bool.
 /// #15/#9：墨水屏模式（设置 → 外观 → 主题模式的第四项）。开启时全应用
@@ -38,6 +46,24 @@ const oledModeKey = 'oled_mode';
 /// Global OLED mode notifier; the settings page writes it, MaterialApp
 /// rebuilds with the pure-black palette.
 final ValueNotifier<bool> oledModeNotifier = ValueNotifier(false);
+
+/// Settings and quick actions share one appearance preference and persistence path.
+Future<void> setAppAppearance({
+  required ThemeMode mode,
+  bool eink = false,
+}) async {
+  einkModeNotifier.value = eink;
+  themeModeNotifier.value = mode;
+  // E-ink cannot display the OLED palette; retain the existing mutual exclusion.
+  if (eink) oledModeNotifier.value = false;
+  final sp = await SharedPreferences.getInstance();
+  final modeSaved = await sp.setString(themeModeKey, mode.name);
+  final einkSaved = await sp.setBool(einkModeKey, eink);
+  final oledSaved = eink ? await sp.setBool(oledModeKey, false) : true;
+  if (!modeSaved || !einkSaved || !oledSaved) {
+    throw StateError('Appearance preference was not saved');
+  }
+}
 
 /// 当前外观实际是不是深色：墨水屏恒为浅色（纯黑白），跟随系统时取系统亮度。
 /// [systemBrightness] 供设置页传入 `MediaQuery.platformBrightnessOf(context)`，
@@ -66,6 +92,9 @@ bool oledActive({Brightness? systemBrightness}) =>
 /// route changes must swap instantly instead of sliding / fading.
 class _NoPageTransitionBuilder extends PageTransitionsBuilder {
   const _NoPageTransitionBuilder();
+
+  @override
+  Duration get transitionDuration => Duration.zero;
 
   @override
   Widget buildTransitions<T>(
@@ -242,6 +271,33 @@ class AppTheme {
     bool einkMode = false,
     bool oledMode = false,
     AppThemeStyle style = AppThemeStyle.archive,
+    ThemePackage? package,
+  }) {
+    final base = _createBaseTheme(
+      brightness,
+      einkMode: einkMode,
+      oledMode: oledMode,
+      style: package?.baseStyle ?? style,
+    );
+    if (einkMode || package == null) return base;
+    final themed = package
+        .colors(brightness)
+        .apply(base, radius: package.radius);
+    final presentation = package.presentation(brightness);
+    final typography = presentation.typography.apply(themed);
+    return typography.copyWith(
+      extensions: [
+        ...typography.extensions.values.where((e) => e is! ThemePresentation),
+        presentation,
+      ],
+    );
+  }
+
+  static ThemeData _createBaseTheme(
+    Brightness brightness, {
+    bool einkMode = false,
+    bool oledMode = false,
+    AppThemeStyle style = AppThemeStyle.archive,
   }) {
     final tokens = AppStyleTokens.forStyle(style);
     if (einkMode) {
@@ -250,31 +306,62 @@ class AppTheme {
     final isDark = brightness == Brightness.dark;
     // OLED 纯黑只在深色下成立；浅色模式忽略该开关。
     final oled = oledMode && isDark;
-    final primary = isDark ? accentDark : accent;
+    final study = style == AppThemeStyle.study;
+    // 书斋主色黛青；其余主题保持品牌橙。
+    final primary = study
+        ? (isDark ? const Color(0xFF7FA9B0) : const Color(0xFF3E6A72))
+        : (isDark ? accentDark : accent);
     // 浅色画布与 HomePalette.canvas 同取档案纸 #F4F3EF（2026-11 首页重做）。
     // 只设 body 色的页面 AppBar（取 canvas）与 body 必须同色，否则拼成两截；
     // 深色 / OLED / 墨水屏本来就与 HomePalette.canvas 一致。
+    final minimal = style == AppThemeStyle.minimal;
     final canvas = oled
         ? Colors.black
-        : tokens.isClassic
+        : minimal
+        ? (isDark ? const Color(0xFF111113) : const Color(0xFFF2F3F5))
+        : study
+        ? (isDark ? const Color(0xFF17191A) : const Color(0xFFF5F1E8))
+        : style == AppThemeStyle.classic
         ? (isDark ? const Color(0xFF151517) : const Color(0xFFF6F6F6))
         : (isDark ? const Color(0xFF191919) : const Color(0xFFF4F3EF));
     final surface = oled
         ? const Color(0xFF0C0C0E)
+        : minimal
+        ? (isDark ? const Color(0xFF1B1B1E) : Colors.white)
+        : study
+        ? (isDark ? const Color(0xFF222527) : const Color(0xFFFBF8F2))
         : (isDark ? const Color(0xFF242427) : Colors.white);
     final surfaceContainerLow = oled
         ? const Color(0xFF121215)
+        : minimal
+        ? (isDark ? const Color(0xFF161619) : const Color(0xFFF7F8FA))
         : (isDark ? const Color(0xFF1C1C1F) : const Color(0xFFF7F5F0));
     final surfaceContainer = oled
         ? const Color(0xFF17171A)
+        : minimal
+        ? (isDark ? const Color(0xFF202024) : const Color(0xFFECEEF2))
         : (isDark ? const Color(0xFF242428) : const Color(0xFFF2EFE9));
     final surfaceContainerHigh = oled
         ? const Color(0xFF1F1F23)
+        : minimal
+        ? (isDark ? const Color(0xFF28282D) : const Color(0xFFE5E7EB))
         : (isDark ? const Color(0xFF2C2C32) : const Color(0xFFEBE7DF));
-    final ink = isDark ? const Color(0xFFF5F1EB) : const Color(0xFF262522);
-    final muted = isDark ? const Color(0xFFA7A39E) : const Color(0xFF706C66);
+    final ink = minimal
+        ? (isDark ? const Color(0xFFF4F4F5) : const Color(0xFF111827))
+        : study
+        ? (isDark ? const Color(0xFFEEE9E0) : const Color(0xFF2B2A27))
+        : (isDark ? const Color(0xFFF5F1EB) : const Color(0xFF262522));
+    final muted = minimal
+        ? (isDark ? const Color(0xFF9A9AA2) : const Color(0xFF6B7280))
+        : study
+        ? (isDark ? const Color(0xFFA8A39B) : const Color(0xFF75706A))
+        : (isDark ? const Color(0xFFA7A39E) : const Color(0xFF706C66));
     final line = oled
-        ? const Color(0xFF2E2E34)
+        ? (minimal ? const Color(0xFF27272C) : const Color(0xFF2E2E34))
+        : minimal
+        ? (isDark ? const Color(0xFF2C2C31) : const Color(0xFFE5E7EB))
+        : study
+        ? (isDark ? const Color(0xFF34383A) : const Color(0xFFE4DDD0))
         : (isDark ? const Color(0xFF333336) : const Color(0xFFE8E4DE));
 
     final scheme = ColorScheme(

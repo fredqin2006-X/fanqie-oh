@@ -1,4 +1,6 @@
-@Skip('Android-only policy: reference Android project is intentionally excluded; not HarmonyOS acceptance.')
+@Skip(
+  'Android-only policy: reference Android project is intentionally excluded; not HarmonyOS acceptance.',
+)
 library;
 
 import 'dart:io';

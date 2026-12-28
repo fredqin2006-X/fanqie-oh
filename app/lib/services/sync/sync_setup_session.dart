@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:xml/xml.dart';
 
 import '../platform_channel.dart';
+import '../webdav_http_client.dart';
 import 'cloud_sync_transport.dart';
 import 'multi_device_sync_service.dart';
 import 'sync_folder_name.dart';
@@ -90,6 +91,7 @@ class _SetupSession implements SyncSetupSession {
           '$uri',
           config['username'] ?? '',
           config['password'] ?? '',
+          allowInsecureTls: config['allowInsecureTls'] == 'true',
         );
       }
       return;
@@ -144,7 +146,7 @@ class _SetupSession implements SyncSetupSession {
         ),
       );
       if (response.status != 207) {
-        throw SyncFailure('目录读取失败（HTTP ${response.status}），请检查登录信息');
+        throw SyncFailure(webDavFailure('读取目录', response.status));
       }
       final xml = XmlDocument.parse(utf8.decode(response.bytes));
       final byId = <String, SyncFolder>{};
@@ -240,7 +242,7 @@ class _SetupSession implements SyncSetupSession {
       if (dav != null) {
         final response = await dav!.request('MKCOL', Uri.parse(id));
         if (response.status != 201) {
-          throw SyncFailure('新建目录失败（HTTP ${response.status}）');
+          throw SyncFailure(webDavFailure('新建目录', response.status));
         }
       } else {
         await const AppMethodChannel(

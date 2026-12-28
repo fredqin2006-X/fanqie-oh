@@ -34,9 +34,21 @@ class VolumeKeyService {
   }
 
   /// 通知原生是否拦截音量键。
-  Future<void> setEnabled(bool enabled) async {
+  Future<void> setEnabled(
+    bool enabled, {
+    bool volumeKeys = true,
+    bool longPress = false,
+    List<int> previousKeys = const [],
+    List<int> nextKeys = const [],
+  }) async {
     try {
-      await _channel.invokeMethod<void>('setEnabled', enabled);
+      await _channel.invokeMethod<void>('setEnabled', {
+        'enabled': enabled,
+        'volumeKeys': volumeKeys,
+        'longPress': longPress,
+        'previousKeys': previousKeys,
+        'nextKeys': nextKeys,
+      });
     } on MissingPluginException {
       // 插件未注册（如桌面调试）时忽略。
     } on PlatformException {

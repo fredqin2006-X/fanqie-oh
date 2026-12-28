@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
 
-/// fqapp ships a single Chinese locale. The upstream widget API stays in
-/// place, while locale conversion and its persisted dictionaries do not.
-String appText(BuildContext context, String value) => value;
+import '../../../services/app_locale_service.dart';
+
+/// Converts [value] to Traditional Chinese when Traditional Chinese is active.
+String appText(BuildContext context, String value) =>
+    AppLocaleService.instance.convert(value);
 
 class AppText extends Text {
   const AppText(
@@ -22,4 +24,18 @@ class AppText extends Text {
     super.textHeightBehavior,
     super.selectionColor,
   });
+
+  @override
+  String? get data {
+    final raw = super.data;
+    if (raw == null) return null;
+    return AppLocaleService.instance.convert(raw);
+  }
+
+  @override
+  String? get semanticsLabel {
+    final raw = super.semanticsLabel;
+    if (raw == null) return null;
+    return AppLocaleService.instance.convert(raw);
+  }
 }

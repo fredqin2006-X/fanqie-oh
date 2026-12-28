@@ -13,7 +13,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:fqapp/main.dart';
 import 'package:fqapp/pages/api_service_page.dart';
-import 'package:fqapp/pages/cached_books_page.dart';
+import 'package:fqapp/pages/cached_library_page.dart';
 import 'package:fqapp/pages/home_page.dart';
 import 'package:fqapp/widgets/home/home_skeleton.dart';
 
@@ -25,7 +25,7 @@ void main() {
   // 启动态骨架是无限脉动，等闸门放行只能有界推进，不能 pumpAndSettle；
   // 共享助手在 test/support/pump_until.dart，骨架相关用例沿用同一写法。
 
-  testWidgets('本地数据就绪前只有骨架，没有整屏等待提示', (tester) async {
+  testWidgets('本地数据就绪前显示骨架与首页加载提示', (tester) async {
     final pending = Completer<void>();
     await tester.pumpWidget(
       MaterialApp(
@@ -37,9 +37,10 @@ void main() {
     );
     await tester.pump();
 
-    // 等待文案与转圈都消失了，只剩骨架占住版式。
+    // 保留首页骨架，同时显示局部提示和加载动画。
     expect(find.text('正在读取本地数据…'), findsNothing);
-    expect(find.byType(CircularProgressIndicator), findsNothing);
+    expect(find.text('正在准备首页…'), findsOneWidget);
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
     expect(find.byType(HomeSkeleton), findsOneWidget);
     expect(find.text('ready'), findsNothing);
 
@@ -62,6 +63,7 @@ void main() {
 
     // 首页已经挂上来，等待反馈由页面内的骨架承担。
     expect(find.byType(HomePage), findsOneWidget);
+    expect(find.text('正在加载首页推荐…'), findsOneWidget);
     expect(find.text('正在启动本地服务...'), findsNothing);
     expect(find.text('启动失败'), findsNothing);
     expect(tester.takeException(), isNull);
@@ -152,6 +154,25 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('启动失败时点「配置远程线路」直接打开配置弹窗', (tester) async {
+    await tester.pumpWidget(
+      ProviderScope(
+        child: MaterialApp(
+          home: RootShell(backendStarter: () async => throw StateError('启动失败')),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('配置远程线路'));
+    await tester.pumpAndSettle();
+    expect(find.byType(ApiServicePage), findsOneWidget);
+    expect(find.byKey(const Key('vps-url-field')), findsOneWidget);
+    await tester.tap(find.byTooltip('关闭'));
+    await tester.pumpAndSettle();
+    expect(find.text('应用线路'), findsOneWidget);
+    expect(find.text('本地接口'), findsOneWidget);
+  });
+
   testWidgets('失败页的「离线阅读」入口能打开离线书库', (tester) async {
     await tester.pumpWidget(
       ProviderScope(
@@ -171,7 +192,7 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 100));
 
-    expect(find.byType(CachedBooksPage), findsOneWidget);
+    expect(find.byType(CachedLibraryPage), findsOneWidget);
     // 离线书库页会去开加密 Hive 箱，密钥读取在测试环境里没有平台实现，
     // SecureKeyProvider 的 10s 超时定时器会一直挂着（flutter_test 会因此报
     // 「还有定时器没收」）。把假时钟推过这个超时，失败照常被页面兜住。

@@ -6,11 +6,14 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/main.dart' as app;
 import 'package:fqapp/services/app_theme.dart';
+import 'package:fqapp/services/ai_reading/ai_controller.dart';
+import 'package:fqapp/services/audio_download_store.dart';
 import 'package:fqapp/services/chapter_text_formatter.dart';
 import 'package:fqapp/services/library_store.dart';
 import 'package:fqapp/services/player_style_config.dart';
 import 'package:fqapp/services/digg_store.dart';
 import 'package:fqapp/services/drama_download_store.dart';
+import 'package:fqapp/services/drama_feature_preferences.dart';
 import 'package:fqapp/services/shelf_group_store.dart';
 import 'package:fqapp/services/shelf_store.dart';
 import 'package:fqapp/services/swipe_guide_store.dart';
@@ -31,7 +34,11 @@ void main() {
     testWidgets(
       'theme preference ${scenario.value} restores without blocking local data',
       (tester) async {
-        SharedPreferences.setMockInitialValues({themeModeKey: scenario.value});
+        final dramaEnabled = scenario.expected != ThemeMode.dark;
+        SharedPreferences.setMockInitialValues({
+          themeModeKey: scenario.value,
+          if (!dramaEnabled) 'drama_feature_enabled': false,
+        });
         themeModeNotifier.value = ThemeMode.dark;
         final tempRoot = Directory.systemTemp.absolute;
         late Directory directory;
@@ -71,6 +78,10 @@ void main() {
           // 预热同时跑完 P1-4 的 keyHex 迁移：首次开盒会写迁移 marker，
           // 写盘 I/O 同样不能落在 widget 测试的 fake-async 路径上。
           await HiveDramaDownloadStore.instance.warmUp();
+          // These stores now open plaintext boxes even without a secure key.
+          // Keep their real file I/O outside the widget test's fake clock too.
+          await HiveAudioDownloadStore.instance.warmUp();
+          await AiReadingController.instance.init();
           // 官方播放页开关在 bootstrap 里从 config.json 读取；提前读好，
           // 避免 bundle 加载落在 widget 测试的 fake-async 路径上。
           await PlayerStyleConfig.load();
@@ -87,6 +98,7 @@ void main() {
           await tester.pumpWidget(const SizedBox.shrink());
           messenger.setMockMethodCallHandler(channel, null);
           themeModeNotifier.value = ThemeMode.system;
+          DramaFeaturePreferences.instance.enabled.value = true;
           await tester.runAsync(() async {
             await Hive.close();
             if (directory.absolute.parent.path != tempRoot.path) {
@@ -98,15 +110,25 @@ void main() {
 
         await tester.pumpWidget(
           const MaterialApp(
-            home: app.AppBootstrap(child: Text('local data ready')),
+            home: Scaffold(
+              body: app.AppBootstrap(child: Text('local data ready')),
+            ),
           ),
         );
-        // 等真实启动链走完:骨架在位时 pumpAndSettle 会一直推进到闸门放行,
-        // 有界推进等不到这里的真实 I/O(见 test/support/pump_until.dart)。
-        await tester.pumpAndSettle();
+        // 启动链里还有真实 I/O。Flutter-OH 3.44.9 的 pumpAndSettle 不让出真实
+        // 事件循环，骨架动画会一直转到超时，所以这里交替推进两边的时钟。
+        final clock = Stopwatch()..start();
+        while (find.text('local data ready').evaluate().isEmpty &&
+            clock.elapsed < const Duration(seconds: 20)) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 10)),
+          );
+          await tester.pump(const Duration(milliseconds: 16));
+        }
 
         expect(find.text('local data ready'), findsOneWidget);
         expect(themeModeNotifier.value, scenario.expected);
+        expect(DramaFeaturePreferences.visible, dramaEnabled);
         expect(
           (await SharedPreferences.getInstance()).get(themeModeKey),
           scenario.value,

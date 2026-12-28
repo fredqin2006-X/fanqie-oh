@@ -3,10 +3,11 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
-import 'package:flutter_test/flutter_test.dart';
 import 'package:hive_ce/hive.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'package:fqapp/models/reading_stats.dart';
+import 'package:fqapp/services/drama_feature_preferences.dart';
 import 'package:fqapp/pages/mine_page.dart';
 import 'package:fqapp/pages/settings_page.dart';
 import 'package:fqapp/pages/theme_page.dart';
@@ -19,9 +20,12 @@ import 'package:fqapp/widgets/mine/classic_mine_entries.dart';
 import 'package:fqapp/widgets/mine/classic_mine_heatmap.dart';
 import 'package:fqapp/widgets/mine/classic_mine_summary.dart';
 import 'package:fqapp/widgets/mine/classic_mine_top_books.dart';
+import 'package:fqapp/widgets/settings/settings_home_list.dart';
 import 'package:fqapp/widgets/settings/settings_widgets.dart';
 import 'package:fqapp/widgets/shell_dock.dart';
 import 'package:fqapp/widgets/wenku/wenku_ui.dart';
+
+import 'support/flutter_test_compat.dart';
 
 void main() {
   setUp(() {
@@ -37,7 +41,7 @@ void main() {
     themeModeNotifier.value = ThemeMode.system;
   });
 
-  testWidgets('classic settings use the original single card and icon tiles', (
+  testWidgets('classic settings use the flat category list and icon tiles', (
     tester,
   ) async {
     await tester.binding.setSurfaceSize(const Size(400, 900));
@@ -45,45 +49,53 @@ void main() {
     await tester.pumpWidget(_app(const SettingsPage()));
     await tester.pumpAndSettle();
     expect(find.byType(SettingsScaffold), findsOneWidget);
-    expect(find.byType(SettingsGroupCard), findsOneWidget);
+    expect(find.byType(SettingsGroupCard), findsNWidgets(3));
     expect(find.byType(FeatureEntry), findsNothing);
     expect(find.byType(ArchiveMasthead), findsNothing);
+    expect(find.byKey(const ValueKey('settings-search')), findsOneWidget);
     final rows = tester
-        .widgetList<SettingsRow>(find.byType(SettingsRow))
+        .widgetList<SettingsCategoryRow>(find.byType(SettingsCategoryRow))
         .toList();
-    expect(rows.map((row) => row.title), [
-      '外观',
-      '主题',
-      '阅读',
-      '听书',
-      '短剧',
-      '数据',
-      '服务',
+    expect(rows.map((row) => row.category.title), [
+      '外观与显示',
+      '阅读设置',
+      '听书与短剧',
+      '通用与安全',
+      '数据与同步',
+      '书源与扩展',
+      '网络与服务',
       '关于',
     ]);
-    expect(rows.every((row) => row.iconTile), isTrue);
-    expect(rows.first.icon, LucideIcons.palette);
-    expect(
-      rows.firstWhere((row) => row.title == '阅读').icon,
-      LucideIcons.book_open,
-    );
-    expect(
-      rows.firstWhere((row) => row.title == '数据').icon,
-      LucideIcons.database,
-    );
+    expect(rows.every((row) => row.subtitle == row.category.subtitle), isTrue);
+    expect(find.text('偏好设置'), findsOneWidget);
+    expect(find.text('数据与扩展'), findsOneWidget);
+    IconData categoryIcon(String title) => tester
+        .widget<Icon>(
+          find
+              .descendant(
+                of: find.byKey(ValueKey('settings-entry-$title')),
+                matching: find.byType(Icon),
+              )
+              .first,
+        )
+        .icon!;
+    expect(categoryIcon('外观与显示'), LucideIcons.palette);
+    expect(categoryIcon('阅读设置'), LucideIcons.book_open);
+    expect(categoryIcon('数据与同步'), LucideIcons.folder);
+    expect(categoryIcon('书源与扩展'), LucideIcons.blocks);
     final material = tester.widget<Material>(
       find
           .descendant(
-            of: find.byType(SettingsGroupCard),
+            of: find.byKey(const ValueKey('settings-entry-外观与显示')),
             matching: find.byType(Material),
           )
           .first,
     );
-    expect(
-      (material.shape! as RoundedRectangleBorder).borderRadius,
-      BorderRadius.circular(20),
-    );
-    await tester.tap(find.byKey(const ValueKey('settings-entry-主题')));
+    expect(material.color, Colors.transparent);
+    expect(material.shape, isNull);
+    await tester.tap(find.byKey(const ValueKey('settings-entry-外观与显示')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(SettingsRow, '主题风格'));
     await tester.pumpAndSettle();
     expect(find.byType(ThemePage), findsOneWidget);
     expect(find.byType(SettingsScaffold), findsOneWidget);
@@ -95,9 +107,11 @@ void main() {
     (tester) async {
       await tester.pumpWidget(_app(const SettingsPage()));
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('settings-entry-外观')));
+      await tester.tap(find.byKey(const ValueKey('settings-entry-外观与显示')));
       await tester.pumpAndSettle();
-      expect(find.byType(SettingsGroupCard), findsOneWidget);
+      expect(find.byType(SettingsGroupCard), findsNWidgets(2));
+      expect(find.text('主题与语言'), findsOneWidget);
+      expect(find.text('显示与布局'), findsOneWidget);
       final modeRow = find.widgetWithText(SettingsRow, '主题模式');
       expect(modeRow, findsOneWidget);
       await tester.tap(modeRow);
@@ -111,9 +125,9 @@ void main() {
         (await SharedPreferences.getInstance()).getString(themeModeKey),
         'system',
       );
-      Navigator.of(tester.element(find.byType(SettingsGroupCard))).pop();
+      Navigator.of(tester.element(find.byType(SettingsGroupCard).first)).pop();
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('settings-entry-阅读')));
+      await tester.tap(find.byKey(const ValueKey('settings-entry-阅读设置')));
       await tester.pumpAndSettle();
       final row = find.widgetWithText(SettingsRow, '书架点书直接进入阅读');
       expect(row, findsOneWidget);
@@ -126,6 +140,11 @@ void main() {
       await tester.tap(find.descendant(of: row, matching: find.byType(Switch)));
       await tester.pumpAndSettle();
       expect(BookOpenPreferences.instance.shelfDirectReader.value, !before);
+      await tester.scrollUntilVisible(
+        find.text('AI 阅读优化'),
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
       expect(find.text('AI 阅读优化'), findsOneWidget);
       expect(tester.takeException(), isNull);
     },
@@ -209,7 +228,9 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.widgetWithText(SettingsRow, '主题'));
+      await tester.tap(find.widgetWithText(SettingsCategoryRow, '外观与显示'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('主题风格'));
       await tester.pumpAndSettle();
       final state = tester.state(find.byType(ThemePage));
       await tester.tap(find.byKey(const ValueKey('theme-choice-classic')));
@@ -226,6 +247,64 @@ void main() {
     }
   });
 
+  testWidgets(
+    'weekly chart keeps recorded totals when drama visibility changes',
+    (tester) async {
+      final enabled = DramaFeaturePreferences.instance.enabled;
+      final original = enabled.value;
+      addTearDown(() => enabled.value = original);
+      final today = DateTime(2026, 12, 23);
+      final stats = ReadingStats.from(
+        history: [],
+        readTime: {
+          'video': {'2026-12-23': 600},
+          'manju': {'2026-12-22': 120},
+          'book': {'2026-12-22': 180},
+        },
+        readTimeKinds: {'video': 'video', 'manju': 'manju'},
+      );
+      for (final visible in [true, false, true]) {
+        enabled.value = visible;
+        await tester.pumpWidget(
+          _app(
+            Scaffold(
+              body: ClassicMineSummary(
+                stats: stats,
+                today: today,
+                onOpenStatistics: () {},
+              ),
+            ),
+          ),
+        );
+        for (final (index, minutes) in [(1, 5), (2, 10)]) {
+          final tooltip = tester.widget<Tooltip>(
+            find.descendant(
+              of: find.byKey(ValueKey('mine-week-day-$index')),
+              matching: find.byType(Tooltip),
+            ),
+          );
+          expect(tooltip.message, endsWith(' · $minutes分钟'));
+        }
+        expect(
+          tester
+              .widget<Text>(find.byKey(const ValueKey('mine-today-minutes')))
+              .data,
+          '10分钟',
+        );
+        expect(find.text('15分钟'), findsOneWidget);
+        expect(find.text('2天'), findsOneWidget);
+        expect(
+          find.bySemanticsLabel('看12分钟'),
+          visible ? findsOneWidget : findsNothing,
+        );
+        expect(
+          find.bySemanticsLabel('其他12分钟'),
+          visible ? findsNothing : findsOneWidget,
+        );
+      }
+    },
+  );
+
   group('classic personal page', () {
     late Directory directory;
     setUp(() async {
@@ -238,6 +317,75 @@ void main() {
     tearDown(() async {
       await Hive.close();
       await directory.delete(recursive: true);
+    });
+
+    testWidgets('手机首屏仅突出最近一项，放大文字后仍可切换分类和查看阅读日历', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(320, 900));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
+      await tester.runAsync(() async {
+        final now = DateTime.now().millisecondsSinceEpoch;
+        for (final (index, kind) in ['book', 'manga', 'audio'].indexed) {
+          await LibraryStore.instance.addHistory({
+            'id': 'entry-$index',
+            'kind': kind,
+            'title': '一部标题很长很长的作品 $index',
+            'time': now - index * 60000,
+            'episode': 8,
+          });
+        }
+      });
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.createTheme(
+            Brightness.dark,
+            style: AppThemeStyle.classic,
+          ),
+          builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(
+              context,
+            ).copyWith(textScaler: const TextScaler.linear(1.8)),
+            child: child!,
+          ),
+          home: const MinePage(),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final featured = find.byKey(const Key('mine-recent-featured'));
+      expect(
+        find.descendant(of: featured, matching: find.text('继续阅读')),
+        findsOneWidget,
+      );
+      expect(find.text('继续收听'), findsNothing);
+      expect(tester.getTopLeft(featured).dy, lessThan(900));
+      final audio = find.byKey(const Key('mine-recent-audio-filter'));
+      await tester.ensureVisible(audio);
+      await tester.pumpAndSettle();
+      await tester.tap(audio);
+      await tester.pumpAndSettle();
+      expect(
+        find.descendant(of: featured, matching: find.text('继续收听')),
+        findsOneWidget,
+      );
+      expect(find.text('继续阅读'), findsNothing);
+      expect(find.byTooltip('查看全部'), findsOneWidget);
+      final list = find
+          .descendant(
+            of: find.byKey(const PageStorageKey('my-page-classic')),
+            matching: find.byType(Scrollable),
+          )
+          .first;
+      final tools = find.byType(ClassicMinePrimaryTools);
+      await tester.scrollUntilVisible(tools, 160, scrollable: list);
+      expect(
+        tester.getTopLeft(featured).dy,
+        lessThan(tester.getTopLeft(tools).dy),
+      );
+      final day = find.byKey(const ValueKey('reading-heatmap-cell-0'));
+      await tester.scrollUntilVisible(day, 160, scrollable: list);
+      await tester.pumpAndSettle();
+      expect(tester.getSize(day).height, greaterThanOrEqualTo(14));
+      expect(tester.takeException(), isNull);
     });
 
     testWidgets(
@@ -271,6 +419,42 @@ void main() {
         await tester.pumpAndSettle();
         final state = tester.state(find.byType(MinePage));
         expect(find.byType(ClassicMineSummary), findsOneWidget);
+        expect(find.text('本周'), findsOneWidget);
+        for (var i = 0; i < 7; i++) {
+          expect(find.byKey(ValueKey('mine-week-day-$i')), findsOneWidget);
+        }
+        expect(find.bySemanticsLabel('读7分钟'), findsOneWidget);
+        await tester.tap(find.byKey(const ValueKey('mine-open-statistics')));
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('reading-statistics-list')),
+          findsOneWidget,
+        );
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
+        expect(tester.state(find.byType(MinePage)), same(state));
+        expect(find.text('今日阅读'), findsOneWidget);
+        expect(
+          tester
+              .widget<Text>(find.byKey(const ValueKey('mine-today-minutes')))
+              .data,
+          '7分钟',
+        );
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('mine-recent')),
+            matching: find.text('原有阅读记录'),
+          ),
+          findsOneWidget,
+        );
+        final list = find
+            .descendant(
+              of: find.byKey(const PageStorageKey('my-page-classic')),
+              matching: find.byType(Scrollable),
+            )
+            .first;
+        await tester.scrollUntilVisible(find.text('关于'), 200, scrollable: list);
+        await tester.pumpAndSettle();
         expect(find.byType(ClassicMineHeatmap), findsOneWidget);
         expect(find.byType(ClassicMineTopBooks), findsOneWidget);
         expect(find.byType(ClassicMineEntries), findsOneWidget);
@@ -292,15 +476,14 @@ void main() {
           tester.getTopLeft(find.byType(ClassicMineEntries)).dy,
           greaterThan(tester.getTopLeft(find.byType(ClassicMineTopBooks)).dy),
         );
-        expect(find.text('今日阅读'), findsOneWidget);
         expect(find.text('阅读热力图'), findsOneWidget);
         expect(find.text('读得最多'), findsOneWidget);
-        expect(find.text('原有阅读记录'), findsOneWidget);
         expect(
-          tester
-              .widget<Text>(find.byKey(const ValueKey('mine-today-minutes')))
-              .data,
-          '7分钟',
+          find.descendant(
+            of: find.byType(ClassicMineTopBooks),
+            matching: find.text('原有阅读记录'),
+          ),
+          findsOneWidget,
         );
         expect(find.byKey(const ValueKey('mine-statistics')), findsNothing);
         expect(find.byKey(const ValueKey('mine-local-identity')), findsNothing);
@@ -310,6 +493,9 @@ void main() {
           findsOneWidget,
         );
         final cell = find.byKey(const ValueKey('reading-heatmap-cell-0'));
+        await tester.ensureVisible(cell);
+        await tester.pumpAndSettle();
+        expect(tester.getSize(cell).height, greaterThanOrEqualTo(14));
         await tester.tap(cell);
         await tester.pumpAndSettle();
         expect(
@@ -318,6 +504,12 @@ void main() {
               .data,
           endsWith('未阅读'),
         );
+        await tester.scrollUntilVisible(
+          find.byType(ClassicMineSummary),
+          -200,
+          scrollable: list,
+        );
+        await tester.pumpAndSettle();
         style.value = AppThemeStyle.archive;
         await tester.pumpAndSettle();
         expect(tester.state(find.byType(MinePage)), same(state));
@@ -328,11 +520,32 @@ void main() {
         style.value = AppThemeStyle.classic;
         await tester.pumpAndSettle();
         expect(tester.state(find.byType(MinePage)), same(state));
-        expect(find.text('原有阅读记录'), findsOneWidget);
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('mine-recent')),
+            matching: find.text('原有阅读记录'),
+          ),
+          findsOneWidget,
+        );
+        await tester.scrollUntilVisible(
+          find.byType(ClassicMineTopBooks),
+          200,
+          scrollable: list,
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.descendant(
+            of: find.byType(ClassicMineTopBooks),
+            matching: find.text('原有阅读记录'),
+          ),
+          findsOneWidget,
+        );
         await tester.tap(find.byTooltip('应用设置'));
         await tester.pumpAndSettle();
         expect(find.byType(SettingsPage), findsOneWidget);
-        expect(find.byType(SettingsGroupCard), findsOneWidget);
+        expect(find.byType(SettingsHomeList), findsOneWidget);
+        expect(find.byType(SettingsGroupCard), findsNWidgets(3));
+        expect(find.byKey(const ValueKey('settings-search')), findsOneWidget);
         expect(tester.takeException(), isNull);
       },
     );

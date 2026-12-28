@@ -19,6 +19,7 @@ import 'package:fqapp/services/app_theme.dart';
 import 'package:fqapp/services/digg_store.dart';
 import 'package:fqapp/services/drama_channel_preferences.dart';
 import 'package:fqapp/services/drama_mute_preferences.dart';
+import 'package:fqapp/services/drama_orientation.dart';
 import 'package:fqapp/services/player_panel_preferences.dart';
 import 'package:fqapp/services/player_preferences.dart';
 import 'package:fqapp/services/quality_memory.dart';
@@ -58,6 +59,7 @@ class _Session {
   final contentCalls = <String>[];
   final store = ControlledReaderStore();
   Object? failure;
+  Completer<void>? directoryGate;
 
   /// Items per tab the fake backend answers with. Mutable on purpose: a test
   /// flips it to 0 and re-loads to drive the feed empty mid-playback.
@@ -117,6 +119,7 @@ class _Session {
         enabled: tickerEnabled,
         child: DramaPage(
           directoryLoader: (id, tab) async {
+            if (directoryGate != null) await directoryGate!.future;
             directoryCalls.add('$id:$tab');
             return [
               [
@@ -774,6 +777,97 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  for (final (entry, empty) in [
+    ('drama_episode_pill', false),
+    ('drama_fullscreen_button', false),
+    ('drama_episode_pill', true),
+  ]) {
+    testWidgets('等待目录时保持倒置，进入播放页才交接 $entry (empty=$empty)', (tester) async {
+      const channel = MethodChannel('fqapp/reader');
+      final modes = <int?>[];
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'setReaderOrientation') {
+          modes.add((call.arguments as Map)['orientation'] as int?);
+        }
+        return null;
+      });
+      addTearDown(() {
+        messenger.setMockMethodCallHandler(channel, null);
+        DramaOrientation.current.value = DramaOrientation.system;
+      });
+      DramaOrientation.current.value = DramaOrientation.inverted;
+      final session = _Session(hasFirstFrame: true);
+      await _mount(tester, session);
+      if (empty) session.episodeCount = 0;
+      final gate = session.directoryGate = Completer<void>();
+      await tester.tap(find.byKey(Key(entry)));
+      await _flush(tester);
+      await tester.pump(const Duration(seconds: 2));
+      expect(find.byType(PlayerPage), findsNothing);
+      expect(find.byType(DramaPage), findsOneWidget);
+      expect(modes, [4]);
+      gate.complete();
+      await _flush(tester);
+      await tester.pump(const Duration(milliseconds: 500));
+      await _flush(tester);
+      if (empty) {
+        expect(find.byType(PlayerPage), findsNothing);
+        expect(find.byType(DramaPage), findsOneWidget);
+        expect(modes, [4]);
+        return;
+      }
+      expect(find.byType(PlayerPage), findsOneWidget);
+      expect(modes, entry == 'drama_episode_pill' ? [4, null, 4] : [4, null]);
+    });
+  }
+
+  testWidgets('推荐流长按选择自动翻转，离开短剧释放，返回恢复并可重载', (tester) async {
+    const channel = MethodChannel('fqapp/reader');
+    final modes = <int?>[];
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'setReaderOrientation') {
+        modes.add((call.arguments as Map)['orientation'] as int?);
+      }
+      return null;
+    });
+    addTearDown(() {
+      messenger.setMockMethodCallHandler(channel, null);
+      DramaOrientation.current.value = DramaOrientation.system;
+    });
+    final session = _Session(hasFirstFrame: true);
+    await _mount(tester, session);
+    await tester.longPress(find.byKey(const Key('drama_card_gestures')));
+    await tester.pump(const Duration(milliseconds: 400));
+    await _flush(tester);
+    final entry = find.byKey(const ValueKey('player-more-orientation'));
+    await tester.ensureVisible(entry);
+    await tester.pumpAndSettle();
+    await tester.tap(entry);
+    await tester.pumpAndSettle();
+    expect(find.text('固定倒置'), findsOneWidget);
+    expect(find.text('固定正向'), findsOneWidget);
+    await tester.tap(find.text('自动翻转'));
+    await tester.pumpAndSettle();
+    expect(modes, [6]);
+    expect(find.text('自动翻转'), findsOneWidget);
+
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    shellVisibleTab.value = 0;
+    await _flush(tester);
+    expect(modes, [6, null]);
+    DramaOrientation.current.value = DramaOrientation.system;
+    DramaOrientation.load(await SharedPreferences.getInstance());
+    expect(DramaOrientation.current.value, DramaOrientation.auto);
+    shellVisibleTab.value = 1;
+    await _flush(tester);
+    expect(modes, [6, null, 6]);
+    await tester.pumpWidget(const SizedBox.shrink());
+    expect(modes, [6, null, 6, null]);
+  });
+
   testWidgets('中带长按打开更多面板，选倍速生效并持久化，不挂快进提示', (tester) async {
     SharedPreferences.setMockInitialValues({});
     final session = _Session(hasFirstFrame: true);
@@ -1034,7 +1128,7 @@ void main() {
     await tester.longPress(find.byKey(const Key('drama_card_gestures')));
     await tester.pump(const Duration(milliseconds: 300));
     await _flush(tester);
-    await tester.tap(find.byKey(const ValueKey('player-more-light-clear')));
+    await tester.tap(find.byKey(const ValueKey('player-more-light-clear-row')));
     await tester.pump(const Duration(milliseconds: 400));
     await _flush(tester);
     // 面板退出与清屏重排的动画有重叠窗口，多泵一程让它走完。
@@ -1049,7 +1143,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     await _flush(tester);
     expect(find.text('退出清屏'), findsOneWidget);
-    await tester.tap(find.byKey(const ValueKey('player-more-light-clear')));
+    await tester.tap(find.byKey(const ValueKey('player-more-light-clear-row')));
     await tester.pump(const Duration(milliseconds: 300));
     await _flush(tester);
     expect(find.byKey(const Key('drama_seek_bar')), findsOneWidget);
@@ -1116,7 +1210,9 @@ void main() {
     await tester.longPress(find.byKey(const Key('drama_card_gestures')));
     await tester.pump(const Duration(milliseconds: 300));
     await _flush(tester);
-    await tester.tap(find.byKey(const ValueKey('player-more-light-listen')));
+    await tester.tap(
+      find.byKey(const ValueKey('player-more-light-listen-row')),
+    );
     await tester.pump(const Duration(milliseconds: 400));
     await _flush(tester);
     // 听书页有自己的播放器：feed 解码器先进 destroy（不是入池）。
@@ -1152,7 +1248,9 @@ void main() {
     await tester.longPress(find.byKey(const Key('drama_card_gestures')));
     await tester.pump(const Duration(milliseconds: 300));
     await _flush(tester);
-    await tester.tap(find.byKey(const ValueKey('player-more-light-download')));
+    await tester.tap(
+      find.byKey(const ValueKey('player-more-light-download-row')),
+    );
     await tester.pump(const Duration(milliseconds: 400));
     await _flush(tester);
     // 面板退出与下载弹窗进入的动画有重叠窗口，退出动画在弹窗入场后收尾。
@@ -1180,7 +1278,9 @@ void main() {
     await tester.longPress(find.byKey(const Key('drama_card_gestures')));
     await tester.pump(const Duration(milliseconds: 300));
     await _flush(tester);
-    await tester.tap(find.byKey(const ValueKey('player-more-light-download')));
+    await tester.tap(
+      find.byKey(const ValueKey('player-more-light-download-row')),
+    );
     await tester.pump(const Duration(milliseconds: 400));
     await _flush(tester);
     await tester.pump(const Duration(milliseconds: 400));

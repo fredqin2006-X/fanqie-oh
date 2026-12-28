@@ -44,7 +44,7 @@ class PlayerPanelPreferences {
   /// 播放器音量是叠在系统音量之上的比例：1.0 就是「跟系统音量一样大」。
   /// 以前解除静音、换集、新建播放器一律回到 1.0，开了默认静音的用户一点
   /// 音量就先被拉到系统音量满档，再降到自己选的档位，耳朵受不了。现在
-  /// 用户选过的档位单独记住并落盘：解除静音和新播放器都回到这个档位。
+  /// 用户选过的常用档位单独记住并落盘。
   /// 没选过时，有声起播仍是 1.0，不改变从未调过音量的用户的行为；但从静音
   /// 解除时用 [firstUnmuteLevel]，不让第一次解除静音就是系统满音量。
   static const volumeLevelKey = 'player_volume_level';
@@ -52,21 +52,24 @@ class PlayerPanelPreferences {
   /// 从未选过档位时，解除静音落到的音量。
   static const firstUnmuteLevel = .5;
 
-  /// 低于它的档位不当作「要记住的音量」：拖到 0 的途中会经过极小值，
-  /// 记住它会让下次解除静音几乎没声音。
+  /// 低于它的档位仅用于本次会话，避免把拖到 0 途中经过的极小值存到下次启动。
   static const _minRememberedLevel = .05;
 
   static double _volumeLevel = 1;
   static bool _levelChosen = false;
   static Timer? _saveVolumeTimer;
 
-  /// 解除静音时应恢复的音量（不含静音态）。
+  // 控件重建、换集和解除静音都必须保留用户在本次会话选中的极低音量。
+  static double? _quietLevel;
+  static double get sessionVolumeLevel => _quietLevel ?? _volumeLevel;
+
+  /// 可持久化的非静音档位。
   static double get volumeLevel => _volumeLevel;
 
   /// 新播放器或换集时应下发的音量：静音为 0，否则是记住的档位。
-  static double get playbackVolume => _defaultMute ? 0 : _volumeLevel;
+  static double get playbackVolume => _defaultMute ? 0 : sessionVolumeLevel;
 
-  /// 启动时读入内存：起播路径直接读 [volumeLevel]，不在那里 await 读盘。
+  /// 启动时读入内存：起播路径直接读 [sessionVolumeLevel]，不在那里 await 读盘。
   static Future<void> loadVolumeLevel() async {
     try {
       final preferences = await SharedPreferences.getInstance();
@@ -89,7 +92,8 @@ class PlayerPanelPreferences {
       return;
     }
     _defaultMute = false;
-    if (level < _minRememberedLevel) return;
+    _quietLevel = level < _minRememberedLevel ? level : null;
+    if (_quietLevel != null) return;
     _remember(level);
   }
 
@@ -98,6 +102,7 @@ class PlayerPanelPreferences {
   /// 选过档位就回到那一档；从未选过时用 [firstUnmuteLevel] 并把它记成
   /// 当前档位，之后换集、新播放器都沿用它，不会又回到系统满音量。
   static double takeUnmuteLevel() {
+    if (_quietLevel != null) return _quietLevel!;
     if (!_levelChosen) _remember(firstUnmuteLevel);
     return _volumeLevel;
   }
@@ -121,6 +126,7 @@ class PlayerPanelPreferences {
   static void resetVolumeForTesting() {
     _saveVolumeTimer?.cancel();
     _saveVolumeTimer = null;
+    _quietLevel = null;
     _volumeLevel = 1;
     _levelChosen = false;
   }

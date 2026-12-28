@@ -42,7 +42,7 @@ class AiProbeService {
   }) async {
     await _settings.init();
     await _store.init();
-    final foreground = await AiRequestForeground.acquire();
+    final foreground = await AiRequestForeground.acquire(title: 'AI 连接测试');
     try {
       final started = DateTime.now();
       final requestId =
@@ -138,7 +138,8 @@ class AiProbeService {
       );
 
       if (failure != null) throw failure;
-      return capability!;
+      foreground.finish(capability!.ok ? '连接测试通过' : '连接测试失败');
+      return capability;
     } finally {
       await foreground.release();
     }

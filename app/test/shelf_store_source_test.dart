@@ -4,7 +4,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:hive_ce/hive.dart';
 
 import 'package:fqapp/models/media_item.dart';
-import 'package:fqapp/services/encrypted_hive.dart';
 import 'package:fqapp/services/shelf_store.dart';
 
 void main() {
@@ -75,7 +74,7 @@ void main() {
 
     test('fanqie records keep the old shape and survive a reopen', () async {
       await shelf.add(_item('123', title: '番茄书'));
-      final box = EncryptedHive.box<dynamic>(Hive, ShelfStore.boxName);
+      final box = Hive.box<dynamic>(ShelfStore.boxName);
       final raw = box.get('shelf_v1:book:123') as Map;
       expect(raw.containsKey('source'), isFalse);
       expect(raw.containsKey('intro'), isFalse);
@@ -174,7 +173,7 @@ void main() {
 }
 
 Future<void> _putRaw(String key, Map<String, Object> raw) async {
-  final box = EncryptedHive.box<dynamic>(Hive, ShelfStore.boxName);
+  final box = Hive.box<dynamic>(ShelfStore.boxName);
   await box.put(key, raw);
 }
 

@@ -19,8 +19,12 @@ import 'package:flutter_lucide/flutter_lucide.dart';
 
 import '../../../services/reader_preferences.dart';
 import '../../app_ui/app_ui_scope.dart';
+import '../../theme_backdrop.dart';
 import '../../wenku/wenku_ui.dart';
 import '../reader_theme.dart';
+import 'reader_panel_style.dart';
+
+export 'reader_panel_style.dart';
 
 /// 阅读设置面板里的取色来源：面板本身、点击区域编辑器等子界面共用当前
 /// 阅读预设，避免在浅色面板上残留写死的白色 / 黑色。
@@ -66,6 +70,7 @@ class ReaderSettingsSheetFrame extends StatelessWidget {
     this.actions = const [],
     this.maxHeightFactor = 0.82,
     this.onClose,
+    this.groupChildren = true,
   });
 
   final ReaderThemePreset preset;
@@ -74,6 +79,7 @@ class ReaderSettingsSheetFrame extends StatelessWidget {
   final Key scrollKey;
   final double maxHeightFactor;
   final List<Widget> children;
+  final bool groupChildren;
 
   /// 关闭前先执行：面板把尾随合并的最后一个值交给阅读页，避免关闭按钮
   /// 触发 pop 后、退出动画期间才 dispose 补发，导致这次保存漏掉终值。
@@ -87,62 +93,82 @@ class ReaderSettingsSheetFrame extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final style = ReaderPanelStyle.of(context, preset);
+    final panelCustomized =
+        ThemeContainerSurface.activeSpecOf(
+          context,
+          'panel',
+          enabled: !preset.isEink,
+        ) !=
+        null;
+    final topRadius = style.colors == null ? 22.0 : style.tokens.panelRadius;
     return ReaderSettingsTheme(
       preset: preset,
       child: _plainScope(
         // 墨水屏 / 高对比：玻璃透镜只会产生灰阶残影，统一退回轻量底板。
         child: Theme(
-          data: preset.theme(Theme.of(context)),
-          child: AnimatedContainer(
-            // 墨水屏：任何插值动画都会留残影，面板直接跳变。
-            duration: preset.isEink
-                ? Duration.zero
-                : const Duration(milliseconds: 160),
-            decoration: BoxDecoration(
-              color: preset.sheetColor,
-              borderRadius: const BorderRadius.vertical(
-                top: Radius.circular(22),
-              ),
-              border: Border(
-                top: BorderSide(
-                  color: preset.isDark
-                      ? Colors.white.withValues(alpha: 0.08)
-                      : Colors.black.withValues(alpha: 0.06),
-                  width: 0.8,
-                ),
-              ),
+          data: style.theme(Theme.of(context)),
+          child: ThemeContainerSurface(
+            slot: 'panel',
+            enabled: !preset.isEink,
+            surfaceColor: style.background,
+            borderRadius: BorderRadius.vertical(
+              top: Radius.circular(topRadius),
             ),
-            constraints: BoxConstraints(
-              maxHeight: MediaQuery.sizeOf(context).height * maxHeightFactor,
-            ),
-            child: Material(
-              type: MaterialType.transparency,
-              child: Padding(
-                padding: EdgeInsets.only(
-                  bottom:
-                      MediaQuery.viewInsetsOf(context).bottom +
-                      MediaQuery.paddingOf(context).bottom,
-                ),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    _header(context, preset),
-                    Flexible(
-                      child: body != null
-                          ? Padding(
-                              padding: const EdgeInsets.fromLTRB(0, 4, 0, 16),
-                              child: body,
-                            )
-                          : SingleChildScrollView(
-                              key: scrollKey,
-                              padding: const EdgeInsets.fromLTRB(0, 4, 0, 16),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.stretch,
-                                children: children,
+            child: AnimatedContainer(
+              key: const ValueKey('reader-panel-surface'),
+              // 墨水屏：任何插值动画都会留残影，面板直接跳变。
+              duration: preset.isEink
+                  ? Duration.zero
+                  : const Duration(milliseconds: 160),
+              decoration: panelCustomized
+                  ? BoxDecoration(
+                      color: Colors.transparent,
+                      borderRadius: BorderRadius.vertical(
+                        top: Radius.circular(topRadius),
+                      ),
+                      border: Border(
+                        top: BorderSide(color: style.line, width: .6),
+                      ),
+                    )
+                  : style.decoration(),
+              constraints: BoxConstraints(
+                maxHeight: MediaQuery.sizeOf(context).height * maxHeightFactor,
+              ),
+              child: Material(
+                type: MaterialType.transparency,
+                child: Padding(
+                  padding: EdgeInsets.only(
+                    bottom:
+                        MediaQuery.viewInsetsOf(context).bottom +
+                        MediaQuery.paddingOf(context).bottom,
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      _header(context, preset),
+                      Flexible(
+                        child: body != null
+                            ? Padding(
+                                padding: const EdgeInsets.fromLTRB(0, 4, 0, 16),
+                                child: body,
+                              )
+                            : SingleChildScrollView(
+                                key: scrollKey,
+                                padding: groupChildren
+                                    ? const EdgeInsets.fromLTRB(16, 4, 16, 16)
+                                    : const EdgeInsets.fromLTRB(0, 4, 0, 16),
+                                child: groupChildren
+                                    ? ReaderPanelSections(children: children)
+                                    : Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.stretch,
+                                        children: children,
+                                      ),
                               ),
-                            ),
-                    ),
-                  ],
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ),
@@ -174,22 +200,22 @@ class ReaderSettingsSheetFrame extends StatelessWidget {
           width: 36,
           height: 4,
           decoration: BoxDecoration(
-            color: preset.mutedTextColor.withValues(alpha: 0.25),
+            color: preset
+                .paletteOf(context)
+                .mutedTextColor
+                .withValues(alpha: 0.25),
             borderRadius: BorderRadius.circular(2),
           ),
         ),
         Padding(
-          padding: classic
-              ? const EdgeInsets.fromLTRB(20, 0, 8, 2)
-              : const EdgeInsets.fromLTRB(14, 0, 8, 4),
+          padding: const EdgeInsets.fromLTRB(16, 0, 8, 4),
           child: Row(
             children: [
-              if (!classic) const SizedBox(width: 2),
               Expanded(
                 child: Text(
                   title,
                   style: TextStyle(
-                    color: preset.textColor,
+                    color: preset.paletteOf(context).textColor,
                     fontSize: classic ? 19 : 18,
                     fontWeight: FontWeight.w600,
                   ),
@@ -203,7 +229,11 @@ class ReaderSettingsSheetFrame extends StatelessWidget {
                     onClose?.call();
                     Navigator.pop(context);
                   },
-                  icon: Icon(LucideIcons.x, size: 20, color: preset.textColor),
+                  icon: Icon(
+                    LucideIcons.x,
+                    size: 20,
+                    color: preset.paletteOf(context).textColor,
+                  ),
                 )
               else
                 GlassIconButton(
@@ -239,8 +269,7 @@ class ReaderSettingsFormLayout extends InheritedWidget {
           ?.compact ??
       false;
 
-  static double gutterOf(BuildContext context) =>
-      MediaQuery.sizeOf(context).width <= 360 ? 16 : 20;
+  static double gutterOf(BuildContext context) => ReaderPanelStyle.gutter;
 
   @override
   bool updateShouldNotify(ReaderSettingsFormLayout oldWidget) =>
@@ -264,7 +293,10 @@ class ReaderSettingsRow extends StatelessWidget {
     if (ReaderSettingsFormLayout.isCompact(context)) {
       final label = Text(
         this.label,
-        style: TextStyle(color: preset.textColor, fontSize: 14),
+        style: TextStyle(
+          color: preset.paletteOf(context).textColor,
+          fontSize: 14,
+        ),
       );
       return Padding(
         padding: EdgeInsets.symmetric(
@@ -304,20 +336,48 @@ class ReaderSettingsRow extends StatelessWidget {
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
       child: LayoutBuilder(
-        builder: (context, constraints) => Row(
-          crossAxisAlignment: CrossAxisAlignment.center,
-          children: [
-            SizedBox(
-              width: labelWidth.clamp(0.0, constraints.maxWidth * 0.35),
-              child: Text(
-                label,
-                style: TextStyle(color: preset.textColor, fontSize: 13),
+        builder: (context, constraints) {
+          // 标签右侧放不下整排 chip 时改成「标签在上、控件满行」：窄列里
+          // 折行会把最后一项甩到第二行，比统一换行更难读。「翻页」行
+          // 凑齐四种样式加滚动的五个 chip 就是这种情况（#524）。
+          final neededForChips = child is ReaderSettingsChipRow
+              ? (child as ReaderSettingsChipRow)._neededWidth(context)
+              : 0.0;
+          if (neededForChips > 0 &&
+              labelWidth + 12 + neededForChips > constraints.maxWidth) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  label,
+                  style: TextStyle(
+                    color: preset.paletteOf(context).textColor,
+                    fontSize: 13,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                child,
+              ],
+            );
+          }
+          return Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              SizedBox(
+                width: labelWidth.clamp(0.0, constraints.maxWidth * 0.35),
+                child: Text(
+                  label,
+                  style: TextStyle(
+                    color: preset.paletteOf(context).textColor,
+                    fontSize: 13,
+                  ),
+                ),
               ),
-            ),
-            const SizedBox(width: 12),
-            Expanded(child: child),
-          ],
-        ),
+              const SizedBox(width: 12),
+              Expanded(child: child),
+            ],
+          );
+        },
       ),
     );
   }
@@ -345,10 +405,10 @@ class ReaderSettingsChip extends StatelessWidget {
       textAlign: TextAlign.center,
       style: TextStyle(
         color: selected
-            ? preset.accentColor
+            ? preset.paletteOf(context).accentColor
             : compact
-            ? preset.textColor
-            : preset.mutedTextColor,
+            ? preset.paletteOf(context).textColor
+            : preset.paletteOf(context).mutedTextColor,
         fontSize: compact ? 13 : 12,
         fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
       ),
@@ -358,7 +418,7 @@ class ReaderSettingsChip extends StatelessWidget {
         context,
         selected: selected,
         onPressed: onTap,
-        tint: preset.panelColor,
+        tint: preset.paletteOf(context).panelColor,
         child: label,
       );
     }
@@ -379,11 +439,16 @@ class ReaderSettingsChip extends StatelessWidget {
                 child: DecoratedBox(
                   decoration: BoxDecoration(
                     color: selected
-                        ? preset.accentColor.withValues(alpha: 0.14)
-                        : preset.fieldColor,
+                        ? preset
+                              .paletteOf(context)
+                              .accentColor
+                              .withValues(alpha: 0.14)
+                        : preset.paletteOf(context).fieldColor,
                     borderRadius: BorderRadius.circular(10),
                     border: selected
-                        ? Border.all(color: preset.accentColor)
+                        ? Border.all(
+                            color: preset.paletteOf(context).accentColor,
+                          )
                         : null,
                   ),
                   child: Padding(
@@ -410,8 +475,8 @@ class ReaderSettingsChip extends StatelessWidget {
       button: true,
       child: Material(
         color: selected
-            ? preset.accentColor.withValues(alpha: 0.14)
-            : preset.fieldColor,
+            ? preset.paletteOf(context).accentColor.withValues(alpha: 0.14)
+            : preset.paletteOf(context).fieldColor,
         borderRadius: BorderRadius.circular(90),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
@@ -530,14 +595,14 @@ class ReaderSettingsSwitchRow extends StatelessWidget {
                 ? EdgeInsets.symmetric(
                     horizontal: ReaderSettingsFormLayout.gutterOf(context),
                   )
-                : const EdgeInsets.fromLTRB(16, 0, 8, 0),
+                : ReaderPanelStyle.rowPadding,
             child: Row(
               children: [
                 Expanded(
                   child: Text(
                     label,
                     style: TextStyle(
-                      color: preset.textColor,
+                      color: preset.paletteOf(context).textColor,
                       fontSize: compact ? 14 : 13,
                     ),
                   ),
@@ -554,34 +619,39 @@ class ReaderSettingsSwitchRow extends StatelessWidget {
                           thumbColor: WidgetStateProperty.resolveWith(
                             (states) => states.contains(WidgetState.selected)
                                 ? (preset.isDark
-                                      ? preset.backgroundColor
+                                      ? preset
+                                            .paletteOf(context)
+                                            .backgroundColor
                                       : Colors.white)
-                                : preset.mutedTextColor,
+                                : preset.paletteOf(context).mutedTextColor,
                           ),
                           trackColor: WidgetStateProperty.resolveWith(
                             (states) => states.contains(WidgetState.selected)
-                                ? preset.accentColor
-                                : preset.fieldColor,
+                                ? preset.paletteOf(context).accentColor
+                                : preset.paletteOf(context).fieldColor,
                           ),
                           trackOutlineColor: WidgetStateProperty.resolveWith(
                             (states) => states.contains(WidgetState.selected)
                                 ? Colors.transparent
-                                : preset.borderColor,
+                                : preset.paletteOf(context).borderColor,
                           ),
                           overlayColor: WidgetStatePropertyAll(
-                            preset.accentColor.withValues(alpha: 0.12),
+                            preset
+                                .paletteOf(context)
+                                .accentColor
+                                .withValues(alpha: 0.12),
                           ),
                         )
                       : GlassControls.toggle(
                           context,
                           value: value,
                           onChanged: update,
-                          accentColor: preset.accentColor,
-                          trackColor: preset.borderColor,
+                          accentColor: preset.paletteOf(context).accentColor,
+                          trackColor: preset.paletteOf(context).borderColor,
                           thumbColor: preset.isDark
-                              ? preset.textColor
+                              ? preset.paletteOf(context).textColor
                               : Colors.white,
-                          tint: preset.panelColor,
+                          tint: preset.paletteOf(context).panelColor,
                           plainFallback: true,
                         ),
                 ),
@@ -622,7 +692,7 @@ class ReaderSettingsStepper extends StatelessWidget {
         constraints: const BoxConstraints(maxWidth: 168),
         child: DecoratedBox(
           decoration: BoxDecoration(
-            color: preset.fieldColor,
+            color: preset.paletteOf(context).fieldColor,
             borderRadius: BorderRadius.circular(90),
           ),
           child: Row(
@@ -643,7 +713,7 @@ class ReaderSettingsStepper extends StatelessWidget {
                     value,
                     textAlign: TextAlign.center,
                     style: TextStyle(
-                      color: preset.accentColor,
+                      color: preset.paletteOf(context).accentColor,
                       fontSize: 13,
                       fontWeight: FontWeight.w600,
                       fontFeatures: const [FontFeature.tabularFigures()],
@@ -698,14 +768,18 @@ class ReaderSettingsNavRow extends StatelessWidget {
           child: Row(
             children: [
               if (icon != null) ...[
-                Icon(icon, size: 18, color: preset.mutedTextColor),
+                Icon(
+                  icon,
+                  size: 18,
+                  color: preset.paletteOf(context).mutedTextColor,
+                ),
                 const SizedBox(width: 8),
               ],
               Expanded(
                 child: Text(
                   label,
                   style: TextStyle(
-                    color: preset.textColor,
+                    color: preset.paletteOf(context).textColor,
                     fontSize: compact ? 14 : 13,
                   ),
                 ),
@@ -713,7 +787,7 @@ class ReaderSettingsNavRow extends StatelessWidget {
               Icon(
                 LucideIcons.chevron_right,
                 size: 18,
-                color: preset.mutedTextColor,
+                color: preset.paletteOf(context).mutedTextColor,
               ),
             ],
           ),
@@ -745,7 +819,7 @@ class ReaderSettingsSectionHeader extends StatelessWidget {
       child: Text(
         title,
         style: TextStyle(
-          color: preset.mutedTextColor,
+          color: preset.paletteOf(context).mutedTextColor,
           fontSize: 12,
           fontWeight: FontWeight.w600,
         ),
@@ -771,4 +845,91 @@ class ReaderSettingsDivider extends StatelessWidget {
       color: ReaderSettingsTheme.of(context).borderColor,
     ),
   );
+}
+
+/// Groups settings at their existing section boundaries. A card owns its
+/// controls while all row labels keep the same 16dp inset inside that card.
+class ReaderPanelSections extends StatelessWidget {
+  const ReaderPanelSections({
+    super.key,
+    required this.children,
+    this.transparent = false,
+  });
+
+  final List<Widget> children;
+  final bool transparent;
+
+  @override
+  Widget build(BuildContext context) {
+    final groups = <List<Widget>>[];
+    var current = <Widget>[];
+    void finish() {
+      if (current.isNotEmpty) groups.add(current);
+      current = <Widget>[];
+    }
+
+    for (final child in children) {
+      if (child is ReaderSettingsDivider) {
+        finish();
+      } else {
+        if (child is ReaderSettingsSectionHeader) finish();
+        current.add(child);
+      }
+    }
+    finish();
+    final preset = ReaderSettingsTheme.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        for (var i = 0; i < groups.length; i++) ...[
+          if (i > 0) const SizedBox(height: 12),
+          ReaderPanelCard(
+            preset: preset,
+            transparent: transparent,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              mainAxisSize: MainAxisSize.min,
+              children: groups[i],
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+}
+
+/// Shared field and popup geometry; the popup uses the same card surface as
+/// its sheet rather than Material's independently seeded menu color.
+class ReaderPanelDropdown<T> extends StatelessWidget {
+  const ReaderPanelDropdown({
+    super.key,
+    required this.label,
+    required this.value,
+    required this.items,
+    required this.onChanged,
+  });
+
+  final String label;
+  final T value;
+  final List<DropdownMenuItem<T>> items;
+  final ValueChanged<T?> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final style = ReaderPanelStyle.of(context, ReaderSettingsTheme.of(context));
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+      child: DropdownButtonFormField<T>(
+        initialValue: value,
+        isExpanded: true,
+        dropdownColor: style.surface,
+        borderRadius: BorderRadius.circular(style.tokens.panelRadius),
+        icon: const Icon(LucideIcons.chevron_down, size: 18),
+        decoration: InputDecoration(labelText: label),
+        items: items,
+        onChanged: onChanged,
+      ),
+    );
+  }
 }

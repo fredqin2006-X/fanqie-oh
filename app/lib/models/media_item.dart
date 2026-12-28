@@ -9,15 +9,6 @@ import 'dart:isolate';
 
 bool isVideoKind(String kind) => kind == 'video' || kind == 'manju';
 
-/// Runs [parseMediaItems] on a background isolate so deep recursive payload
-/// traversal never janks the UI thread.
-Future<List<MediaItem>> parseMediaItemsAsync(Map<String, dynamic> payload) =>
-    Isolate.run(() => parseMediaItems(payload));
-
-/// Runs [parseSearchTabs] on a background isolate.
-Future<List<SearchTab>> parseSearchTabsAsync(Map<String, dynamic> payload) =>
-    Isolate.run(() => parseSearchTabs(payload));
-
 /// Runs [parseDirectory] on a background isolate (large chapter lists).
 Future<List<List<Chapter>>> parseDirectoryAsync(Map<String, dynamic> payload) =>
     Isolate.run(() => parseDirectory(payload));
@@ -37,6 +28,10 @@ class MediaItem {
   final String badge;
   final String ep;
   final String kind; // 'book' | 'video' | 'manju' | 'manga' | 'audio'
+
+  /// 首页扁平卡片只出现在视频区块时保留来源，分页和快照恢复后仍可过滤。
+  /// 不改写 kind，区块归属本身不能证明这张卡可以播放。
+  final bool fromDramaCell;
 
   /// 榜单条目自带的在读人数，可能是裸数字（`"12345"`）或现成文案
   /// （`"286万人在读"`）。空串表示未知。
@@ -89,16 +84,34 @@ class MediaItem {
   /// 官方播放页信息层按它渲染声明行）。
   final bool aiGenerated;
 
+  /// 上游 `VideoContentType`（`content_type`）：1 = 真人短剧，
+  /// 1004 = 漫剧 / AI 仿真人短剧（上游二者共用 1004），1007 = 预约漫剧。
+  final int? contentType;
+
+  static const int contentTypeShortPlay = 1;
+  static const int contentTypeMotionComic = 1004;
+  static const int contentTypeUpcomingMotionComic = 1007;
+
+  /// 是否属于漫剧或 AI 生成剧目（`kind == 'manju'`、`aiGenerated` 或
+  /// `content_type == 1004 / 1007`）。
+  bool get isManjuOrAi =>
+      kind == 'manju' ||
+      aiGenerated ||
+      contentType == contentTypeMotionComic ||
+      contentType == contentTypeUpcomingMotionComic;
+
+  /// 是否属于可播放的真人短剧（视频类且非漫剧/AI）。
+  bool get isLiveActionDrama => isVideoKind(kind) && !isManjuOrAi;
+
   /// Server-authored pill copy (`style.episode_list_text`, e.g.
   /// 「观看完整漫剧·全153集」). The feed card's pill builds its own
   /// 「观看全集·N集」 from the episode count, so this is informational.
   final String episodeListText;
 
-  /// 数据源标识：`fanqie`（默认）或 `shuqi`。
+  /// 数据源标识：`fanqie`（默认）、`shuqi`、Legado `sourceKey` 或 WASM 插件 ID。
   ///
-  /// 书旗的 bookId 与番茄同为纯数字，光看 id 无法区分来源，所以来源必须随条目
-  /// 一起传递；否则点击书旗结果会被送到番茄详情页去查一本不存在的书。
-  /// 见 `models/shuqi_book.dart` 的 `shuqiSourceId`。
+  /// 不同书源的 bookId 可能相同，来源必须随条目一起传递；否则点击书架或搜索结果
+  /// 会进入另一个书源的同 ID 书籍。来源同时参与 ShelfIdentity 的稳定键。
   final String source;
 
   MediaItem({
@@ -109,6 +122,7 @@ class MediaItem {
     required this.badge,
     required this.ep,
     required this.kind,
+    this.fromDramaCell = false,
     this.readCount = '',
     this.creationStatus = -1,
     this.wordNumber = 0,
@@ -123,6 +137,7 @@ class MediaItem {
     this.recTags = const [],
     this.episodeListText = '',
     this.aiGenerated = false,
+    this.contentType,
     this.source = 'fanqie',
   });
 
@@ -135,6 +150,7 @@ class MediaItem {
   /// feed. Nullable fields cannot be cleared through this method, which is fine
   /// for its callers and keeps the signature free of sentinels.
   MediaItem copyWith({
+    bool? fromDramaCell,
     String? id,
     String? title,
     String? cover,
@@ -156,6 +172,7 @@ class MediaItem {
     List<MediaRecTag>? recTags,
     String? episodeListText,
     bool? aiGenerated,
+    int? contentType,
     String? source,
   }) => MediaItem(
     id: id ?? this.id,
@@ -165,6 +182,7 @@ class MediaItem {
     badge: badge ?? this.badge,
     ep: ep ?? this.ep,
     kind: kind ?? this.kind,
+    fromDramaCell: fromDramaCell ?? this.fromDramaCell,
     readCount: readCount ?? this.readCount,
     creationStatus: creationStatus ?? this.creationStatus,
     wordNumber: wordNumber ?? this.wordNumber,
@@ -179,6 +197,7 @@ class MediaItem {
     recTags: recTags ?? this.recTags,
     episodeListText: episodeListText ?? this.episodeListText,
     aiGenerated: aiGenerated ?? this.aiGenerated,
+    contentType: contentType ?? this.contentType,
     source: source ?? this.source,
   );
 
@@ -268,8 +287,8 @@ class MediaItem {
     // category_schema 里的 name 列表。style 骑在模板 cell 本体上。
     final followedCount =
         _asInt(item['followed_cnt']) ?? _asInt(bd['followed_cnt']) ?? 0;
-    final aiUsageType =
-        _asInt(item['ai_usage_type']) ?? _asInt(bd['ai_usage_type']) ?? 0;
+    final aiUsageType = _extractAiUsageType(item, bd);
+    final contentType = _extractContentType(item, bd);
     final styleInfo = _mapFrom(item['style']) ?? _mapFrom(bd['style']);
     final episodeListText =
         _firstString(styleInfo ?? const {}, ['episode_list_text']) ?? '';
@@ -372,6 +391,7 @@ class MediaItem {
       recTags: recTags,
       episodeListText: episodeListText,
       aiGenerated: aiUsageType > 0,
+      contentType: contentType,
     );
   }
 
@@ -485,9 +505,43 @@ class MediaItem {
     return false;
   }
 
+  static int? _extractContentType(
+    Map<String, dynamic> item,
+    Map<String, dynamic> bd,
+  ) {
+    final itemDetail = _mapFrom(item['video_detail']);
+    final bdDetail = _mapFrom(bd['video_detail']);
+    for (final map in [itemDetail, bdDetail, item, bd]) {
+      if (map == null) continue;
+      final value = _asInt(map['content_type']);
+      if (value != null && value != 0) return value;
+    }
+    return null;
+  }
+
+  static int _extractAiUsageType(
+    Map<String, dynamic> item,
+    Map<String, dynamic> bd,
+  ) {
+    final itemDetail = _mapFrom(item['video_detail']);
+    final bdDetail = _mapFrom(bd['video_detail']);
+    for (final map in [itemDetail, bdDetail, item, bd]) {
+      if (map == null) continue;
+      final value = _asInt(map['ai_usage_type']);
+      if (value != null && value > 0) return value;
+    }
+    return 0;
+  }
+
   // Note: 漫剧的类型证据与视频接口复用，见
   // .agents/notes/implemented/feature/2026-09-09-manju.md
   static bool _isManjuItem(Map<String, dynamic> item, Map<String, dynamic> bd) {
+    final contentType = _extractContentType(item, bd);
+    if (contentType == contentTypeMotionComic ||
+        contentType == contentTypeUpcomingMotionComic) {
+      return true;
+    }
+
     bool hasTag(dynamic value) {
       if (value is Map) return hasTag(value['text']);
       if (value is Iterable) return value.any(hasTag);
@@ -762,6 +816,8 @@ class Chapter {
   final String itemId;
   final String title;
   final String volumeName;
+  final int? wordCount;
+  final String tag;
 
   /// Chapter content version from the directory (`item_data_list[i].version`).
   ///
@@ -799,6 +855,8 @@ class Chapter {
     required this.title,
     required this.volumeName,
     this.version = '',
+    this.wordCount,
+    this.tag = '',
     this.trailer = false,
     this.highlight = false,
     this.disabled = false,
@@ -812,8 +870,13 @@ class Chapter {
     title: _entryTitle(m, index: index),
     volumeName: (m['volume_name'] ?? m['volumeName'] ?? '').toString(),
     version: (m['version'] ?? '').toString(),
+    wordCount: switch (_asInt(m['chapter_word_number'])) {
+      final count? when count >= 0 => count,
+      _ => null,
+    },
+    tag: (m['tag'] ?? '').toString(),
     // 目录行可能带同一批官方选集字段（见 [Episode.fromRaw]）。不在这里
-    // 读出来，`_withVersion` 和分卷归一化重建 Chapter 时「预告 / 不可播 /
+    // 读出来，`_withDirectoryMetadata` 和分卷归一化重建 Chapter 时「预告 / 不可播 /
     // 新」角标就全没了。
     trailer: _flag(m, const [
       'is_preview_material',
@@ -903,15 +966,33 @@ class Episode {
 class SearchTab {
   final String title;
   final List<MediaItem> items;
+  final List<SearchAuthor> authors;
   final bool? hasMore;
   final int? nextOffset;
 
   SearchTab({
     required this.title,
     required this.items,
+    this.authors = const [],
     this.hasMore,
     this.nextOffset,
   });
+}
+
+class SearchAuthor {
+  const SearchAuthor({
+    required this.id,
+    required this.name,
+    this.avatar = '',
+    this.representativeWorkTitle = '',
+    this.level = '',
+  });
+
+  final String id;
+  final String name;
+  final String avatar;
+  final String representativeWorkTitle;
+  final String level;
 }
 
 /// Parses the normalized directory payload into chapter lists grouped by
@@ -921,7 +1002,7 @@ class SearchTab {
 /// is merged in from the raw `item_data_list` in the same payload — see
 /// .agents/notes/implemented/feature/2026-09-11-reader-paragraph-bubble.md
 List<List<Chapter>> parseDirectory(Map<String, dynamic> payload) {
-  final versions = _directoryVersions(payload);
+  final metadata = _directoryMetadata(payload);
   final inner = _directoryInner(payload);
   if (inner is List) {
     final entries = _asMapList(inner);
@@ -931,7 +1012,7 @@ List<List<Chapter>> parseDirectory(Map<String, dynamic> payload) {
                 for (var i = 0; i < entries.length; i++)
                   Chapter.fromRaw(entries[i], index: i),
               ]
-              .map((chapter) => _withVersion(chapter, versions))
+              .map((chapter) => _withDirectoryMetadata(chapter, metadata))
               .where((chapter) => chapter.itemId.isNotEmpty)
               .toList();
       return chapters.isEmpty ? [] : [chapters];
@@ -953,6 +1034,7 @@ List<List<Chapter>> parseDirectory(Map<String, dynamic> payload) {
         final raw = rawChapters[i];
         final chapter = Chapter.fromRaw(raw, index: i);
         if (chapter.itemId.isEmpty) continue;
+        final enriched = _withDirectoryMetadata(chapter, metadata);
         chapters.add(
           Chapter(
             itemId: chapter.itemId,
@@ -960,7 +1042,9 @@ List<List<Chapter>> parseDirectory(Map<String, dynamic> payload) {
             volumeName: chapter.volumeName.isEmpty
                 ? volumeName
                 : chapter.volumeName,
-            version: _withVersion(chapter, versions).version,
+            version: enriched.version,
+            wordCount: enriched.wordCount,
+            tag: enriched.tag,
             trailer: chapter.trailer,
             highlight: chapter.highlight,
             disabled: chapter.disabled,
@@ -990,7 +1074,7 @@ List<List<Chapter>> parseDirectory(Map<String, dynamic> payload) {
             ? Episode.fromRaw(found.entries[i], index: i).toChapter()
             : Chapter.fromRaw(found.entries[i], index: i);
         if (chapter.itemId.isNotEmpty) {
-          chapters.add(_withVersion(chapter, versions));
+          chapters.add(_withDirectoryMetadata(chapter, metadata));
         }
       }
       if (chapters.isNotEmpty) volumes.add(chapters);
@@ -999,44 +1083,44 @@ List<List<Chapter>> parseDirectory(Map<String, dynamic> payload) {
   return volumes;
 }
 
-/// Fills in a chapter's missing `version` from the raw `item_data_list` of the
-/// same payload; the bridge-normalized entries omit it entirely.
-Chapter _withVersion(Chapter chapter, Map<String, String> versions) =>
-    chapter.version.isEmpty && versions[chapter.itemId]?.isNotEmpty == true
-    ? Chapter(
-        itemId: chapter.itemId,
-        title: chapter.title,
-        volumeName: chapter.volumeName,
-        version: versions[chapter.itemId]!,
-        trailer: chapter.trailer,
-        highlight: chapter.highlight,
-        disabled: chapter.disabled,
-        newlyUpdate: chapter.newlyUpdate,
-        vertical: chapter.vertical,
-        hasKnownIndex: chapter.hasKnownIndex,
-      )
-    : chapter;
+/// The bridge-normalized list omits chapter metadata. Merge by identity from
+/// the raw directory, including counts for chapters whose text is not cached.
+Chapter _withDirectoryMetadata(Chapter chapter, Map<String, Chapter> metadata) {
+  final raw = metadata[chapter.itemId];
+  if (raw == null) return chapter;
+  return Chapter(
+    itemId: chapter.itemId,
+    title: chapter.title,
+    volumeName: chapter.volumeName,
+    version: chapter.version.isEmpty ? raw.version : chapter.version,
+    wordCount: chapter.wordCount ?? raw.wordCount,
+    tag: chapter.tag.isEmpty ? raw.tag : chapter.tag,
+    trailer: chapter.trailer,
+    highlight: chapter.highlight,
+    disabled: chapter.disabled,
+    newlyUpdate: chapter.newlyUpdate,
+    vertical: chapter.vertical,
+    hasKnownIndex: chapter.hasKnownIndex,
+  );
+}
 
-/// Indexes `item_id → version` from the first raw `item_data_list` found in
-/// the payload. The normalized bridge chapters have no `version`, but the same
-/// response always also embeds the raw upstream list, which does.
-Map<String, String> _directoryVersions(dynamic value, [int depth = 0]) {
-  final versions = <String, String>{};
-  if (depth > 6 || value is! Map) return versions;
+Map<String, Chapter> _directoryMetadata(dynamic value, [int depth = 0]) {
+  if (depth > 6 || value is! Map) return {};
   final raw = value['item_data_list'];
-  if (raw is List) {
+  if (raw is List && raw.isNotEmpty) {
+    final result = <String, Chapter>{};
     for (final entry in raw) {
       if (entry is! Map) continue;
-      final id = (entry['item_id'] ?? entry['itemId'] ?? '').toString();
-      final version = (entry['version'] ?? '').toString();
-      if (id.isNotEmpty && version.isNotEmpty) versions[id] = version;
+      final map = Map<String, dynamic>.from(entry);
+      final id = _entryId(map);
+      if (id.isNotEmpty) result[id] = Chapter.fromRaw(map);
     }
-    if (versions.isNotEmpty) return versions;
+    return result;
   }
-  for (final child in value.values) {
-    if (child is Map) versions.addAll(_directoryVersions(child, depth + 1));
-  }
-  return versions;
+  return {
+    for (final child in value.values)
+      if (child is Map) ..._directoryMetadata(child, depth + 1),
+  };
 }
 
 /// Directory entries plus whether they came from the drama-shaped `episodes`
@@ -1097,10 +1181,16 @@ List<SearchTab> parseSearchTabs(Map<String, dynamic> payload, {int? tabType}) {
     final title = (requestedTitle ?? rawTab['title'] ?? '').toString();
     final rawItems = rawTab['data'];
     final items = <MediaItem>[];
+    final authors = <SearchAuthor>[];
     if (rawItems is List) {
       for (final rawItem in rawItems) {
         if (rawItem is! Map) continue;
         final item = Map<String, dynamic>.from(rawItem);
+        final author = _parseSearchAuthor(item);
+        if (author != null) {
+          authors.add(author);
+          continue;
+        }
         final videoData = item['video_data'];
         if (videoData is List && videoData.isNotEmpty) {
           for (final child in videoData) {
@@ -1137,6 +1227,7 @@ List<SearchTab> parseSearchTabs(Map<String, dynamic> payload, {int? tabType}) {
     return SearchTab(
       title: title,
       items: items,
+      authors: authors,
       hasMore: rawTab['has_more'] is bool ? rawTab['has_more'] as bool : null,
       nextOffset: _asInt(rawTab['next_offset']),
     );
@@ -1175,6 +1266,7 @@ List<SearchTab> separateManjuSearchTabs(List<SearchTab> tabs) {
         items: const {'短剧', '小说', '书籍', '漫画', '听书'}.contains(tab.title)
             ? tab.items.where((item) => item.kind != 'manju').toList()
             : tab.items,
+        authors: tab.authors,
         hasMore: tab.hasMore,
         nextOffset: tab.nextOffset,
       ),
@@ -1215,6 +1307,69 @@ const _searchMediaContentKeys = <String>[
   'author',
   'author_name',
 ];
+
+SearchAuthor? _parseSearchAuthor(Map<String, dynamic> item) {
+  if (_asInt(item['show_type']) != 132) return null;
+  final profiles = _asMapList(item['search_user_data']);
+  if (profiles == null) return null;
+
+  String text(Map<dynamic, dynamic> map, List<String> keys) {
+    for (final key in keys) {
+      final value = map[key];
+      final result = value?.toString().trim() ?? '';
+      if (result.isNotEmpty) return result;
+    }
+    return '';
+  }
+
+  for (final profile in profiles) {
+    if (!_flag(profile, const ['is_author'])) continue;
+    final id = text(profile, const ['user_id', 'user_id_str']);
+    if (id.isEmpty || id == '0') continue;
+    final name = text(profile, const ['user_name']);
+    final cardName = text(item, const ['cell_name']);
+    final displayName = name.isEmpty ? cardName : name;
+    if (displayName.isEmpty) continue;
+    final avatar = text(profile, const [
+      'expand_user_avatar',
+      'user_avatar',
+      'avatar',
+    ]);
+    final cardAvatar = text(item, const ['attach_picture']);
+    var featuredWork = text(item, const ['cell_abstract']);
+    if (featuredWork.startsWith('《') && featuredWork.endsWith('》')) {
+      featuredWork = featuredWork.substring(1, featuredWork.length - 1).trim();
+    }
+    var level = '';
+    final titleInfos = _asMapList(profile['user_title_infos']);
+    if (titleInfos != null) {
+      for (final info in titleInfos) {
+        final label = text(info, const ['title_text']);
+        if (label.isNotEmpty && _flag(info, const ['is_author_title'])) {
+          level = label;
+          break;
+        }
+      }
+      if (level.isEmpty) {
+        for (final info in titleInfos) {
+          final label = text(info, const ['title_text']);
+          if (label.isNotEmpty) {
+            level = label;
+            break;
+          }
+        }
+      }
+    }
+    return SearchAuthor(
+      id: id,
+      name: displayName,
+      avatar: avatar.isEmpty ? cardAvatar : avatar,
+      representativeWorkTitle: featuredWork,
+      level: level,
+    );
+  }
+  return null;
+}
 
 bool _isSearchMediaNode(Map<String, dynamic> item) {
   bool hasValue(Map<dynamic, dynamic> candidate, String key) {
@@ -1286,11 +1441,29 @@ List<MediaItem> parseMediaItems(Map<String, dynamic> payload, {String? kind}) {
           // 扁平卡则直接放在 `video_data[]` 上。这里把 detail 也提上来，让
           // `MediaItem.fromRaw` 只在一个平面里找字段。
           final detail = child['video_detail'];
+          final detailMap = detail is Map
+              ? Map<String, dynamic>.from(detail)
+              : const <String, dynamic>{};
+          final childMap = Map<String, dynamic>.from(child);
           final merged = Map<String, dynamic>.from(map)
-            ..addAll(
-              detail is Map ? Map<String, dynamic>.from(detail) : const {},
-            )
-            ..addAll(Map<String, dynamic>.from(child));
+            ..addAll(detailMap)
+            ..addAll(childMap);
+          // 防止 child 上空的/0 的 content_type 或 ai_usage_type 覆盖掉
+          // video_detail 里的真实类型标记（如 content_type=1004, ai_usage_type=1）。
+          final detailContentType = _asInt(detailMap['content_type']);
+          final childContentType = _asInt(childMap['content_type']);
+          if ((childContentType == null || childContentType == 0) &&
+              detailContentType != null &&
+              detailContentType != 0) {
+            merged['content_type'] = detailContentType;
+          }
+          final detailAiUsage = _asInt(detailMap['ai_usage_type']);
+          final childAiUsage = _asInt(childMap['ai_usage_type']);
+          if ((childAiUsage == null || childAiUsage <= 0) &&
+              detailAiUsage != null &&
+              detailAiUsage > 0) {
+            merged['ai_usage_type'] = detailAiUsage;
+          }
           add(merged);
         }
       }
@@ -1594,6 +1767,7 @@ extension MediaItemJson on MediaItem {
     'badge': badge,
     'ep': ep,
     'kind': kind,
+    if (fromDramaCell) 'fromDramaCell': true,
     // 书旗 bookId 与番茄同为纯数字，来源必须随条目一起落盘，否则恢复后会被
     // 当成番茄书。`fanqie` 省略，旧缓存数据保持原样。
     if (source != 'fanqie') 'source': source,
@@ -1610,6 +1784,7 @@ extension MediaItemJson on MediaItem {
     if (recTags.isNotEmpty) 'recTags': [for (final t in recTags) t.toJson()],
     if (episodeListText.isNotEmpty) 'episodeListText': episodeListText,
     if (aiGenerated) 'aiGenerated': true,
+    if (contentType != null) 'contentType': contentType,
     // The promotional badge must survive a round-trip; the keys reuse
     // [MediaTag.fromRaw]'s payload shape so both paths stay lossless.
     if (tag != null)
@@ -1636,6 +1811,7 @@ extension MediaItemJson on MediaItem {
       badge: field('badge'),
       ep: field('ep'),
       kind: kind,
+      fromDramaCell: map['fromDramaCell'] == true,
       // 旧数据没有 source：默认番茄。
       source: source.isEmpty ? 'fanqie' : source,
       wordNumber: _asInt(map['wordNumber']) ?? 0,
@@ -1662,6 +1838,7 @@ extension MediaItemJson on MediaItem {
       ],
       episodeListText: field('episodeListText'),
       aiGenerated: map['aiGenerated'] == true,
+      contentType: _asInt(map['contentType']),
     );
   }
 }

@@ -17,6 +17,7 @@ const int kChannelVideoEpisode = 8;
 const int kChannelVideoFeed = 16;
 const int kChannelRecent = 18;
 const int kChannelDynamicComic = 24;
+const int kChannelRealDrama = 26;
 const int kChannelFollow = 30;
 
 /// 一个服务端下发的频道。
@@ -41,6 +42,7 @@ class ChannelTab {
     '推荐' => kChannelVideoFeed,
     '看剧' => kChannelVideoEpisode,
     '漫剧' => kChannelDynamicComic,
+    '真人剧' => kChannelRealDrama,
     '最近' => kChannelRecent,
     '收藏' => kChannelFollow,
     _ => null,

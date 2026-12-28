@@ -12,16 +12,19 @@ import 'package:flutter/foundation.dart'
     show debugDefaultTargetPlatformOverride;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:flutter_test/flutter_test.dart';
 
 import 'package:fqapp/main.dart';
 import 'package:fqapp/models/homepage_page.dart';
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/pages/drama_page.dart';
+import 'package:fqapp/pages/home_page.dart';
 import 'package:fqapp/pages/home_provider.dart';
 import 'package:fqapp/services/app_theme.dart';
+import 'package:fqapp/services/startup_preferences.dart';
 import 'package:fqapp/widgets/dock_auto_hide.dart';
 import 'package:fqapp/widgets/shell_dock.dart';
+
+import 'support/flutter_test_compat.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -49,6 +52,33 @@ void main() {
         },
     searchLoader: (query, {int page = 1}) async => const [],
   );
+
+  testWidgets('从短剧启动后开启墨水屏会卸载视频流并首次挂载首页', (tester) async {
+    StartupPreferences.instance.defaultPage.value = StartupPage.drama;
+    addTearDown(StartupPreferences.instance.resetForTest);
+    addTearDown(() => einkModeNotifier.value = false);
+    addTearDown(() => dramaLightPageNotifier.value = false);
+    addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          homeProvider.overrideWith(() => notifier()),
+          dramaProvider.overrideWith(
+            () => notifier(initialTabIndex: dramaTabIndex),
+          ),
+        ],
+        child: MaterialApp(home: RootShell(backendStarter: () async {})),
+      ),
+    );
+    await tester.pump();
+    expect(find.byType(DramaPage), findsOneWidget);
+    expect(find.byType(HomePage, skipOffstage: false), findsNothing);
+    einkModeNotifier.value = true;
+    await tester.pumpAndSettle();
+    expect(find.byType(DramaPage, skipOffstage: false), findsNothing);
+    expect(find.byType(HomePage), findsOneWidget);
+    expect(tester.widget<ShellDock>(find.byType(ShellDock)).selectedIndex, 0);
+  });
 
   testWidgets('shell dock hides on scroll and a route pop brings it back', (
     tester,

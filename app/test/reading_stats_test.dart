@@ -3,6 +3,72 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/models/reading_stats.dart';
 
 void main() {
+  test('brief previews never create estimated minutes or rank entries', () {
+    final day = DateTime(2026, 12, 23);
+    final history = [
+      for (final kind in ['video', 'manju'])
+        {
+          'id': kind,
+          'kind': kind,
+          'time': day.millisecondsSinceEpoch,
+          'quickPreview': true,
+          'position': 2.0,
+        },
+    ];
+    final previews = ReadingStats.from(history: history, readTime: {});
+    expect(previews.dayMinutes, isEmpty);
+    expect(previews.rank, isEmpty);
+    expect(previews.streakDays(day), 0);
+
+    final mixed = ReadingStats.from(
+      history: [
+        ...history,
+        {'id': 'old', 'kind': 'video', 'time': day.millisecondsSinceEpoch},
+      ],
+      readTime: {
+        'video': {'2026-12-23': 120},
+      },
+    );
+    expect(
+      mixed.activityMinutesOn(day, ReadingActivity.watching),
+      2 + flatBookMinutes,
+    );
+    expect(mixed.totalMinutes, 2 + flatBookMinutes);
+    expect(mixed.rank.map((row) => row.entry['id']), ['old', 'video']);
+  });
+
+  test(
+    'weekly categories share measured, retained and estimated time with the heatmap',
+    () {
+      final day = DateTime(2026, 12, 23);
+      final time = day.millisecondsSinceEpoch;
+      final stats = ReadingStats.from(
+        history: [
+          {'id': 'same', 'kind': 'book', 'time': time},
+          {'id': 'same', 'kind': 'audio', 'time': time},
+          {'id': 'comic', 'kind': 'manga', 'time': time},
+          {'id': 'show', 'kind': 'manju', 'time': time},
+        ],
+        readTime: {
+          'same': {'2026-12-23': 120},
+          'audio:same': {'2026-12-23': 180},
+          'audio:removed': {'2026-12-23': 60},
+          'show': {'2026-12-23': 270},
+          'retained': {'2026-12-23': 90},
+        },
+        readTimeKinds: {'retained': 'video'},
+      );
+      expect(
+        stats.activityMinutesOn(day, ReadingActivity.reading),
+        2 + flatBookMinutes,
+      );
+      expect(stats.activityMinutesOn(day, ReadingActivity.listening), 4);
+      expect(stats.activityMinutesOn(day, ReadingActivity.watching), 6);
+      expect(stats.minutesOn(day), 12 + flatBookMinutes);
+      expect(stats.weekMinutes(day), stats.minutesOn(day));
+    },
+  );
+
   test('heatmap columns follow calendar weeks for every selected weekday', () {
     for (var day = 1; day <= 7; day++) {
       final selected = DateTime(2026, 9, day);
@@ -85,6 +151,101 @@ void main() {
     );
     expect(stats.rank.map((item) => item.title), ['第一次', '另一本']);
   });
+
+  test(
+    'rank filtering and sorting preserve measured values and source identity',
+    () {
+      final stats = ReadingStats.from(
+        history: [
+          {
+            'id': '42',
+            'bookId': '42',
+            'title': '同名书',
+            'author': '甲作者',
+            'source': 'fanqie',
+            'kind': 'book',
+            'time': DateTime(2026, 1, 2).millisecondsSinceEpoch,
+          },
+          {
+            'id': 'shuqi:42',
+            'bookId': 'shuqi:42',
+            'contentId': '42',
+            'title': '同名书',
+            'author': '乙作者',
+            'source': 'shuqi',
+            'kind': 'book',
+            'time': DateTime(2026, 1, 3).millisecondsSinceEpoch,
+          },
+          {
+            'id': 'other',
+            'bookId': 'other',
+            'title': 'Alpha',
+            'author': '丙作者',
+            'source': 'fanqie',
+            'kind': 'book',
+            'time': DateTime(2026, 1, 1).millisecondsSinceEpoch,
+          },
+        ],
+        readTime: {
+          '42': {'2026-1-2': 1200},
+          'shuqi:42': {'2026-1-3': 600},
+          'other': {'2026-1-1': 1800},
+        },
+      );
+
+      final sameTitle = filterAndSortReadingRank(
+        stats.rank,
+        query: '  同名书  ',
+        sort: ReadingRankSort.title,
+      );
+      expect(sameTitle, hasLength(2));
+      expect(sameTitle.map((item) => item.minutes), [20, 10]);
+      expect(sameTitle.map((item) => item.entry['source']), [
+        'fanqie',
+        'shuqi',
+      ]);
+      expect(sameTitle.map((item) => item.entry['id']), ['42', 'shuqi:42']);
+      expect(
+        filterAndSortReadingRank(stats.rank, query: '乙作者').single.entry['id'],
+        'shuqi:42',
+      );
+      expect(
+        filterAndSortReadingRank(
+          stats.rank,
+          query: '书旗',
+        ).single.entry['source'],
+        'shuqi',
+      );
+
+      expect(
+        filterAndSortReadingRank(
+          stats.rank,
+          sort: ReadingRankSort.duration,
+        ).map((item) => item.title),
+        ['Alpha', '同名书', '同名书'],
+      );
+      expect(
+        filterAndSortReadingRank(
+          stats.rank,
+          sort: ReadingRankSort.recent,
+        ).map((item) => item.entry['id']),
+        ['shuqi:42', '42', 'other'],
+      );
+      expect(
+        filterAndSortReadingRank(
+          stats.rank,
+          sort: ReadingRankSort.title,
+        ).map((item) => item.entry['id']),
+        ['other', '42', 'shuqi:42'],
+      );
+
+      // Search is literal, so an invalid regular-expression fragment is safe.
+      expect(filterAndSortReadingRank(stats.rank, query: '['), isEmpty);
+      expect(filterAndSortReadingRank(stats.rank, query: 'missing'), isEmpty);
+      expect(filterAndSortReadingRank(stats.rank, query: '   '), hasLength(3));
+      expect(ReadingRankSort.fromValue('unexpected'), ReadingRankSort.duration);
+    },
+  );
 
   test('read time without history keeps its content id and kind', () {
     final stats = ReadingStats.from(

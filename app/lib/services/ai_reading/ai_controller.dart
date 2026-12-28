@@ -11,6 +11,7 @@ import 'ai_coordinator.dart';
 import 'ai_display_composition.dart';
 import 'ai_feedback.dart';
 import 'ai_models.dart';
+import 'ai_reader_comments.dart';
 import 'ai_request_foreground.dart';
 import 'ai_settings.dart';
 import 'ai_store.dart';
@@ -39,15 +40,6 @@ class AiChapterView {
   final String? lastError;
 
   bool get hasCache => composition.formal != null;
-  int get editCount => composition.formal?.edits.length ?? 0;
-  int get visibleCount =>
-      _visibleCount(composition.formal, composition.skippedByProtection) +
-      composition.approvedCount;
-
-  static int _visibleCount(AiFormalCacheEntry? formal, int skipped) {
-    final total = formal?.edits.length ?? 0;
-    return (total - skipped).clamp(0, total);
-  }
 }
 
 /// Process-wide facade used by the reader, settings pages and backup.
@@ -63,7 +55,6 @@ class AiReadingController extends ChangeNotifier {
   final _store = AiStore.instance;
   final _composition = AiDisplayComposition.instance;
   final _coordinator = AiCoordinator.instance;
-  final _budget = AiBudgetService.instance;
 
   bool _initialized = false;
   Future<void>? _initFuture;
@@ -119,15 +110,15 @@ class AiReadingController extends ChangeNotifier {
 
   AiSettingsStore get settings => _settings;
   AiStore get store => _store;
-  AiBudgetService get budget => _budget;
 
   bool get isReady =>
       _initialized && _settings.isAvailable && _store.isAvailable;
-  String? get unavailableReason => _settings.status ?? _store.status;
 
   Future<void> init() {
     if (_initialized) return Future.value();
-    return _initFuture ??= _init();
+    return _initFuture ??= _init().whenComplete(() {
+      if (!_initialized) _initFuture = null;
+    });
   }
 
   Future<void> _init() async {
@@ -142,10 +133,14 @@ class AiReadingController extends ChangeNotifier {
     } catch (_) {
       // Retention cleanup must never block reading.
     }
-    _initialized = true;
+    _initialized = _settings.isAvailable && _store.isAvailable;
+    _settings.removeListener(_onSettingsChanged);
     _settings.addListener(_onSettingsChanged);
+    AiFeedbackService.instance.removeListener(_onSettingsChanged);
     AiFeedbackService.instance.addListener(_onSettingsChanged);
-    notifyListeners();
+    // Views composed before startup completed may still use default settings
+    // or have missed an existing formal result. Refresh them once.
+    _onSettingsChanged();
   }
 
   void _onSettingsChanged() {
@@ -189,6 +184,8 @@ class AiReadingController extends ChangeNotifier {
     int? previewSourceStart,
     int? previewSourceEnd,
     TextReplacementEngine? replacementEngine,
+    TextReplacementContext? replacementContext,
+    TextReplacementTarget replacementTarget = TextReplacementTarget.content,
   }) async {
     // Reading never waits for AI storage. The app boot and settings pages
     // start [init]; before it finishes, compose with defaults and re-render
@@ -197,24 +194,36 @@ class AiReadingController extends ChangeNotifier {
       content,
       chapterTitle,
     );
-    final effective = _settings.resolve(bookId);
-    final config = AiCompositionConfig(
-      aiRequestEnabled: effective.enabled,
-      displayMode: effective.displayMode,
-      temporaryOriginal: temporaryOriginal,
-      previewSourceStart: previewSourceStart,
-      previewSourceEnd: previewSourceEnd,
-    );
-    final composition = await _composition.compose(
-      bookId: bookId,
-      chapterId: chapterId,
-      chapterTitle: chapterTitle,
-      content: content,
-      snapshot: snapshot,
-      customSnapshot: customSnapshot,
-      config: config,
-      replacementEngine: replacementEngine,
-    );
+    // A reader still loading this chapter ignores change notifications.
+    // If init finished during composition, retry once before publishing a
+    // stale display revision. Never wait for storage on the cold path.
+    AiEffectiveSettings effective;
+    AiCompositionConfig config;
+    AiCompositionResult composition;
+    bool startedReady;
+    do {
+      startedReady = _initialized;
+      effective = _settings.resolve(bookId);
+      config = AiCompositionConfig(
+        aiRequestEnabled: effective.enabled,
+        displayMode: effective.displayMode,
+        temporaryOriginal: temporaryOriginal,
+        previewSourceStart: previewSourceStart,
+        previewSourceEnd: previewSourceEnd,
+      );
+      composition = await _composition.compose(
+        bookId: bookId,
+        chapterId: chapterId,
+        chapterTitle: chapterTitle,
+        content: content,
+        snapshot: snapshot,
+        customSnapshot: customSnapshot,
+        config: config,
+        replacementEngine: replacementEngine,
+        replacementContext: replacementContext,
+        replacementTarget: replacementTarget,
+      );
+    } while (!startedReady && _initialized);
     final formal = composition.formal;
     if (formal != null) {
       final recorded = '$bookId\u0000$chapterId\u0000${formal.canonicalHash}';
@@ -257,7 +266,7 @@ class AiReadingController extends ChangeNotifier {
       status: label,
       aiEnabled: effective.enabled,
       consent:
-          _settings.device.cloudConsent && !_settings.device.deviceDisabled,
+          _settings.device.hasCloudConsent && !_settings.device.deviceDisabled,
       lastError: status.error ?? composition.error,
     );
   }
@@ -270,7 +279,8 @@ class AiReadingController extends ChangeNotifier {
   }) {
     if (!effective.enabled) return 'AI 阅读优化已关闭';
     if (_settings.device.deviceDisabled) return '本机已停用 AI 请求';
-    if (!_settings.device.cloudConsent) return '需要同意云端正文传输';
+    final consentBlocked = _settings.device.cloudConsentBlockedReason;
+    if (consentBlocked != null) return consentBlocked;
     if (status.running) return '校对中';
     if (status.error != null) return '失败，显示原文';
     if (config.effectiveMode == AiDisplayMode.original) {
@@ -283,11 +293,21 @@ class AiReadingController extends ChangeNotifier {
     }
     if (composition.formal != null) {
       if (composition.formal!.edits.isEmpty) return '本章无需修改';
-      final visible =
-          composition.formal!.edits.length -
-          composition.skippedByProtection +
-          composition.approvedCount;
-      if (visible <= 0) return '修改均被锁定跳过';
+      // 最终可见数只认实际应用后的 spans：回放阶段剔除的已认可修改不会重复
+      // 计入，展示层回退到原文时也不应报告有修改被应用。
+      final visible = composition.applied?.spans.length ?? 0;
+      final dropped = composition.guardDroppedEdits.length;
+      if (visible <= 0) {
+        final failure = composition.error;
+        if (failure != null && failure.trim().isNotEmpty) return failure;
+        if (dropped > 0) {
+          return composition.skippedByProtection > 0
+              ? '修改未通过校验或被锁定跳过'
+              : '修改未通过校验，已显示原文';
+        }
+        return '修改均被锁定跳过';
+      }
+      if (dropped > 0) return '已应用 $visible 处修改，$dropped 处未通过校验';
       return '已应用 $visible 处修改';
     }
     return '未校对';
@@ -306,6 +326,14 @@ class AiReadingController extends ChangeNotifier {
     bool forceRefresh = false,
     bool automatic = false,
     bool confirmedOverBudget = false,
+    // 本章读者留言：由程序整理的数据，只作为参考交给模型，不当作指令。
+    List<AiReaderComment>? comments,
+    // 读者留言的惰性加载器：只有确实要发起模型请求时（已开启、已同意、
+    // 缓存未命中）才会调用，被门禁拦下或命中缓存的路径不会碰段评接口。
+    Future<List<AiReaderComment>> Function()? commentsLoader,
+    // 外部停止信号（如整本校对的停止按钮）：直接透传给 coordinator，
+    // 不依赖调用方经 [cancelChapterRequest] 间接取消。
+    Future<void>? cancelTrigger,
   }) async {
     if (!_initialized) return null;
     await init();
@@ -342,6 +370,9 @@ class AiReadingController extends ChangeNotifier {
         forceRefresh: true,
         automatic: automatic,
         confirmedOverBudget: confirmedOverBudget,
+        comments: comments,
+        commentsLoader: commentsLoader,
+        cancelTrigger: cancelTrigger,
       );
     }
     final future = _runRequest(
@@ -354,6 +385,9 @@ class AiReadingController extends ChangeNotifier {
       forceRefresh: forceRefresh,
       automatic: automatic,
       confirmedOverBudget: confirmedOverBudget,
+      comments: comments,
+      commentsLoader: commentsLoader,
+      cancelTrigger: cancelTrigger,
     );
     _inflight[key] = future;
     try {
@@ -373,11 +407,14 @@ class AiReadingController extends ChangeNotifier {
     required bool forceRefresh,
     required bool automatic,
     required bool confirmedOverBudget,
+    List<AiReaderComment>? comments,
+    Future<List<AiReaderComment>> Function()? commentsLoader,
+    Future<void>? cancelTrigger,
   }) async {
     final key = _chapterKey(bookId, chapterId);
     final effective = _settings.resolve(bookId);
     if (!effective.enabled) return null;
-    if (!_settings.device.cloudConsent || _settings.device.deviceDisabled) {
+    if (!_settings.device.hasCloudConsent || _settings.device.deviceDisabled) {
       return null;
     }
     _status[key] = AiChapterRunStatus.running();
@@ -394,16 +431,15 @@ class AiReadingController extends ChangeNotifier {
     final progress = progressFor(bookId, chapterId);
     progress.value = null;
     notifyListeners();
-    var notificationText = '';
-    void updateNotification(String text) {
-      if (notificationText == text) return;
-      notificationText = text;
-      unawaited(AiRequestForeground.updateNotification(text));
-    }
-
-    updateNotification('正在连接模型…');
     final cancellation = Completer<void>();
     _cancels[key] = cancellation;
+    final externalCancel = cancelTrigger?.then<void>(
+      (_) {},
+      onError: (Object _, StackTrace _) {},
+    );
+    final abortSignal = externalCancel == null
+        ? cancellation.future
+        : Future.any<void>([cancellation.future, externalCancel]);
     try {
       final result = await _coordinator.runFormal(
         bookId: bookId,
@@ -414,35 +450,21 @@ class AiReadingController extends ChangeNotifier {
         forceRefresh: forceRefresh,
         automatic: automatic,
         confirmedOverBudget: confirmedOverBudget,
-        cancelTrigger: cancellation.future,
+        comments: comments,
+        commentsLoader: commentsLoader,
+        cancelTrigger: abortSignal,
         onState: (state) {
           final current = _status[key];
           if (current == null) return;
           _status[key] = current.copyWith(running: true, state: state);
-          final status = switch (state) {
-            AiRunState.running => '正在连接模型…',
-            AiRunState.validating => '正在校验修改…',
-            AiRunState.repairing => '正在重试校对…',
-            AiRunState.cancelled => '正在停止…',
-            _ => null,
-          };
-          if (status != null) updateNotification(status);
           notifyListeners();
         },
         onProgress: (value) {
           progress.value = value;
-          updateNotification(
-            value.contentChars == 0 && value.reasoningChars > 0
-                ? '正在思考…'
-                : value.contentChars > 0
-                ? '正在生成修改…'
-                : '正在连接模型…',
-          );
         },
         onNotice: (message) {
           progress.value = (progress.value ?? const AiStreamProgress())
               .copyWith(notice: message);
-          updateNotification('思考用尽输出，正在重试');
         },
       );
       _status[key] = AiChapterRunStatus(
@@ -576,7 +598,6 @@ class AiReadingController extends ChangeNotifier {
   /// the provider may still have received it, so the request ledger keeps the
   /// usage as unknown rather than pretending it never happened.
   void cancelChapterRequest(String bookId, String chapterId) {
-    unawaited(AiRequestForeground.updateNotification('正在停止…'));
     final cancel = _cancels.remove(_chapterKey(bookId, chapterId));
     if (cancel != null && !cancel.isCompleted) cancel.complete();
   }
@@ -595,6 +616,10 @@ class AiReadingController extends ChangeNotifier {
     required ChapterContent nextContent,
     String? nextChapterVersion,
     required double chapterProgress,
+    // 预取章节的读者留言，使预取结果与按需请求一致。
+    List<AiReaderComment>? comments,
+    // 读者留言的惰性加载器：只有全部门禁与正式缓存检查都通过后才会调用。
+    Future<List<AiReaderComment>> Function()? commentsLoader,
   }) async {
     if (!_initialized) return;
     final epoch = _prefetchEpoch;
@@ -604,7 +629,7 @@ class AiReadingController extends ChangeNotifier {
     final effective = _settings.resolve(bookId);
     if (!effective.enabled || !effective.prefetchEnabled) return;
     if (effective.displayMode != AiDisplayMode.aiOptimized) return;
-    if (!_settings.device.cloudConsent || _settings.device.deviceDisabled) {
+    if (!_settings.device.hasCloudConsent || _settings.device.deviceDisabled) {
       return;
     }
     if (chapterProgress < effective.prefetchTriggerRatio) return;
@@ -650,19 +675,9 @@ class AiReadingController extends ChangeNotifier {
       content: nextContent,
       chapterVersion: nextChapterVersion,
       automatic: true,
+      comments: comments,
+      commentsLoader: commentsLoader,
     );
-  }
-
-  Future<void> setDisplayMode(String bookId, AiDisplayMode mode) async {
-    final overrides = _settings.bookOverrides(bookId);
-    if (overrides.containsKey('displayMode')) {
-      await _settings.setBookOverride(bookId, 'displayMode', mode.name);
-    } else {
-      await _settings.saveGlobal(_settings.global.copyWith(displayMode: mode));
-    }
-    _invalidateDisplays();
-    revision++;
-    notifyListeners();
   }
 
   Future<void> setBookDisplayMode(String bookId, AiDisplayMode? mode) async {
@@ -670,19 +685,6 @@ class AiReadingController extends ChangeNotifier {
       await _settings.clearBookOverride(bookId, 'displayMode');
     } else {
       await _settings.setBookOverride(bookId, 'displayMode', mode.name);
-    }
-    _invalidateDisplays();
-    revision++;
-    notifyListeners();
-  }
-
-  Future<void> setEnabled(String bookId, bool enabled) async {
-    if (!enabled) cancelPrefetch();
-    final overrides = _settings.bookOverrides(bookId);
-    if (overrides.containsKey('enabled')) {
-      await _settings.setBookOverride(bookId, 'enabled', enabled);
-    } else {
-      await _settings.saveGlobal(_settings.global.copyWith(enabled: enabled));
     }
     _invalidateDisplays();
     revision++;

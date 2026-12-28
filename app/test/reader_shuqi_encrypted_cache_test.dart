@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -9,10 +10,8 @@ import 'package:fqapp/pages/reader_page.dart';
 import 'package:fqapp/services/app_theme_style.dart';
 import 'package:fqapp/services/chapter_cache_store.dart';
 import 'package:fqapp/services/chapter_text_formatter.dart';
-import 'package:fqapp/services/encrypted_hive.dart';
 import 'package:fqapp/services/reader_device.dart';
 import 'package:fqapp/services/reader_full_search.dart';
-import 'package:fqapp/services/secure_key_provider.dart';
 import 'package:fqapp/services/text_replacement_store.dart';
 import 'package:fqapp/widgets/reader/reader_full_search_panel.dart';
 
@@ -70,7 +69,8 @@ Future<ReaderFullSearchPanel> _mountSearch(
     await _unmount(tester);
     style.dispose();
   });
-  await tester.pumpWidget(
+  await pumpReaderWidget(
+    tester,
     AppUiHost(
       store: style,
       home: ReaderPage(
@@ -94,17 +94,17 @@ Future<ReaderFullSearchPanel> _mountSearch(
         .textContaining(_body('0'), findRichText: true)
         .evaluate()
         .isNotEmpty,
-    reason: 'The real reader must finish loading the first encrypted chapter',
+    reason: 'The real reader must finish loading the first cached chapter',
   );
-  await tester.pumpAndSettle();
+  await pumpReaderAndSettle(tester);
   await tester.tapAt(
     tester.getRect(find.byKey(const ValueKey('reader-page-surface'))).center,
   );
-  await tester.pumpAndSettle();
+  await pumpReaderAndSettle(tester);
   await tester.tap(find.byKey(const ValueKey('reader-classic-more')));
-  await tester.pumpAndSettle();
+  await pumpReaderAndSettle(tester);
   await tester.tap(find.byKey(const ValueKey('classic-reader-full-search')));
-  await tester.pumpAndSettle();
+  await pumpReaderAndSettle(tester);
   return tester.widget<ReaderFullSearchPanel>(
     find.byType(ReaderFullSearchPanel),
   );
@@ -139,8 +139,8 @@ Future<void> _search(
 }
 
 Future<void> _unmount(WidgetTester tester) async {
-  await tester.pumpWidget(const SizedBox.shrink());
-  await tester.pumpAndSettle();
+  await pumpReaderWidget(tester, const SizedBox.shrink());
+  await pumpReaderAndSettle(tester);
 }
 
 void _expectCatalogue(CachedBook? book) {
@@ -159,20 +159,16 @@ void _expectCatalogue(CachedBook? book) {
 
 void main() {
   late Directory directory;
-  late InMemorySecureKeyStorage storage;
-  late SecureKeyProvider keys;
   late ChapterCacheStore store;
   late Zone ioZone;
 
   setUp(() async {
     directory = await Directory.systemTemp.createTemp(
-      'reader-shuqi-encrypted-',
+      'reader-shuqi-plaintext-',
     );
     Hive.init(directory.path);
-    storage = InMemorySecureKeyStorage();
-    keys = SecureKeyProvider(storage: storage);
     ioZone = Zone.current;
-    store = _RealIoChapterCacheStore(ioZone, keys);
+    store = _RealIoChapterCacheStore(ioZone);
   });
 
   tearDown(() async {
@@ -181,7 +177,7 @@ void main() {
   });
 
   testWidgets(
-    'Shuqi reader persists eight encrypted chapters and reopens offline with isolated metadata',
+    'Shuqi reader persists eight plaintext chapters and reopens offline with isolated metadata',
     (tester) async {
       const foreignBody = 'FANQIE-ONLY-BODY';
       final foreignBook = CachedBook(
@@ -231,7 +227,7 @@ void main() {
       expect(
         _callCounts(calls),
         {for (final c in _chapters) c.itemId: 1},
-        reason: 'The five-entry memory cache must fall back to encrypted disk',
+        reason: 'The five-entry memory cache must fall back to plaintext disk',
       );
       await tester.runAsync(() async {
         expect(await store.cachedChapterIds(_shuqiId), {
@@ -257,51 +253,38 @@ void main() {
       await _unmount(tester);
       await tester.runAsync(() async {
         await Hive.close();
-        expect(await Hive.boxExists('chapter_cache_v1'), isFalse);
-        expect(await Hive.boxExists('chapter_cache_catalog_v1'), isFalse);
-        expect(
-          await Hive.boxExists(
-            EncryptedHive.encryptedBoxName('chapter_cache_v1'),
-          ),
-          isTrue,
-        );
-        expect(
-          await Hive.boxExists(
-            EncryptedHive.encryptedBoxName('chapter_cache_catalog_v1'),
-          ),
-          isTrue,
-        );
+        expect(await Hive.boxExists('chapter_cache_v1_enc'), isFalse);
+        expect(await Hive.boxExists('chapter_cache_catalog_v1_enc'), isFalse);
+        expect(await Hive.boxExists('chapter_cache_v1'), isTrue);
+        expect(await Hive.boxExists('chapter_cache_catalog_v1'), isTrue);
         final files = directory.listSync().whereType<File>().where((file) {
           final name = file.uri.pathSegments.last;
           return name.startsWith('chapter_cache_') && name.endsWith('.hive');
         }).toList();
         expect(files, hasLength(2));
-        for (final file in files) {
-          final bytes = String.fromCharCodes(file.readAsBytesSync());
-          for (final chapter in _chapters) {
-            expect(
-              bytes,
-              isNot(contains(_body(chapter.itemId))),
-              reason: 'Chapter plaintext leaked into ${file.path}',
-            );
-          }
-          expect(
-            bytes,
-            isNot(contains(_cover)),
-            reason: 'Source catalogue metadata leaked into ${file.path}',
-          );
-          expect(bytes, isNot(contains(foreignBody)));
+        final bodyFile = files.singleWhere(
+          (file) => file.path.endsWith('chapter_cache_v1.hive'),
+        );
+        final bodyBytes = utf8.decode(
+          bodyFile.readAsBytesSync(),
+          allowMalformed: true,
+        );
+        for (final chapter in _chapters) {
+          expect(bodyBytes, contains(_body(chapter.itemId)));
         }
+        expect(bodyBytes, contains(foreignBody));
+        final catalogueFile = files.singleWhere(
+          (file) => file.path.endsWith('chapter_cache_catalog_v1.hive'),
+        );
+        expect(
+          utf8.decode(catalogueFile.readAsBytesSync(), allowMalformed: true),
+          contains(_cover),
+        );
       });
 
-      // A fresh provider reloads the same persisted keys, and a fresh ReaderPage
+      // A fresh store reloads the persisted plaintext, and a fresh ReaderPage
       // has no in-memory chapter texts or coalesced requests from the first run.
-      final reopened = ioZone.run(
-        () => _RealIoChapterCacheStore(
-          ioZone,
-          SecureKeyProvider(storage: storage),
-        ),
-      );
+      final reopened = ioZone.run(() => _RealIoChapterCacheStore(ioZone));
       final offlineCalls = <String>[];
       final reopenedPanel = await _mountSearch(
         tester,
@@ -381,9 +364,7 @@ void main() {
       await _unmount(tester);
       await tester.runAsync(() async {
         await Hive.close();
-        final reopened = ChapterCacheStore(
-          keys: SecureKeyProvider(storage: storage),
-        );
+        final reopened = ChapterCacheStore();
         expect(await reopened.cachedChapterIds(_shuqiId), {
           for (final c in _chapters) c.itemId,
         });
@@ -402,8 +383,7 @@ void main() {
 /// Merely yielding IO between frames leaves Hive's deferred flush on the fake
 /// clock, which makes closing and reopening a cache deadlock in runAsync.
 class _RealIoChapterCacheStore extends ChapterCacheStore {
-  _RealIoChapterCacheStore(this.ioZone, SecureKeyProvider keys)
-    : super(keys: keys);
+  _RealIoChapterCacheStore(this.ioZone);
 
   final Zone ioZone;
 
@@ -416,6 +396,12 @@ class _RealIoChapterCacheStore extends ChapterCacheStore {
       ioZone.run(() => super.saveBook(book));
 
   @override
+  Future<bool> saveBookIfCurrent(
+    CachedBook book, {
+    required ChapterCacheWriteToken token,
+  }) => ioZone.run(() => super.saveBookIfCurrent(book, token: token));
+
+  @override
   Future<void> write({
     required String bookId,
     required String chapterId,
@@ -424,6 +410,25 @@ class _RealIoChapterCacheStore extends ChapterCacheStore {
     bool pinned = false,
   }) => ioZone.run(
     () => super.write(
+      bookId: bookId,
+      chapterId: chapterId,
+      title: title,
+      text: text,
+      pinned: pinned,
+    ),
+  );
+
+  @override
+  Future<bool> writeIfCurrent({
+    required ChapterCacheWriteToken token,
+    required String bookId,
+    required String chapterId,
+    required String title,
+    required String text,
+    bool pinned = false,
+  }) => ioZone.run(
+    () => super.writeIfCurrent(
+      token: token,
       bookId: bookId,
       chapterId: chapterId,
       title: title,

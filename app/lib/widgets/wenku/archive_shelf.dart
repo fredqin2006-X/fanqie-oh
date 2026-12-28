@@ -873,6 +873,15 @@ class ArchiveFileCarouselState extends State<ArchiveFileCarousel>
                                   entry.identity,
                                 ),
                               ),
+                            if (!widget.selecting && entry.pinned)
+                              const Positioned(
+                                top: 4,
+                                left: 4,
+                                child: BookSourceBadge(
+                                  '置顶',
+                                  key: Key('shelf-pin-badge'),
+                                ),
+                              ),
                             if (entry.updated || entry.cached)
                               Positioned(
                                 top: 4,
@@ -1098,6 +1107,15 @@ class _FlatArchiveCarouselState extends State<_FlatArchiveCarousel> {
                                           top: 5,
                                           right: 5,
                                           child: BookSourceBadge(label),
+                                        ),
+                                      if (!widget.selecting && entry.pinned)
+                                        const Positioned(
+                                          top: 6,
+                                          left: 6,
+                                          child: BookSourceBadge(
+                                            '置顶',
+                                            key: Key('shelf-pin-badge'),
+                                          ),
                                         ),
                                       if (widget.selecting)
                                         Positioned.fill(

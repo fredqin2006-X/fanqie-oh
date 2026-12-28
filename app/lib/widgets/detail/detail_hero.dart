@@ -1,8 +1,10 @@
+import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:flutter/material.dart';
 import '../../models/book_detail.dart';
 import '../../models/media_item.dart';
 import '../copyable_text.dart';
 import '../home/home_design.dart';
+import '../settings/settings_widgets.dart';
 import 'detail_cover_tile.dart';
 import 'detail_style.dart';
 
@@ -37,6 +39,9 @@ class DetailHero extends StatelessWidget {
   /// 的 20.5dp 裁剪框切掉。默认 false,档案与桌面栏保持原样。
   final bool tagsBelowCover;
 
+  /// 分组卡片模式：将封面、精简元信息、核心指标条与标签收进一张纯白卡片。
+  final bool card;
+
   const DetailHero({
     super.key,
     required this.item,
@@ -47,11 +52,13 @@ class DetailHero extends StatelessWidget {
     this.compactDesktop = false,
     this.horizontalDesktop = false,
     this.tagsBelowCover = false,
+    this.card = false,
   });
 
   @override
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
+    if (card) return _buildCardHero(context, palette);
     final title = detail?.title.isNotEmpty == true ? detail!.title : item.title;
     // A 3x accessibility scale cannot fit a cover beside the text on a narrow
     // phone, so the masthead stacks instead of squeezing both into one row.
@@ -140,6 +147,151 @@ class DetailHero extends StatelessWidget {
     );
   }
 
+  Widget _buildCardHero(BuildContext context, HomePalette palette) {
+    final title = detail?.title.isNotEmpty == true ? detail!.title : item.title;
+    final stacked = MediaQuery.textScalerOf(context).scale(16) > 26;
+    final authorName = detail?.author.name.isNotEmpty == true
+        ? detail!.author.name
+        : item.author.trim();
+    final category = detail?.category.trim() ?? '';
+    final rank = detail?.rankLabel ?? '';
+    final latest = lastChapterTitle?.trim() ?? '';
+    final updating = detail?.creationStatus == 1 && latest.isNotEmpty
+        ? '更新至 $latest'
+        : '';
+    final tags = detail?.tags ?? const <String>[];
+
+    final metrics = _cardMetrics();
+
+    final info = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        CopyableText(
+          title,
+          textKey: const Key('detail_book_title'),
+          style: TextStyle(
+            color: palette.ink,
+            fontSize: 18.5,
+            fontWeight: FontWeight.w700,
+            height: 1.3,
+          ),
+        ),
+        if (authorName.isNotEmpty || category.isNotEmpty) ...[
+          const SizedBox(height: 6),
+          _MetaLine(
+            palette: palette,
+            author: detail?.author,
+            fallbackAuthor: item.author,
+            parts: category.isEmpty ? const [] : [category],
+            onOpenAuthor: onOpenAuthor,
+            centered: false,
+          ),
+        ],
+        if (rank.isNotEmpty) ...[
+          const SizedBox(height: 8),
+          _RankPill(palette: palette, label: rank, card: true),
+        ],
+        if (updating.isNotEmpty) ...[
+          const SizedBox(height: 8),
+          Text(
+            updating,
+            key: const Key('detail_update_line'),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(color: palette.muted, fontSize: 12, height: 1.4),
+          ),
+        ],
+      ],
+    );
+
+    final cover = DetailCoverTile(item: item);
+    final header = stacked
+        ? Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Center(child: cover),
+              const SizedBox(height: 16),
+              info,
+            ],
+          )
+        : Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              cover,
+              const SizedBox(width: 14),
+              Expanded(child: info),
+            ],
+          );
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+      child: SurfacePanel(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            header,
+            if (metrics.isNotEmpty) ...[
+              const SizedBox(height: 14),
+              Divider(height: 1, thickness: 0.6, color: palette.line),
+              const SizedBox(height: 12),
+              Row(
+                key: const Key('detail_rating_line'),
+                children: [
+                  for (var i = 0; i < metrics.length; i++) ...[
+                    if (i > 0)
+                      Container(width: 0.6, height: 26, color: palette.line),
+                    Expanded(
+                      child: _HeroMetricCell(
+                        palette: palette,
+                        value: metrics[i].value,
+                        label: metrics[i].label,
+                        starred: metrics[i].starred,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ],
+            if (tags.isNotEmpty) ...[
+              const SizedBox(height: 14),
+              _HeroTags(tags: tags, centered: false, wrap: true, card: true),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  List<({String value, String label, bool starred})> _cardMetrics() {
+    final result = <({String value, String label, bool starred})>[];
+    final score = detail?.scoreLabel ?? '';
+    final readers = detail?.readLabel ?? '';
+    final words = detail?.wordLabel ?? '';
+    final status = detail?.statusLabel ?? '';
+    if (score.isNotEmpty) {
+      result.add((value: score, label: '评分', starred: true));
+    }
+    if (readers.isNotEmpty) {
+      final clean = readers.replaceAll('人在读', '').replaceAll('在读', '').trim();
+      result.add((
+        value: clean.isEmpty ? readers : clean,
+        label: '人在读',
+        starred: false,
+      ));
+    }
+    if (words.isNotEmpty) {
+      result.add((
+        value: words,
+        label: status.isEmpty ? '字数' : status,
+        starred: false,
+      ));
+    } else if (status.isNotEmpty) {
+      result.add((value: status, label: '状态', starred: false));
+    }
+    return result;
+  }
+
   /// The optional meta / rating / rank / update / tags rows, in mockup order.
   List<Widget> _rows(
     HomePalette palette, {
@@ -190,12 +342,71 @@ class DetailHero extends StatelessWidget {
   }
 }
 
+class _HeroMetricCell extends StatelessWidget {
+  final HomePalette palette;
+  final String value;
+  final String label;
+  final bool starred;
+
+  const _HeroMetricCell({
+    required this.palette,
+    required this.value,
+    required this.label,
+    required this.starred,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Row(
+          mainAxisSize: MainAxisSize.min,
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            if (starred) ...[
+              Icon(LucideIcons.star, size: 13, color: detailStarColor(palette)),
+              const SizedBox(width: 3),
+            ],
+            Flexible(
+              child: Text(
+                value,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: palette.ink,
+                  fontSize: 15,
+                  fontWeight: FontWeight.w600,
+                  height: 1.25,
+                  fontFeatures: detailNumericFeatures,
+                ),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 3),
+        Text(
+          label,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(color: palette.muted, fontSize: 11.5, height: 1.25),
+        ),
+      ],
+    );
+  }
+}
+
 /// `科幻热榜 第3名` — rank pill in the hero's right column.
 class _RankPill extends StatelessWidget {
   final HomePalette palette;
   final String label;
+  final bool card;
 
-  const _RankPill({required this.palette, required this.label});
+  const _RankPill({
+    required this.palette,
+    required this.label,
+    this.card = false,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -203,10 +414,10 @@ class _RankPill extends StatelessWidget {
       alignment: Alignment.centerLeft,
       child: Container(
         key: const Key('detail_rank_pill'),
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 1),
+        padding: EdgeInsets.symmetric(horizontal: 8, vertical: card ? 2 : 1),
         decoration: BoxDecoration(
           color: detailRankFill(palette),
-          borderRadius: BorderRadius.circular(99),
+          borderRadius: BorderRadius.circular(card ? 8 : 99),
           border: palette.eink
               ? Border.all(color: palette.line, width: 1)
               : null,
@@ -217,9 +428,9 @@ class _RankPill extends StatelessWidget {
           overflow: TextOverflow.ellipsis,
           style: TextStyle(
             color: palette.accentText,
-            fontSize: 11,
+            fontSize: 11.5,
             fontWeight: FontWeight.w500,
-            height: 1.5,
+            height: 1.4,
           ),
         ),
       ),
@@ -236,28 +447,30 @@ class _HeroTags extends StatelessWidget {
   final List<String> tags;
   final bool centered;
   final bool wrap;
+  final bool card;
 
   const _HeroTags({
     required this.tags,
     required this.centered,
     this.wrap = false,
+    this.card = false,
   });
 
   @override
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
     Widget pill(String tag) => Container(
-      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 2),
+      padding: EdgeInsets.symmetric(horizontal: 9, vertical: card ? 3 : 2),
       decoration: BoxDecoration(
         color: palette.soft,
-        borderRadius: BorderRadius.circular(99),
+        borderRadius: BorderRadius.circular(card ? 8 : 99),
         border: palette.eink ? Border.all(color: palette.line) : null,
       ),
       child: Text(
         tag,
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
-        style: TextStyle(color: palette.muted, fontSize: 11, height: 1.5),
+        style: TextStyle(color: palette.muted, fontSize: 11.5, height: 1.4),
       ),
     );
     if (wrap) {

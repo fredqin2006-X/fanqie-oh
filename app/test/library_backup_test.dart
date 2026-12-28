@@ -99,6 +99,85 @@ void main() {
   );
 
   test(
+    'portable backup round-trips plugin and Legado source identities',
+    () async {
+      const pluginSource = 'org.example.reader';
+      const legadoSource = 'legado_0123456789abcdef';
+      const pluginBookId = '123';
+      const legadoBookId = 'legado:0123456789ab:0123456789abcdef';
+      final pluginHistoryId = historyStorageKeyFor(
+        pluginBookId,
+        'book',
+        source: pluginSource,
+      );
+      final backup = LibraryBackup.capture(
+        shelf: [
+          ShelfRecord(
+            item: _item(pluginBookId, title: '插件书', source: pluginSource),
+            addedAt: DateTime.fromMillisecondsSinceEpoch(0),
+          ),
+          ShelfRecord(
+            item: _item(legadoBookId, title: 'Legado 书', source: legadoSource),
+            addedAt: DateTime.fromMillisecondsSinceEpoch(1),
+          ),
+        ],
+        history: [
+          {
+            'id': pluginHistoryId,
+            'bookId': pluginHistoryId,
+            'contentId': pluginBookId,
+            'source': pluginSource,
+            'kind': 'book',
+            'chapterId': 'plugin-chapter',
+            'position': 120.0,
+          },
+          {
+            'id': legadoBookId,
+            'bookId': legadoBookId,
+            'contentId': legadoBookId,
+            'source': legadoSource,
+            'kind': 'book',
+            'chapterId': 'legado-chapter',
+            'position': 240.0,
+          },
+        ],
+        watched: const {},
+      );
+
+      final restored = LibraryBackup.decode(backup.encode());
+      expect(restored.shelf.map((record) => record.item.source).toSet(), {
+        pluginSource,
+        legadoSource,
+      });
+      expect(restored.history, hasLength(2));
+      expect(restored.history.map((record) => record['source']).toSet(), {
+        pluginSource,
+        legadoSource,
+      });
+      expect(restored.history.map((record) => record['bookId']).toSet(), {
+        pluginBookId,
+        legadoBookId,
+      });
+
+      await LibraryBackupService().restore(restored);
+      expect(
+        shelf.contains('book', pluginBookId, source: pluginSource),
+        isTrue,
+      );
+      expect(
+        shelf.contains('book', legadoBookId, source: legadoSource),
+        isTrue,
+      );
+      final pluginHistory = await library.historyEntry(pluginHistoryId);
+      expect(pluginHistory?['source'], pluginSource);
+      expect(pluginHistory?['bookId'], pluginHistoryId);
+      final legadoHistory = await library.historyEntry(legadoBookId);
+      expect(legadoHistory?['source'], legadoSource);
+      expect(legadoHistory?['bookId'], legadoBookId);
+    },
+  );
+
+  test(
     'merge keeps current records, unions legacy watched data, and can retry',
     () async {
       await library.addHistory({'id': 'same', 'kind': 'book', 'episode': 9});
@@ -233,9 +312,11 @@ void main() {
       );
       expect(fanqieHistory['id'], '123');
       expect(fanqieHistory['chapterId'], 'fanqie-chapter');
+      expect(fanqieHistory['chapterCount'], 10);
       expect(shuqiHistory['id'], '123');
       expect(shuqiHistory['bookId'], '123');
       expect(shuqiHistory['chapterId'], 'shuqi-chapter');
+      expect(shuqiHistory['chapterCount'], 20);
       expect(shuqiHistory, isNot(contains('contentId')));
 
       await LibraryBackupService().restore(restored);
@@ -291,7 +372,7 @@ void main() {
       );
       expect(library.historySnapshot(), isEmpty);
       json['history'] = [
-        {'id': 'valid', 'kind': 'book', 'source': 'other'},
+        {'id': 'valid', 'kind': 'book', 'source': 'Other!'},
       ];
       expect(
         () => LibraryBackup.decode(

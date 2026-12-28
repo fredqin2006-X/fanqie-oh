@@ -12,6 +12,7 @@ import '../models/audio_time_track.dart';
 /// null，调用方落回章首——错位的时间轴比没有更糟，宁可从头播。
 int? startMsForParagraph(
   AudioTimeTrack track, {
+  String? novelChapterId,
   int? paraIndex,
   required int ordinal,
 }) {
@@ -20,6 +21,10 @@ int? startMsForParagraph(
   final starts = <int, int>{};
   for (final point in track.points) {
     if (!point.isBody) continue;
+    if (novelChapterId != null &&
+        textChapterForPoint(track, point) != novelChapterId) {
+      continue;
+    }
     starts.putIfAbsent(point.startPara, () => point.startTime);
   }
   if (starts.isEmpty) return null;
@@ -29,4 +34,35 @@ int? startMsForParagraph(
   }
   if (ordinal < 0) return null;
   return starts[ordinal] ?? starts[ordinal + 1];
+}
+
+/// A point's own chapter wins over the track header. Recording episodes can
+/// contain several text chapters with the same paragraph numbers.
+String textChapterForPoint(AudioTimeTrack track, AudioSyncPoint point) =>
+    point.novelItemId.isNotEmpty
+    ? point.novelItemId
+    : track.novelItemId.isNotEmpty
+    ? track.novelItemId
+    : track.textItemId;
+
+int? startMsForTextAnchor(
+  AudioTimeTrack track, {
+  required String novelChapterId,
+  required int paraIndex,
+  required int offset,
+}) {
+  if (novelChapterId.isEmpty || paraIndex < 0 || offset < 0) return null;
+  for (final point in track.points) {
+    if (!point.isBody || textChapterForPoint(track, point) != novelChapterId) {
+      continue;
+    }
+    final afterStart =
+        paraIndex > point.startPara ||
+        (paraIndex == point.startPara && offset >= point.startParaOff);
+    final beforeEnd =
+        paraIndex < point.endPara ||
+        (paraIndex == point.endPara && offset <= point.endParaOff);
+    if (afterStart && beforeEnd) return point.startTime;
+  }
+  return null;
 }

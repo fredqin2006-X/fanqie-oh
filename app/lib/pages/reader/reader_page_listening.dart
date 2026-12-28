@@ -1,6 +1,6 @@
 part of '../reader_page.dart';
 
-/// Listening follow: cue/narration sync, auto turn and the 10Hz follow poll.
+/// Listening follow: cue/narration sync and the 10Hz follow poll.
 extension _ReaderPageListening on _ReaderPageState {
   /// 高亮与翻页都按「耳朵听到」的时刻**提前** [readAheadMs] 取句：人眼对
   /// 略微超前的视觉变化无感，滞后才有「字追不上声音」的拖沓感。
@@ -11,25 +11,6 @@ extension _ReaderPageListening on _ReaderPageState {
   /// 起点常早于上一句真正念完，硬切会让句尾最后几个字只亮一瞬；配合提前
   /// [readAheadMs] 取句，净滞后约 130ms。
   static const int crossCueHoldMs = 200;
-
-  void _toggleAutoTurn() {
-    if (_autoTurnTimer != null) {
-      _stopAutoTurn();
-      return;
-    }
-    _setControlsVisible(false);
-    _autoTurnTimer = Timer.periodic(
-      Duration(seconds: _preferences.autoTurnSeconds),
-      (_) => _autoTurnStep(),
-    );
-    if (mounted) _setState(() {});
-  }
-
-  void _stopAutoTurn() {
-    _autoTurnTimer?.cancel();
-    _autoTurnTimer = null;
-    if (mounted) _setState(() {});
-  }
 
   void _pauseListenFollow() {
     _listenFollowPausedUntil = DateTime.now().add(const Duration(seconds: 15));
@@ -102,7 +83,10 @@ extension _ReaderPageListening on _ReaderPageState {
   /// onto the wrong paragraph.
   (int, int)? _narrationLayoutRange(ReaderChapterLayout layout) {
     final session = ListeningSession.instance;
-    if (!session.matches(widget.bookId, _chapter.itemId)) return null;
+    if (!session.matchesBook(widget.bookId) ||
+        !session.matchesChapter(_chapter.itemId)) {
+      return null;
+    }
     // Keep highlighting on the same sentence as _addressToPlayback. Upstream
     // paragraph coordinates are a fallback when no current cue can be mapped.
     _ensureCueIndex(layout);
@@ -131,11 +115,29 @@ extension _ReaderPageListening on _ReaderPageState {
       // Unmappable upstream coordinates must still allow the text fallbacks.
       if (translated != null) return (translated.start, translated.end);
     }
+    final sourceRange = session.sentenceSourceRange;
+    if (sourceRange != null &&
+        session.textReplacementRevision ==
+            (_replacement?.snapshotRevision ?? 0)) {
+      final start = layout.displayOffsetForSource(
+        sourceRange.start,
+        bias: TextBoundaryBias.start,
+      );
+      final end = layout.displayOffsetForSource(
+        sourceRange.end,
+        bias: TextBoundaryBias.end,
+      );
+      if (end > start) return (start, end);
+    }
     final ttsRange = session.sentenceRange;
     if (ttsRange != null &&
         session.textReplacementRevision ==
             (_replacement?.snapshotRevision ?? 0)) {
-      final translated = narrationLayoutRange(layout, ttsRange);
+      final translated = narrationLayoutRange(
+        layout,
+        ttsRange,
+        spokenTitleLength: session.spokenTitleLength,
+      );
       if (translated != null) return (translated.start, translated.end);
     }
     // 逐句搜索兜底：句尾落到下一页这类跨页情形索引对不上，但正文里能找到。
@@ -173,7 +175,7 @@ extension _ReaderPageListening on _ReaderPageState {
     if (cue == null || cue.isEmpty) return null;
     for (var i = 1; i < layout.blocks.length; i++) {
       final block = layout.blocks[i];
-      if (block.isImage || block.text.isEmpty) continue;
+      if (!block.isProse || block.text.isEmpty) continue;
       final at = block.text.indexOf(cue);
       if (at >= 0) return (block.start + at, block.start + at + cue.length);
     }
@@ -181,7 +183,7 @@ extension _ReaderPageListening on _ReaderPageState {
     if (needle.isEmpty) return null;
     for (var i = 1; i < layout.blocks.length; i++) {
       final block = layout.blocks[i];
-      if (block.isImage || block.text.isEmpty) continue;
+      if (!block.isProse || block.text.isEmpty) continue;
       final hit = _ReaderPageState._strippedIndex(block.text, needle);
       if (hit != null) {
         return (block.start + hit.start, block.start + hit.end);
@@ -197,7 +199,7 @@ extension _ReaderPageListening on _ReaderPageState {
       final tail = needle.substring(needle.length - take);
       for (var i = 1; i < layout.blocks.length && i <= 3; i++) {
         final block = layout.blocks[i];
-        if (block.isImage || block.text.isEmpty) continue;
+        if (!block.isProse || block.text.isEmpty) continue;
         final hit = _ReaderPageState._strippedIndex(block.text, tail);
         if (hit != null) {
           return (block.start + hit.start, block.start + hit.end);
@@ -205,21 +207,6 @@ extension _ReaderPageListening on _ReaderPageState {
       }
     }
     return null;
-  }
-
-  void _autoTurnStep() {
-    if (!mounted) return _stopAutoTurn();
-    if (_loading || !_progressReady || _changingChapter) return;
-    if (_index == widget.chapters.length - 1) {
-      final atEnd = _paged
-          ? _pagedKey.currentState?.isAtEndPage == true
-          : _scrollController.hasClients &&
-                _scrollController.position.pixels >=
-                    _scrollController.position.maxScrollExtent - 2;
-      if (atEnd) return _stopAutoTurn();
-    }
-    // Share the manual page-turn path so scrolling also crosses chapters.
-    unawaited(_turnPage(1));
   }
 
   /// Long press on a paragraph: select it whole and open the action bar.
@@ -246,7 +233,7 @@ extension _ReaderPageListening on _ReaderPageState {
     // 设置里的「跟随翻页」是总闸，关掉就永不跟。
     if (!_preferences.listeningFollow) return;
     // 工具条展开时不翻页（用户正在操作页面），自动翻页进行时也不抢。
-    if (_controlsVisible || _autoTurnTimer != null) return;
+    if (_controlsVisible || _autoRead.isActive) return;
     final session = ListeningSession.instance;
     if (!session.playing) return;
     if (!session.matchesBook(widget.bookId)) return;
@@ -258,7 +245,7 @@ extension _ReaderPageListening on _ReaderPageState {
     // return，于是跟着跟着停在旧章不动了（用户报的「读完一章不翻章」）。
     if (!session.matchesChapter(_chapter.itemId)) {
       // 别名书（真人讲书 ↔ 原著）的章节 id 不同，按阅读页 id 找目标章。
-      final next = widget.chapters.indexWhere(
+      final next = _chapters.indexWhere(
         (c) => c.itemId == session.readerChapterId,
       );
       if (next >= 0) unawaited(_jumpToChapter(next, followListening: true));
@@ -288,7 +275,7 @@ extension _ReaderPageListening on _ReaderPageState {
     // 正在听别的章：先把本页切到那一章再说，切章后轮询会接手。
     if (!session.matchesChapter(_chapter.itemId)) {
       if (quiet) return false;
-      final next = widget.chapters.indexWhere(
+      final next = _chapters.indexWhere(
         (c) => c.itemId == session.readerChapterId,
       );
       if (next >= 0) {
@@ -317,7 +304,9 @@ extension _ReaderPageListening on _ReaderPageState {
       if (!quiet) _showMessage('找不到当前朗读句');
       return false;
     }
-    if (_paged) {
+    if (_nativeEpub) {
+      unawaited(_epubGoDisplayOffset(offset, onlyIfOutside: quiet));
+    } else if (_paged) {
       _pagedKey.currentState?.followOffset(offset);
     } else if (_scrollController.hasClients) {
       if (quiet) {
@@ -347,7 +336,8 @@ extension _ReaderPageListening on _ReaderPageState {
       offset,
       leadingInset: viewport / 3,
     );
-    final pixels = ((joined?.start ?? 0) + target).clamp(
+    final logicalPosition = (joined?.start ?? 0) + target;
+    final pixels = logicalPosition.clamp(
       position.minScrollExtent,
       position.maxScrollExtent,
     );
@@ -404,7 +394,11 @@ extension _ReaderPageListening on _ReaderPageState {
     return null;
   }
 
-  Future<void> _seekToTappedSentence(Offset globalPosition) async {
+  Future<void> _seekToTappedSentence(
+    Offset globalPosition, {
+    int? displayOffset,
+  }) async {
+    _pauseAutoTurn();
     final layout = _chapterLayout;
     if (layout == null) return;
     final session = ListeningSession.instance;
@@ -416,7 +410,8 @@ extension _ReaderPageListening on _ReaderPageState {
       _showMessage('正在听别的书');
       return;
     }
-    final offset = _marksScope?.geometry.chapterOffsetAt(globalPosition);
+    final offset =
+        displayOffset ?? _marksScope?.geometry.chapterOffsetAt(globalPosition);
     if (offset == null) return;
     // 双击 = 跳到点中段落的段首（官方行为）。段首毫秒按可靠性取：
     // ① 段落 `<span start_time>`；② 字幕轨里本段的第一个子片（升级版

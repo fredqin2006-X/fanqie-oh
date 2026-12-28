@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:fqapp/models/media_item.dart';
+import 'package:fqapp/services/api_client.dart';
+import 'package:fqapp/services/app_log.dart';
 import 'package:fqapp/services/chapter_cache_store.dart';
 import 'package:fqapp/services/chapter_download.dart';
 
@@ -147,6 +149,33 @@ void main() {
     expect(download.value.completed, 6);
     expect(download.value.total, 6);
     expect(download.value.message, isNotNull);
+  });
+
+  test('下载失败保留真实原因并写入日志，不再统一提示检查网络', () async {
+    AppLog.instance.clear();
+    addTearDown(AppLog.instance.clear);
+    final cache = _FakeChapterCache();
+    final download = ChapterDownload(
+      cache: cache,
+      book: _book(3),
+      loader: (chapter) async => throw const ApiException('正文为空'),
+    );
+    addTearDown(download.dispose);
+
+    await download.start(startIndex: 0, count: 3);
+
+    final message = download.value.message!;
+    expect(message, contains('已保存 0/3 章'));
+    expect(message, contains('正文为空'));
+    expect(message, isNot(contains('检查网络')));
+    expect(cache.writes, isEmpty);
+
+    final log = AppLog.instance.entries.lastWhere(
+      (entry) => entry.tag == 'chapter-download',
+    );
+    expect(log.message, contains('type=ApiException'));
+    expect(log.message, contains('chapter=c1'));
+    expect(log.message, contains('reason=正文为空'));
   });
 
   test('取消：未消费预取错误被吸收，门开后不补任务也不落盘', () async {

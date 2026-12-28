@@ -6,7 +6,6 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:fqapp/models/media_item.dart';
@@ -14,17 +13,21 @@ import 'package:fqapp/pages/reader_page.dart';
 import 'package:fqapp/services/chapter_cache_store.dart';
 import 'package:fqapp/services/reader_device.dart';
 import 'package:fqapp/services/reader_preferences.dart';
+import 'package:fqapp/services/theme_package.dart';
 import 'package:fqapp/widgets/reader/reader_paged_view.dart';
+import 'package:fqapp/widgets/reader/reader_page_ripple.dart';
 import 'package:fqapp/widgets/reader/reader_joined_scroll.dart';
 import 'package:fqapp/widgets/reader/reader_status_bar.dart';
 
 import 'support/fakes.dart';
+import 'support/flutter_test_compat.dart';
 import 'support/reader_settings_nav.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUp(() {
-    SharedPreferences.setMockInitialValues({});
+    // These page-count/anchor scenarios use the original 24 pt typography.
+    SharedPreferences.setMockInitialValues({'reader_font_size': 24.0});
     TestWidgetsFlutterBinding.instance.handleAppLifecycleStateChanged(
       AppLifecycleState.resumed,
     );
@@ -35,8 +38,8 @@ void main() {
     (tester) async {
       await _size(tester, const Size(390, 760));
       final store = MemoryReaderStore();
-      await tester.pumpWidget(_app(store: store));
-      await tester.pumpAndSettle();
+      await pumpReaderWidget(tester, _app(store: store));
+      await pumpReaderAndSettle(tester);
       final initial = _pager(tester);
       expect(initial.layout.pages.length, greaterThan(3));
       expect(initial.pageIndex, 0);
@@ -67,8 +70,8 @@ void main() {
   ) async {
     await _size(tester, const Size(390, 760));
     final store = MemoryReaderStore();
-    await tester.pumpWidget(_app(store: store));
-    await tester.pumpAndSettle();
+    await pumpReaderWidget(tester, _app(store: store));
+    await pumpReaderAndSettle(tester);
     await _tapSide(tester, 1);
     final layout = _pager(tester).layout;
     final saved = store.entry?['textOffset'];
@@ -79,29 +82,142 @@ void main() {
       expect(_pager(tester).layout, same(layout));
       expect(_pager(tester).pageIndex, 1);
       expect(tester.getRect(_surface), viewport);
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(store.entry?['textOffset'], saved);
     }
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  testWidgets('rapid taps cannot skip pages during an unfinished turn', (
-    tester,
-  ) async {
-    await _size(tester, const Size(390, 760));
-    await tester.pumpWidget(_app());
-    await tester.pumpAndSettle();
-    final rect = tester.getRect(_surface);
-    final right = Offset(rect.left + rect.width * .9, rect.center.dy);
-    await tester.tapAt(right);
-    await tester.pump(const Duration(milliseconds: 40));
-    await tester.tapAt(right);
-    await tester.tapAt(right);
-    await tester.pumpAndSettle();
-    expect(_pager(tester).pageIndex, 1);
-    expect(tester.takeException(), isNull);
-    await tester.pumpWidget(const SizedBox.shrink());
-  });
+  testWidgets(
+    'rapid taps commit each interrupted turn without replaying a queue',
+    (tester) async {
+      await _size(tester, const Size(390, 760));
+      await pumpReaderWidget(tester, _app());
+      await pumpReaderAndSettle(tester);
+      final rect = tester.getRect(_surface);
+      final right = Offset(rect.left + rect.width * .9, rect.center.dy);
+      await tester.tapAt(right);
+      await tester.pump(const Duration(milliseconds: 40));
+      await tester.tapAt(right);
+      await tester.tapAt(right);
+      await pumpReaderAndSettle(tester);
+      expect(_pager(tester).pageIndex, 3);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  for (final style in ReaderPageTurnStyle.shaderStyles) {
+    testWidgets(
+      '${style.name}: saved e-ink suppresses shader under custom palette',
+      (tester) async {
+        SharedPreferences.setMockInitialValues({
+          'reader_font_size': 24.0,
+          'reader_theme_preset': 'eink',
+          'reader_page_turn_style': style.name,
+        });
+        await _size(tester, const Size(390, 760));
+        final store = MemoryReaderStore();
+        await pumpReaderWidget(tester, _app(store: store, customPalette: true));
+        await pumpReaderAndSettle(tester);
+        expect(
+          _pager(tester).layout.spec.preferences.themePreset,
+          ReaderThemePreset.light,
+        );
+        expect(_pager(tester).turnStyle, ReaderPageTurnStyle.none);
+        expect(_pager(tester).instantSwipe, isTrue);
+        await _swipe(tester, 1);
+        expect(_pager(tester).pageIndex, 1);
+        expect(find.byType(ReaderPageRipple), findsNothing);
+        final state = tester.state<ReaderPagedViewState>(
+          find.byType(ReaderPagedView),
+        );
+        state.followPage(_pager(tester).layout.pages.length - 1);
+        await pumpReaderAndSettle(tester);
+        await _tapSide(tester, 1);
+        expect(store.entry?['chapterId'], 'chapter-2');
+        expect(_pager(tester).chapterTurn, isNull);
+        expect(find.byType(ReaderPageRipple), findsNothing);
+        expect((await ReaderPreferences.load()).pageTurnStyle, style);
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
+  }
+
+  for (final style in ReaderPageTurnStyle.values.where(
+    (style) => style != ReaderPageTurnStyle.none,
+  )) {
+    testWidgets('${style.name}: rapid taps survive a chapter rebuild', (
+      tester,
+    ) async {
+      SharedPreferences.setMockInitialValues({
+        'reader_font_size': 24.0,
+        'reader_page_turn_style': style.name,
+      });
+      if (style.usesPageShader) {
+        await tester.runAsync(() => ReaderPageRipple.preload(style));
+      }
+      await _size(tester, const Size(390, 760));
+      final store = MemoryReaderStore();
+      await pumpReaderWidget(tester, _app(store: store));
+      await pumpReaderAndSettle(tester);
+      final last = _pager(tester).layout.pages.length - 1;
+      var state = tester.state<ReaderPagedViewState>(
+        find.byType(ReaderPagedView),
+      );
+      state.followPage(last - 1);
+      await pumpReaderAndSettle(tester);
+      expect(_pager(tester).pageIndex, last - 1);
+
+      Future<void> settle() async {
+        for (var frame = 0; frame < 180; frame++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 10)),
+          );
+          await tester.pump(const Duration(milliseconds: 50));
+          final pager = find.byType(ReaderPagedView);
+          if (pager.evaluate().isNotEmpty &&
+              !tester.state<ReaderPagedViewState>(pager).isTurning) {
+            await tester.pump(const Duration(milliseconds: 600));
+            await pumpReaderAndSettle(tester);
+            return;
+          }
+        }
+        fail('queued chapter turns did not settle');
+      }
+
+      for (var tap = 0; tap < 3; tap++) {
+        unawaited(state.turnPage(1));
+      }
+      await settle();
+      expect(store.entry?['chapterId'], 'chapter-2');
+      expect(_pager(tester).pageIndex, 1);
+
+      state = tester.state<ReaderPagedViewState>(find.byType(ReaderPagedView));
+      for (var tap = 0; tap < 3; tap++) {
+        unawaited(state.turnPage(-1));
+      }
+      await settle();
+      expect(store.entry?['chapterId'], 'chapter-1');
+      expect(_pager(tester).pageIndex, last - 1);
+
+      // Start directly on the boundary: later taps can arrive while the host
+      // is still saving progress, before it creates the chapter snapshot.
+      state = tester.state<ReaderPagedViewState>(find.byType(ReaderPagedView));
+      state.followPage(last);
+      await pumpReaderAndSettle(tester);
+      final rect = tester.getRect(_surface);
+      final right = Offset(rect.left + rect.width * .9, rect.center.dy);
+      for (var tap = 0; tap < 3; tap++) {
+        await tester.tapAt(right);
+      }
+      await settle();
+      expect(store.entry?['chapterId'], 'chapter-2');
+      expect(_pager(tester).pageIndex, 2);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
 
   testWidgets(
     'swiping across chapters enters the next first or previous last page',
@@ -118,7 +234,8 @@ void main() {
       );
       final cache = MemoryChapterCache();
       var requests = 0;
-      await tester.pumpWidget(
+      await pumpReaderWidget(
+        tester,
         _app(
           store: store,
           cache: cache,
@@ -128,7 +245,7 @@ void main() {
           },
         ),
       );
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(_pager(tester).pageIndex, _pager(tester).layout.pages.length - 1);
       final loaded = requests;
       await _swipe(tester, 1);
@@ -166,8 +283,8 @@ void main() {
             'textOffset': 1000000,
           },
         );
-        await tester.pumpWidget(_app(store: store));
-        await tester.pumpAndSettle();
+        await pumpReaderWidget(tester, _app(store: store));
+        await pumpReaderAndSettle(tester);
         expect(
           _pager(tester).pageIndex,
           _pager(tester).layout.pages.length - 1,
@@ -198,7 +315,8 @@ void main() {
       await _size(tester, const Size(390, 760));
       final store = MemoryReaderStore();
       var failPrevious = true;
-      await tester.pumpWidget(
+      await pumpReaderWidget(
+        tester,
         _app(
           store: store,
           startIndex: 1,
@@ -210,15 +328,17 @@ void main() {
           },
         ),
       );
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       final saved = Map<String, dynamic>.of(store.entry!);
       await _swipe(tester, -1);
-      expect(find.textContaining('上一章暂时不可用'), findsOneWidget);
+      expect(find.text(_chapters.first.title).hitTestable(), findsOneWidget);
+      expect(find.text('加载失败，请稍后重试').hitTestable(), findsOneWidget);
+      expect(find.textContaining('上一章暂时不可用'), findsNothing);
       expect(store.entry?['chapterId'], saved['chapterId']);
       expect(store.entry?['textOffset'], saved['textOffset']);
       failPrevious = false;
       await tester.tap(find.text('重试'));
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(store.entry?['chapterId'], 'chapter-1');
       expect(_pager(tester).pageIndex, _pager(tester).layout.pages.length - 1);
       expect(_pager(tester).pageIndex, greaterThan(0));
@@ -232,14 +352,14 @@ void main() {
     (tester) async {
       await _size(tester, const Size(390, 760));
       final store = MemoryReaderStore();
-      await tester.pumpWidget(_app(store: store));
-      await tester.pumpAndSettle();
+      await pumpReaderWidget(tester, _app(store: store));
+      await pumpReaderAndSettle(tester);
       await _tapSide(tester, 1);
       await _tapSide(tester, 1);
       final anchor = store.entry!['textOffset'] as int;
       final oldCount = _pager(tester).layout.pages.length;
       await tester.binding.setSurfaceSize(const Size(760, 390));
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       _expectAnchor(tester, store, anchor);
       await _openAppearance(tester);
       // 字号在「字体」分类里；每次改一级都要保住段落锚点。
@@ -256,7 +376,7 @@ void main() {
       await closeReaderSettingsSheet(tester);
       expect(_pager(tester).layout.pages.length, isNot(oldCount));
       await tester.binding.setSurfaceSize(const Size(390, 760));
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       _expectAnchor(tester, store, anchor);
       expect((await ReaderPreferences.load()).fontSize, 22);
       expect(tester.takeException(), isNull);
@@ -270,8 +390,8 @@ void main() {
   ) async {
     await _size(tester, const Size(390, 760));
     final store = MemoryReaderStore();
-    await tester.pumpWidget(_app(store: store));
-    await tester.pumpAndSettle();
+    await pumpReaderWidget(tester, _app(store: store));
+    await pumpReaderAndSettle(tester);
     await _tapSide(tester, 1);
     final anchor = store.entry!['textOffset'] as int;
     final defaultPages = _pager(tester).layout.pages.length;
@@ -295,10 +415,10 @@ void main() {
 
     // 最大档下转横屏再回来：重排不能丢掉当前段落。
     await tester.binding.setSurfaceSize(const Size(760, 390));
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     _expectAnchor(tester, store, anchor);
     await tester.binding.setSurfaceSize(const Size(390, 760));
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     _expectAnchor(tester, store, anchor);
 
     await closeReaderSettingsSheet(tester);
@@ -315,8 +435,8 @@ void main() {
     (tester) async {
       await _size(tester, const Size(1120, 746));
       final store = MemoryReaderStore();
-      await tester.pumpWidget(_app(store: store));
-      await tester.pumpAndSettle();
+      await pumpReaderWidget(tester, _app(store: store));
+      await pumpReaderAndSettle(tester);
 
       var pager = _pager(tester);
       expect(pager.layout.spec.columns, 2);
@@ -349,9 +469,9 @@ void main() {
       await tester.ensureVisible(singleChip);
       await tester.tap(singleChip);
       await tester.pump(const Duration(milliseconds: 150));
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       await closeReaderSettingsSheet(tester);
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
 
       pager = _pager(tester);
       expect(pager.layout.spec.columns, 1);
@@ -370,12 +490,12 @@ void main() {
       await tester.ensureVisible(dualChip);
       await tester.tap(dualChip);
       await tester.pump(const Duration(milliseconds: 150));
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       await closeReaderSettingsSheet(tester);
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
 
       await tester.binding.setSurfaceSize(const Size(746, 1120));
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       pager = _pager(tester);
       expect(pager.layout.spec.columns, 2);
       _expectAnchor(tester, store, anchor);
@@ -394,8 +514,8 @@ void main() {
           (size: const Size(1080, 900), hasSidebar: false),
         ]) {
           await _size(tester, scenario.size);
-          await tester.pumpWidget(_app());
-          await tester.pumpAndSettle();
+          await pumpReaderWidget(tester, _app());
+          await pumpReaderAndSettle(tester);
 
           pager = _pager(tester);
           expect(pager.layout.spec.columns, 2, reason: '${scenario.size}');
@@ -418,19 +538,55 @@ void main() {
   );
 
   testWidgets(
+    'desktop wide spread fills ultrawide viewport while single-column caps at 1040dp',
+    (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      try {
+        SharedPreferences.setMockInitialValues({});
+        await _size(tester, const Size(2194, 1234));
+        await pumpReaderWidget(tester, _app());
+        await pumpReaderAndSettle(tester);
+
+        var pager = _pager(tester);
+        expect(pager.layout.spec.columns, 2);
+        // 2194dp window minus 248dp docked sidebar = 1946dp, well past the old 1440dp cap.
+        expect(pager.layout.spec.viewport.width, greaterThan(1800));
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox.shrink());
+
+        SharedPreferences.setMockInitialValues({
+          'reader_column_mode': ReaderColumnMode.single.name,
+        });
+        await _size(tester, const Size(2194, 1234));
+        await pumpReaderWidget(tester, _app());
+        await pumpReaderAndSettle(tester);
+
+        pager = _pager(tester);
+        expect(pager.layout.spec.columns, 1);
+        expect(pager.layout.spec.viewport.width, lessThanOrEqualTo(1040.0));
+        expect(pager.layout.spec.viewport.width, greaterThan(880.0));
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox.shrink());
+      } finally {
+        debugDefaultTargetPlatformOverride = null;
+      }
+    },
+  );
+
+  testWidgets(
     'switching between scrolling and pagination preserves text and choice',
     (tester) async {
       await _size(tester, const Size(390, 760));
       final store = MemoryReaderStore();
-      await tester.pumpWidget(_app(store: store));
-      await tester.pumpAndSettle();
+      await pumpReaderWidget(tester, _app(store: store));
+      await pumpReaderAndSettle(tester);
       await _tapSide(tester, 1);
       await _tapSide(tester, 1);
       final anchor = store.entry!['textOffset'] as int;
       await _openAppearance(tester);
       await openReaderSettingsCategory(tester, 'turn');
       await tester.tap(find.byKey(const ValueKey('reader-mode-scroll')));
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(find.byType(ReaderPagedView), findsNothing);
       expect(store.entry?['textOffset'], anchor);
       final joined = tester.state<ReaderJoinedScrollState>(
@@ -438,20 +594,20 @@ void main() {
       );
       expect(joined.position!.scroll, greaterThan(0));
       await closeReaderSettingsSheet(tester);
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect((await ReaderPreferences.load()).pageMode, ReaderPageMode.scroll);
       await tester.drag(_surface, const Offset(0, -280));
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       await tester.pump(const Duration(milliseconds: 600));
       final newAnchor = store.entry!['textOffset'] as int;
       expect(newAnchor, greaterThan(anchor));
       await _openAppearance(tester);
       await openReaderSettingsCategory(tester, 'turn');
       await tester.tap(find.byKey(const ValueKey('reader-mode-paged')));
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       _expectAnchor(tester, store, newAnchor);
       await closeReaderSettingsSheet(tester);
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect((await ReaderPreferences.load()).pageMode, ReaderPageMode.paged);
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox.shrink());
@@ -464,8 +620,8 @@ void main() {
     await _size(tester, const Size(390, 760));
     final store = _DelayedStore();
     final cache = MemoryChapterCache();
-    await tester.pumpWidget(_app(store: store, cache: cache));
-    await tester.pumpAndSettle();
+    await pumpReaderWidget(tester, _app(store: store, cache: cache));
+    await pumpReaderAndSettle(tester);
     final delayed = Completer<void>();
     store.delay = delayed.future;
     await _tapSide(tester, 1);
@@ -476,12 +632,12 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     expect(find.byType(ReaderPage), findsNothing);
     await tester.binding.setSurfaceSize(const Size(760, 390));
-    await tester.pumpWidget(_app(store: store, cache: cache));
+    await pumpReaderWidget(tester, _app(store: store, cache: cache));
     await tester.pump();
     expect(find.byType(CircularProgressIndicator), findsOneWidget);
     delayed.complete();
     store.delay = null;
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     _expectAnchor(tester, store, wanted);
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
@@ -500,15 +656,15 @@ void main() {
           'maxScroll': 1000.0,
         },
       );
-      await tester.pumpWidget(_app(store: store));
-      await tester.pumpAndSettle();
+      await pumpReaderWidget(tester, _app(store: store));
+      await pumpReaderAndSettle(tester);
       expect(_pager(tester).pageIndex, greaterThan(0));
       expect(store.entry?['positionVersion'], 2);
       expect(store.entry?['textOffset'], greaterThan(0));
       final anchor = store.entry!['textOffset'] as int;
       await tester.pumpWidget(const SizedBox.shrink());
-      await tester.pumpWidget(_app(store: store));
-      await tester.pumpAndSettle();
+      await pumpReaderWidget(tester, _app(store: store));
+      await pumpReaderAndSettle(tester);
       _expectAnchor(tester, store, anchor);
       await tester.pumpWidget(const SizedBox.shrink());
     },
@@ -519,19 +675,19 @@ void main() {
     (tester) async {
       await _size(tester, const Size(390, 760));
       final store = MemoryReaderStore();
-      await tester.pumpWidget(_app(store: store));
-      await tester.pumpAndSettle();
+      await pumpReaderWidget(tester, _app(store: store));
+      await pumpReaderAndSettle(tester);
       await _tapSide(tester, -1);
       expect(find.text('已是第一页'), findsOneWidget);
       expect(_pager(tester).pageIndex, 0);
       await tester.tapAt(tester.getRect(_surface).center);
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       await tester.tap(find.text('目录'));
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       await tester.tap(
-        find.descendant(of: find.byType(ListTile), matching: find.text('尾声')),
+        find.byKey(const ValueKey('reader-directory-chapter-chapter-3')),
       );
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(store.entry?['chapterId'], 'chapter-3');
       expect(_pager(tester).pageIndex, 0);
       expect(_pager(tester).layout.pages.length, 1);
@@ -553,15 +709,15 @@ void main() {
       'paged reader fits ${scenario.size} at ${scenario.scale} scale',
       (tester) async {
         await _size(tester, scenario.size);
-        await tester.pumpWidget(_app(scale: scenario.scale));
-        await tester.pumpAndSettle();
+        await pumpReaderWidget(tester, _app(scale: scenario.scale));
+        await pumpReaderAndSettle(tester);
         expect(_pager(tester).layout.pages.length, greaterThan(1));
         await _tapSide(tester, 1);
         expect(_pager(tester).pageIndex, 1);
         await _openAppearance(tester);
         expect(find.text('翻页'), findsOneWidget);
         await closeReaderSettingsSheet(tester);
-        await tester.pumpAndSettle();
+        await pumpReaderAndSettle(tester);
         expect(tester.takeException(), isNull);
         await tester.pumpWidget(const SizedBox.shrink());
       },
@@ -575,10 +731,13 @@ void main() {
     try {
       await _size(tester, const Size(390, 844));
       await _loadPreviewFont(tester);
-      await tester.pumpWidget(_app());
-      await tester.pumpAndSettle();
+      await pumpReaderWidget(tester, _app());
+      await pumpReaderAndSettle(tester);
+      expect(_pager(tester).layout.pages.length, greaterThan(1));
+      expect(_pager(tester).pageIndex, 0);
       await _capture(tester, 'paged-reading');
       await _tapSide(tester, 1);
+      expect(_pager(tester).pageIndex, 1);
       await _capture(tester, 'paged-second');
       await _openAppearance(tester);
       expect(find.text('翻页'), findsOneWidget);
@@ -588,7 +747,7 @@ void main() {
     } finally {
       debugDisableShadows = oldShadows;
     }
-  }, skip: _previewFont.isEmpty);
+  });
 }
 
 final _surface = find.byKey(const ValueKey('reader-page-surface'));
@@ -618,7 +777,11 @@ Widget _app({
   ChapterTextLoader? loader,
   int startIndex = 0,
   double scale = 1,
+  bool customPalette = false,
 }) => MaterialApp(
+  theme: customPalette
+      ? ThemeData(extensions: [ThemeColors.fromTheme(ThemeData())])
+      : null,
   builder: (context, child) => RepaintBoundary(
     key: const ValueKey('pagination-preview'),
     child: MediaQuery(
@@ -653,7 +816,11 @@ Future<void> _tapSide(WidgetTester tester, int direction) async {
   await tester.tapAt(
     Offset(rect.left + rect.width * (direction > 0 ? .9 : .1), rect.center.dy),
   );
-  await tester.pumpAndSettle();
+  await pumpReaderAndSettle(tester);
+  // The page callback deliberately defers persistence until its animation has
+  // settled. Assertions using the store need the final saved position.
+  await tester.pump(const Duration(milliseconds: 600));
+  await pumpReaderAndSettle(tester);
 }
 
 Future<void> _swipe(WidgetTester tester, int direction) async {
@@ -661,17 +828,17 @@ Future<void> _swipe(WidgetTester tester, int direction) async {
     _surface,
     Offset(-direction * tester.getRect(_surface).width * .8, 0),
   );
-  await tester.pumpAndSettle();
+  await pumpReaderAndSettle(tester);
 }
 
 Future<void> _openAppearance(WidgetTester tester) async {
   final settings = find.byKey(const ValueKey('reader-settings'));
   if (settings.evaluate().isEmpty) {
     await tester.tapAt(tester.getRect(_surface).center);
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
   }
   await tester.tap(settings);
-  await tester.pumpAndSettle();
+  await pumpReaderAndSettle(tester);
 }
 
 void _expectAnchor(WidgetTester tester, MemoryReaderStore store, int anchor) {

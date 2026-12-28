@@ -35,13 +35,24 @@ class HomeChip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
+    final minimal = palette.isMinimal;
     // eink 下 palette.ink = 黑、palette.canvas = 白，下面两行自然得到
     // 黑底白字 / 白底黑字；非 eink 沿用搜索页的 soft → ink 选中。
-    final background = selected ? palette.ink : palette.soft;
+    final background = selected
+        ? palette.ink
+        : (minimal ? palette.surface : palette.soft);
     final foreground = selected ? palette.canvas : palette.ink;
     final side = palette.eink && !selected
         ? const BorderSide(color: Colors.black)
+        : minimal && !selected
+        ? BorderSide(color: palette.line, width: 0.6)
         : BorderSide.none;
+    final OutlinedBorder shape = minimal
+        ? RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12),
+            side: side,
+          )
+        : StadiumBorder(side: side);
     return Semantics(
       label: semanticLabel,
       selected: selected,
@@ -60,11 +71,11 @@ class HomeChip extends StatelessWidget {
           ),
           tapTargetSize: MaterialTapTargetSize.padded,
           visualDensity: VisualDensity.standard,
-          shape: StadiumBorder(side: side),
-          textStyle: const TextStyle(
+          shape: shape,
+          textStyle: TextStyle(
             fontSize: 13,
             height: 1.2,
-            fontWeight: FontWeight.w600,
+            fontWeight: minimal ? FontWeight.w500 : FontWeight.w600,
           ),
         ).copyWith(side: WidgetStatePropertyAll(side)),
         child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),

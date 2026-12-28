@@ -114,10 +114,3 @@ void registerDefaultHomeCells({
     ),
   );
 }
-
-/// Cards a block should show, using its own cards and then its children's.
-///
-/// Blocks differ in where they put the payload: `RankCellV3`(511) nests one
-/// card per child, `MultiTabMixedUnlimitedV2`(384) wraps a single child holding
-/// them all. Both end up here.
-List<MediaItem> homeCellCards(HomeCell cell) => cell.flatten();

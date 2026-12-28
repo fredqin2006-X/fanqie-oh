@@ -35,6 +35,7 @@ class AppLog with WidgetsBindingObserver {
 
   /// 上次会话从落盘文件回读的条目：只用于查看与导出，不再写回文件（避免重复）。
   final List<LogEntry> _history = <LogEntry>[];
+  final List<LogEntry> _exitHistory = <LogEntry>[];
   final ValueNotifier<int> revision = ValueNotifier<int>(0);
 
   int _capacity = defaultCapacity;
@@ -46,7 +47,17 @@ class AppLog with WidgetsBindingObserver {
   bool _observing = false;
 
   /// 当前可查看的日志 = 上次会话回读 + 本次会话内存缓冲（只读视图）。
-  List<LogEntry> get entries => List.unmodifiable([..._history, ..._entries]);
+  List<LogEntry> get entries =>
+      List.unmodifiable([..._exitHistory, ..._history, ..._entries]);
+
+  /// Bounded system exit evidence, restored separately without re-appending it
+  /// on every launch or losing it when ordinary logs fill the ring buffer.
+  void restoreExitHistory(List<LogEntry> entries) {
+    _exitHistory
+      ..clear()
+      ..addAll(entries.take(5));
+    revision.value++;
+  }
 
   /// 是否已被 [install] 接管（用于测试与幂等保护）。
   bool installed = false;
@@ -196,6 +207,7 @@ class AppLog with WidgetsBindingObserver {
 
   /// 清空当前可查看的日志（历史 + 本次会话）；不删除落盘文件。
   void clear() {
+    _exitHistory.clear();
     _history.clear();
     _entries.clear();
     revision.value++;
@@ -255,6 +267,7 @@ class AppLog with WidgetsBindingObserver {
     uninstall();
     await _files.close();
     _history.clear();
+    _exitHistory.clear();
     _entries.clear();
     revision.value++;
     _capacity = defaultCapacity;

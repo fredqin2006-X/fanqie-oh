@@ -1,7 +1,6 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/models/audio_extra.dart';
 import 'package:fqapp/models/chapter_media.dart';
 import 'package:fqapp/models/media_item.dart';
@@ -15,6 +14,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'support/controlled_player.dart';
 import 'support/fakes.dart';
+import 'support/flutter_test_compat.dart';
 
 void main() {
   setUp(() {
@@ -24,19 +24,21 @@ void main() {
   });
 
   for (final width in [699.0, 700.0, 800.0]) {
-    testWidgets('Linux listening layout at $width logical pixels', (
-      tester,
-    ) async {
-      final app = await _mount(tester, size: Size(width, 800));
-      app.open();
-      await _flush(tester);
-      expect(
-        tester.view.physicalSize / tester.view.devicePixelRatio,
-        Size(width, 800),
-      );
-      expect(app.players.single.isPlaying, isTrue);
-      expect(tester.takeException(), isNull);
-    }, variant: TargetPlatformVariant({TargetPlatform.linux}));
+    testWidgets(
+      'Linux listening layout at $width logical pixels',
+      (tester) async {
+        final app = await _mount(tester, size: Size(width, 800));
+        app.open();
+        await _flush(tester);
+        expect(
+          tester.view.physicalSize / tester.view.devicePixelRatio,
+          Size(width, 800),
+        );
+        expect(app.players.single.isPlaying, isTrue);
+        expect(tester.takeException(), isNull);
+      },
+      variant: TargetPlatformVariant({TargetPlatform.linux}),
+    );
   }
 
   testWidgets(
@@ -185,6 +187,57 @@ void main() {
     },
   );
 
+  testWidgets(
+    'a staged voice uses the scope play gate without cancelling itself',
+    (tester) async {
+      final app = await _mount(tester);
+      app.voiceChoices = true;
+      app.open();
+      await _flush(tester);
+      final old = app.players.single;
+      old.emitPosition(const Duration(seconds: 37));
+      await _flush(tester);
+      await _chooseSecondVoice(tester);
+
+      expect(app.players, hasLength(2));
+      final candidate = app.players.last;
+      expect(candidate.isPlaying, isTrue);
+      expect(
+        old.disposed,
+        isFalse,
+        reason: 'retain rollback until real movement',
+      );
+      candidate.emitPosition(candidate.position + const Duration(seconds: 1));
+      await _flush(tester);
+      expect(old.disposed, isTrue);
+      expect(candidate.isPlaying, isTrue);
+      expect(ListeningSession.instance.toneId, 'voice-b');
+      expect(ListeningSession.instance.playing, isTrue);
+    },
+  );
+
+  testWidgets('external media pauses a staged voice and prevents auto resume', (
+    tester,
+  ) async {
+    final app = await _mount(tester);
+    app.voiceChoices = true;
+    app.open();
+    await _flush(tester);
+    final old = app.players.single;
+    await _chooseSecondVoice(tester);
+    final candidate = app.players.last;
+    expect(candidate.isPlaying, isTrue);
+    final video = ControlledNativePlayer();
+    await NativePlayer.beforePlay!(video);
+    await _flush(tester);
+    candidate.emitPosition(const Duration(seconds: 1));
+    await _flush(tester);
+    expect(candidate.isPlaying, isFalse);
+    expect(old.isPlaying, isFalse);
+    expect(ListeningSession.instance.playing, isFalse);
+    await video.dispose();
+  });
+
   testWidgets('a manual page turn keeps playback running', (tester) async {
     final app = await _mount(tester);
     app.open();
@@ -232,11 +285,12 @@ Future<_Harness> _mount(
   await tester.binding.setSurfaceSize(size);
   tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
   addTearDown(() async {
-    await tester.pumpWidget(const SizedBox.shrink());
+    await pumpReaderWidget(tester, const SizedBox.shrink());
     await _flush(tester);
     await tester.binding.setSurfaceSize(null);
   });
-  await tester.pumpWidget(
+  await pumpReaderWidget(
+    tester,
     MaterialApp(
       navigatorKey: app.navigator,
       builder: (_, child) =>
@@ -257,9 +311,19 @@ Future<void> _flush(WidgetTester tester) async {
   // single long pump does not finish them. Pump several more frames so
   // the popped page disposes and the scope rebuilds its mini bar.
   for (var i = 0; i < 6; i++) {
+    await tester.runAsync(() => Future<void>.delayed(Duration.zero));
     await tester.pump(const Duration(milliseconds: 100));
   }
   await tester.pump();
+}
+
+Future<void> _chooseSecondVoice(WidgetTester tester) async {
+  final entry = find.byKey(const Key('audio-voice'));
+  await tester.ensureVisible(entry);
+  await tester.tap(entry);
+  await _flush(tester);
+  await tester.tap(find.byKey(const ValueKey('voice_option_voice-b')));
+  await _flush(tester);
 }
 
 class _Harness {
@@ -267,6 +331,7 @@ class _Harness {
   final store = ControlledReaderStore();
   final players = <ControlledNativePlayer>[];
   Completer<AudioSource>? sourceGate;
+  bool voiceChoices = false;
 
   /// 打开同一本书的阅读页：迷你栏留在原地，阅读页在 initState 里注册
   /// 「跳到播放位置」。
@@ -310,6 +375,7 @@ class _Harness {
             ],
             startIndex: startIndex,
             startPosition: startPosition,
+            initialToneId: voiceChoices ? 'voice-a' : null,
             historyStore: store,
             sourceLoader: (id, {toneId}) async => sourceGate != null
                 ? await sourceGate!.future
@@ -319,13 +385,25 @@ class _Harness {
                     toneId: toneId ?? '0',
                   ),
             voicesLoader: () async => const [],
+            extrasLoader: voiceChoices
+                ? (_) async => const AudioExtras(
+                    tones: AudioToneSet(
+                      ttsTones: [
+                        AudioTone(id: 'voice-a', title: '声音 A'),
+                        AudioTone(id: 'voice-b', title: '声音 B'),
+                      ],
+                    ),
+                  )
+                : null,
             // The reader only shows the play/pause capsule while the spoken
             // sentence is on screen; give this session a cue that exists in
             // the reader's text.
             subtitleLoader: (id, toneId) async =>
                 SubtitleTrack([SubtitleCue(startMs: 0, text: '第一段。')]),
             playerFactory: () {
-              final player = ControlledNativePlayer();
+              final player = voiceChoices
+                  ? _GateNativePlayer()
+                  : ControlledNativePlayer();
               players.add(player);
               return player;
             },
@@ -333,6 +411,15 @@ class _Harness {
         ),
       ),
     );
+  }
+}
+
+/// Exercise the global gate that lightweight playback fakes normally bypass.
+class _GateNativePlayer extends ControlledNativePlayer {
+  @override
+  Future<void> play() async {
+    await NativePlayer.beforePlay?.call(this);
+    await super.play();
   }
 }
 

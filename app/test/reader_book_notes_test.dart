@@ -1,10 +1,13 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/models/media_item.dart';
+import 'package:fqapp/services/book_txt_export.dart';
 import 'package:fqapp/services/reader_bookmark_store.dart';
 import 'package:fqapp/services/reader_preferences.dart';
+import 'package:fqapp/services/reader_underline_export.dart';
 import 'package:fqapp/services/reader_underline_store.dart';
 import 'package:fqapp/widgets/reader/reader_book_notes.dart';
 
@@ -93,6 +96,37 @@ class _Underlines extends ReaderUnderlineStore {
     ranges.removeWhere((r) => r.key == key);
     changes.value++;
   }
+
+  @override
+  Future<void> updateParagraph(ReaderUnderline underline) async {
+    paragraphs = [
+      for (final mark in paragraphs)
+        if (mark.key == underline.key) underline else mark,
+    ];
+    changes.value++;
+  }
+
+  @override
+  Future<void> updateRange(ReaderRangeUnderline underline) async {
+    ranges = [
+      for (final mark in ranges)
+        if (mark.key == underline.key) underline else mark,
+    ];
+    changes.value++;
+  }
+}
+
+class _CaptureSink implements TxtSink {
+  final saved = <({String fileName, String text})>[];
+
+  @override
+  Future<ExportTarget> saveText({
+    required String fileName,
+    required String text,
+  }) async {
+    saved.add((fileName: fileName, text: text));
+    return ExportTarget(path: fileName, isPublic: true);
+  }
 }
 
 Widget _host(
@@ -102,6 +136,10 @@ Widget _host(
   List<Chapter>? chapters,
   ReaderThemePreset preset = ReaderThemePreset.light,
   double scale = 1,
+  bool underlinesOnly = false,
+  String title = '',
+  String author = '',
+  TxtSink? exportSink,
   ValueChanged<ReaderBookmark>? onBookmark,
   ValueChanged<ReaderUnderline>? onUnderline,
   ValueChanged<ReaderRangeUnderline>? onRangeUnderline,
@@ -120,6 +158,10 @@ Widget _host(
       onBookmark: onBookmark ?? (_) {},
       onUnderline: onUnderline ?? (_) {},
       onRangeUnderline: onRangeUnderline ?? (_) {},
+      title: title,
+      author: author,
+      exportSink: exportSink,
+      underlinesOnly: underlinesOnly,
     ),
   ),
 );
@@ -131,6 +173,9 @@ Finder _delete(String type, String key) =>
 
 Future<void> _tap(WidgetTester tester, Finder finder) async {
   await tester.ensureVisible(finder);
+  // Sliver scrolling updates the viewport before it lays out the revealed row.
+  await tester.pumpAndSettle();
+  expect(finder.hitTestable(), findsOneWidget);
   await tester.tap(finder);
   await tester.pumpAndSettle();
 }
@@ -225,6 +270,139 @@ void main() {
     },
   );
 
+  testWidgets('underline list edits color and note without changing identity', (
+    tester,
+  ) async {
+    await tester.pumpWidget(_host(bookmarks, underlines, underlinesOnly: true));
+    await tester.pumpAndSettle();
+
+    final paragraphEdit = find.byKey(
+      ValueKey('reader-book-notes-edit-underline:${_paragraph.key}'),
+    );
+    await _tap(tester, paragraphEdit);
+    await tester.tap(
+      find.byKey(ValueKey('reader-underline-color-${0xff1e88e5}')),
+    );
+    await tester.enterText(
+      find.byKey(const ValueKey('reader-underline-note')),
+      '伏笔备注',
+    );
+    await tester.tap(find.byKey(const ValueKey('reader-underline-save')));
+    await tester.pumpAndSettle();
+
+    expect(underlines.paragraphs.single.key, _paragraph.key);
+    expect(underlines.paragraphs.single.color, 0xff1e88e5);
+    expect(underlines.paragraphs.single.note, '伏笔备注');
+    expect(find.text('备注：伏笔备注'), findsOneWidget);
+    expect(find.text('自定义颜色'), findsOneWidget);
+  });
+
+  test('Markdown groups paragraph ordinals separately from range offsets', () {
+    final output = ReaderUnderlineExport.toMarkdown(
+      title: '书籍',
+      author: '',
+      chapterTitles: const {'first': '第一章'},
+      paragraphs: const [
+        ReaderUnderline(
+          bookId: 'book',
+          chapterId: 'first',
+          blockIndex: 10,
+          text: '后文段落',
+        ),
+        ReaderUnderline(
+          bookId: 'book',
+          chapterId: 'first',
+          blockIndex: 1,
+          text: '前文段落',
+        ),
+      ],
+      ranges: const [
+        ReaderRangeUnderline(
+          bookId: 'book',
+          chapterId: 'first',
+          start: 5,
+          end: 8,
+          text: '前文选文',
+        ),
+        ReaderRangeUnderline(
+          bookId: 'book',
+          chapterId: 'first',
+          start: 50,
+          end: 53,
+          text: '后文选文',
+        ),
+      ],
+    );
+    expect(output, contains('先列段落划线（按段落顺序）'));
+    expect(output.indexOf('前文段落'), lessThan(output.indexOf('后文段落')));
+    expect(output.indexOf('后文段落'), lessThan(output.indexOf('前文选文')));
+    expect(output.indexOf('前文选文'), lessThan(output.indexOf('后文选文')));
+  });
+
+  testWidgets('underline list exports manual records as JSON and Markdown', (
+    tester,
+  ) async {
+    const paragraph = ReaderUnderline(
+      bookId: 'book',
+      chapterId: 'first',
+      paraIndex: 71,
+      blockIndex: 3,
+      text: 'paragraph excerpt',
+      color: 0xff43a047,
+      note: 'JSON and Markdown note',
+    );
+    const range = ReaderRangeUnderline(
+      bookId: 'book',
+      chapterId: 'first',
+      start: 83,
+      end: 97,
+      text: 'range excerpt',
+      color: 0xff1e88e5,
+      note: 'range note',
+    );
+    underlines.paragraphs = [paragraph];
+    underlines.ranges = [range];
+    final sink = _CaptureSink();
+    await tester.pumpWidget(
+      _host(
+        bookmarks,
+        underlines,
+        underlinesOnly: true,
+        title: '星海漫游',
+        author: '作者',
+        exportSink: sink,
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await _tap(
+      tester,
+      find.byKey(const ValueKey('reader-underlines-export-json')),
+    );
+    expect(sink.saved, hasLength(1));
+    expect(sink.saved.single.fileName, 'underlines-星海漫游.json');
+    final json = jsonDecode(sink.saved.single.text) as Map<String, dynamic>;
+    expect(json['format'], 'fqapp-reader-underlines');
+    expect(json['bookId'], 'book');
+    expect(json['paragraphs'], [paragraph.toMap()]);
+    expect(json['ranges'], [range.toMap()]);
+    expect(json.toString(), isNot(contains('bookmark excerpt')));
+
+    await _tap(
+      tester,
+      find.byKey(const ValueKey('reader-underlines-export-markdown')),
+    );
+    expect(sink.saved, hasLength(2));
+    expect(sink.saved.last.fileName, 'underlines-星海漫游.md');
+    expect(sink.saved.last.text, contains('# 星海漫游 · 作者'));
+    expect(sink.saved.last.text, contains('## 第一章'));
+    expect(sink.saved.last.text, contains('paragraph excerpt'));
+    expect(sink.saved.last.text, contains('选文划线 · #FF1E88E5'));
+    expect(sink.saved.last.text, contains('备注：range note'));
+    expect(sink.saved.last.text, contains('备注：JSON and Markdown note'));
+    expect(sink.saved.last.text, isNot(contains('bookmark excerpt')));
+  });
+
   testWidgets(
     'delete requires confirmation, cancellation and failed-delete retry preserve records',
     (tester) async {
@@ -237,6 +415,10 @@ void main() {
         find.byKey(const ValueKey('reader-book-notes-cancel-delete')),
       );
       expect(bookmarks.deleted, isEmpty);
+      expect(
+        find.byKey(const ValueKey('reader-book-notes-confirm-delete')),
+        findsNothing,
+      );
       await _tap(tester, _delete('bookmark', _bookmark.key));
       bookmarks.failDelete = true;
       await _tap(
@@ -354,6 +536,12 @@ void main() {
         tester,
         find.byKey(const ValueKey('reader-book-notes-cancel-delete')),
       );
+      expect(
+        find.byKey(const ValueKey('reader-book-notes-confirm-delete')),
+        findsNothing,
+      );
+      expect(underlines.deleted, isEmpty);
+      expect(underlines.paragraphs, contains(_paragraph));
       await _tap(tester, _open('underline', _range.key));
       expect(tester.takeException(), isNull);
       expect(find.byType(ReaderBookNotes), findsOneWidget);

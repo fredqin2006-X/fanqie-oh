@@ -1,10 +1,15 @@
+import '../tablet_layout.dart';
+import '../theme_backdrop.dart';
+import '../../services/app_style_tokens.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 
+import '../app_ui/app_ui_scope.dart';
 import '../home/home_back_button.dart';
 import '../home/home_design.dart';
 import '../home/home_shelf.dart';
 import '../shelf/shelf_design.dart';
+import 'settings_presentation.dart';
 
 /// 设置类页面的共享骨架。
 ///
@@ -37,9 +42,15 @@ AppBar settingsAppBar(
     leadingWidth: 56,
     automaticallyImplyLeading: false,
     leading: showBack
-        ? const Padding(
-            padding: EdgeInsets.only(left: 10),
-            child: Center(child: HomeBackButton()),
+        ? Padding(
+            padding: EdgeInsets.only(
+              left: SettingsPresentation.of(context) ? 8 : 10,
+            ),
+            child: Center(
+              child: HomeBackButton(
+                size: SettingsPresentation.of(context) ? 48 : 36,
+              ),
+            ),
           )
         : null,
     title: Text(title),
@@ -97,7 +108,9 @@ class SettingsScaffold extends StatelessWidget {
       ),
       resizeToAvoidBottomInset: resizeToAvoidBottomInset,
       bottomNavigationBar: bottomNavigationBar,
-      body: body,
+      body: ThemeBackdrop(
+        child: TabletLayout.centered(context, maxWidth: 780, child: body),
+      ),
     );
   }
 }
@@ -121,15 +134,16 @@ class SurfacePanel extends StatelessWidget {
     super.key,
     required this.child,
     this.padding = EdgeInsets.zero,
-    this.radius = SettingsGroupCard.radius,
+    this.radius,
     this.ink = false,
   });
 
   final Widget child;
   final EdgeInsetsGeometry padding;
 
-  /// Corner radius; the shared token by default.
-  final double radius;
+  /// Corner radius; defaults to 4dp in live archive presentation and
+  /// [SettingsGroupCard.radius] otherwise.
+  final double? radius;
 
   /// Host `InkWell` ink and clip it to the shape.
   final bool ink;
@@ -137,12 +151,16 @@ class SurfacePanel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
+    final archiveSurface = palette.isArchive && AppUiScope.isAvailable(context);
+    final effectiveRadius = palette.custom != null
+        ? AppStyleTokens.of(context).panelRadius
+        : radius ?? (archiveSurface ? 4.0 : SettingsGroupCard.radius);
     final body = Padding(padding: padding, child: child);
     if (!ink) {
       return DecoratedBox(
         decoration: BoxDecoration(
           color: palette.surface,
-          borderRadius: BorderRadius.circular(radius),
+          borderRadius: BorderRadius.circular(effectiveRadius),
           border: Border.all(color: palette.line, width: 0.6),
         ),
         child: body,
@@ -152,7 +170,7 @@ class SurfacePanel extends StatelessWidget {
       color: palette.surface,
       clipBehavior: Clip.antiAlias,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(radius),
+        borderRadius: BorderRadius.circular(effectiveRadius),
         side: BorderSide(color: palette.line, width: 0.6),
       ),
       child: body,
@@ -169,20 +187,26 @@ class SettingsGroupCard extends StatelessWidget {
     super.key,
     required this.children,
     this.showDividers = true,
+    this.indent,
   });
 
   /// 设置卡片的唯一圆角。
   static const double radius = 20;
 
-  /// 行间分隔线的左侧缩进。
+  /// 行间分隔线的默认左侧缩进（38dp 图标砖 + 12dp 间距 + 16dp 边距）。
   static const double dividerIndent = 68;
 
   final List<Widget> children;
   final bool showDividers;
+  final double? indent;
 
   @override
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
+    final flatIcons =
+        palette.isMinimal ||
+        (palette.isArchive && AppUiScope.isAvailable(context));
+    final effectiveIndent = indent ?? (flatIcons ? 48.0 : dividerIndent);
     return SurfacePanel(
       ink: true,
       child: Column(
@@ -190,7 +214,7 @@ class SettingsGroupCard extends StatelessWidget {
         children: [
           for (var i = 0; i < children.length; i++) ...[
             if (i > 0 && showDividers)
-              Divider(height: 1, indent: dividerIndent, color: palette.line),
+              Divider(height: 1, indent: effectiveIndent, color: palette.line),
             children[i],
           ],
         ],
@@ -241,16 +265,28 @@ class SettingsRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
-    final trailing = this.trailing ?? _defaultTrailing(palette);
+    final polished = SettingsPresentation.of(context);
+    final minimal = palette.isMinimal;
+    final flatArchive = palette.isArchive && AppUiScope.isAvailable(context);
+    final flatStyle = minimal || flatArchive;
+    final trailing = this.trailing ?? _defaultTrailing(palette, polished);
     final content = ConstrainedBox(
       constraints: BoxConstraints(
-        minHeight: subtitle == null ? minHeight : minHeightWithSubtitle,
+        minHeight: subtitle == null
+            ? (flatStyle ? minHeight : (polished ? 56 : minHeight))
+            : minHeightWithSubtitle,
       ),
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+        padding: EdgeInsets.symmetric(
+          horizontal: 16,
+          vertical: flatStyle ? (subtitle == null ? 14 : 12) : 8,
+        ),
         child: Row(
           children: [
-            if (icon != null) ...[_icon(palette), const SizedBox(width: 12)],
+            if (icon != null) ...[
+              _icon(palette, polished, flatStyle),
+              const SizedBox(width: 12),
+            ],
             Expanded(
               child: Column(
                 mainAxisSize: MainAxisSize.min,
@@ -261,12 +297,12 @@ class SettingsRow extends StatelessWidget {
                     style: TextStyle(
                       fontSize: 15,
                       height: 1.3,
-                      fontWeight: FontWeight.w600,
+                      fontWeight: flatStyle ? FontWeight.w500 : FontWeight.w600,
                       color: enabled ? palette.ink : palette.muted,
                     ),
                   ),
                   if (subtitle != null) ...[
-                    const SizedBox(height: 4),
+                    SizedBox(height: flatStyle ? 2 : 4),
                     Text(
                       subtitle!,
                       style: TextStyle(
@@ -285,6 +321,23 @@ class SettingsRow extends StatelessWidget {
       ),
     );
     if (onTap == null || !enabled) return content;
+    if (flatStyle || polished) {
+      return Semantics(
+        button: true,
+        label: subtitle == null ? title : '$title，$subtitle',
+        child: Material(
+          color: Colors.transparent,
+          child: InkWell(
+            onTap: onTap,
+            borderRadius: flatStyle
+                ? BorderRadius.zero
+                : BorderRadius.circular(8),
+            splashColor: palette.accentText.withValues(alpha: .08),
+            child: content,
+          ),
+        ),
+      );
+    }
     return HomePressable(
       onTap: onTap!,
       borderRadius: BorderRadius.circular(SettingsGroupCard.radius),
@@ -293,23 +346,40 @@ class SettingsRow extends StatelessWidget {
     );
   }
 
-  Widget _icon(HomePalette palette) {
-    final icon = this.icon!;
-    if (!iconTile) return Icon(icon, size: 19, color: palette.muted);
+  Widget _icon(HomePalette palette, bool polished, bool flatStyle) {
+    final icon = (polished || flatStyle)
+        ? settingsPresentationIcon(title, this.icon!)
+        : this.icon!;
+    if (!iconTile || flatStyle) {
+      return Icon(
+        icon,
+        size: (polished || flatStyle) ? 20 : 19,
+        color: palette.muted,
+      );
+    }
     return Container(
-      width: 38,
-      height: 38,
+      width: polished ? 40 : 38,
+      height: polished ? 40 : 38,
       decoration: BoxDecoration(
         color: palette.soft,
-        borderRadius: BorderRadius.circular(10),
+        borderRadius: BorderRadius.circular(polished ? 8 : 10),
       ),
       child: Icon(icon, size: 20, color: palette.accentText),
     );
   }
 
-  Widget? _defaultTrailing(HomePalette palette) {
+  Widget? _defaultTrailing(HomePalette palette, bool polished) {
+    final minimal = palette.isMinimal;
     final chevron = (showChevron ?? onTap != null)
-        ? Icon(LucideIcons.chevron_right, size: 18, color: palette.muted)
+        ? Icon(
+            LucideIcons.chevron_right,
+            size: minimal ? 18 : (polished ? 20 : 18),
+            color: minimal
+                ? (palette.eink
+                      ? palette.ink
+                      : palette.muted.withValues(alpha: 0.65))
+                : palette.muted,
+          )
         : null;
     if (value == null && chevron == null) return null;
     return Row(
@@ -351,11 +421,13 @@ class SettingsSectionHeader extends StatelessWidget {
 class SettingsSwitch extends StatelessWidget {
   const SettingsSwitch({
     super.key,
+    this.switchKey,
     required this.value,
     required this.onChanged,
     this.semanticLabel,
   });
 
+  final Key? switchKey;
   final bool value;
   final ValueChanged<bool>? onChanged;
   final String? semanticLabel;
@@ -367,6 +439,7 @@ class SettingsSwitch extends StatelessWidget {
     return Semantics(
       label: semanticLabel,
       child: Switch(
+        key: switchKey,
         value: value,
         onChanged: onChanged,
         thumbColor: WidgetStateProperty.resolveWith(
@@ -408,12 +481,14 @@ Future<bool> showSettingsConfirmDialog({
   String confirmLabel = '确定',
   String cancelLabel = '取消',
   bool destructive = false,
+  bool scrollable = false,
 }) async {
   final confirmed = await showDialog<bool>(
     context: context,
     builder: (dialogContext) {
       final palette = HomePalette.of(dialogContext);
       return AlertDialog(
+        scrollable: scrollable,
         title: Text(title),
         content: message == null ? null : Text(message),
         actions: [

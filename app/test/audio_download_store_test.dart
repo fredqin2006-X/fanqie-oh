@@ -5,7 +5,6 @@ import 'package:hive_ce/hive.dart';
 
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/services/audio_download_store.dart';
-import 'package:fqapp/services/secure_key_provider.dart';
 
 void main() {
   late Directory temp;
@@ -17,17 +16,14 @@ void main() {
     Hive.init(temp.path);
     audioDir = Directory('${temp.path}${Platform.pathSeparator}offline-audio')
       ..createSync();
-    store = HiveAudioDownloadStore(
-      keys: SecureKeyProvider(storage: InMemorySecureKeyStorage()),
-      directoryResolver: () async => temp,
-    );
+    store = HiveAudioDownloadStore(directoryResolver: () async => temp);
     await store.warmUp();
   });
 
   tearDown(() async {
     await Hive.close();
     try {
-      await Hive.deleteBoxFromDisk('audio_download_v1_enc');
+      await Hive.deleteBoxFromDisk('audio_download_v1');
     } catch (_) {}
     try {
       await temp.delete(recursive: true);
@@ -76,7 +72,7 @@ void main() {
 
   test('the chapter record itself never carries keyHex', () async {
     await store.saveChapter(chapter());
-    final box = Hive.box<dynamic>('audio_download_v1_enc');
+    final box = Hive.box<dynamic>('audio_download_v1');
     final raw = box.get('chapter:ch1|toneA');
     expect(raw, isA<Map>());
     expect((raw as Map).containsKey('keyHex'), isFalse);
@@ -95,6 +91,26 @@ void main() {
     expect(await store.chapter('ch1', toneId: 'toneC'), isNull);
   });
 
+  test(
+    'summary counts only the selected book and tone without changing the total',
+    () async {
+      await store.saveChapter(chapter(bytes: 100));
+      await store.saveChapter(chapter(itemId: 'ch2', bytes: 200));
+      await store.saveChapter(chapter(toneId: 'toneB', bytes: 400));
+      await store.saveChapter(
+        chapter(bookId: 'book2', itemId: 'ch3', bytes: 800),
+      );
+      final summary = await store.downloadedSummary('book1', toneId: 'toneA');
+      expect(summary.ids, {'ch1', 'ch2'});
+      expect(summary.bytes, 300);
+      expect(
+        (await store.downloadedSummary('book2', toneId: 'toneB')).bytes,
+        0,
+      );
+      expect(await store.totalBytes(), 1500);
+    },
+  );
+
   test('tone B does not read tone A key', () async {
     await store.saveChapter(chapter(toneId: 'toneA', keyHex: 'aa' * 16));
     await store.saveChapter(chapter(toneId: 'toneB', keyHex: 'bb' * 16));
@@ -108,7 +124,7 @@ void main() {
     await store.removeChapter('ch1', toneId: 'toneA');
     expect(File(cached.filePath).existsSync(), isFalse);
     expect(await store.chapter('ch1', toneId: 'toneA'), isNull);
-    final box = Hive.box<dynamic>('audio_download_v1_enc');
+    final box = Hive.box<dynamic>('audio_download_v1');
     expect(box.get('key:ch1|toneA'), isNull);
   });
 
@@ -170,7 +186,7 @@ void main() {
         ],
       ),
     );
-    final box = Hive.box<dynamic>('audio_download_v1_enc');
+    final box = Hive.box<dynamic>('audio_download_v1');
     final raw = box.get('book:book1|toneA');
     expect(raw, isA<Map>());
     expect((raw as Map)['title'], '测试书');

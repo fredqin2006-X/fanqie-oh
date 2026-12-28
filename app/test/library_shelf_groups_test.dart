@@ -8,7 +8,6 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/pages/library_page.dart';
-import 'package:fqapp/services/encrypted_hive.dart';
 import 'package:fqapp/services/library_store.dart';
 import 'package:fqapp/services/shelf_group_store.dart';
 import 'package:fqapp/services/shelf_store.dart';
@@ -180,7 +179,7 @@ void main() {
     addTearDown(() => tester.binding.setSurfaceSize(null));
     await tester.runAsync(() async {
       await ShelfStore.instance.add(_item('a', title: '甲书'));
-      await EncryptedHive.box<dynamic>(Hive, ShelfGroupStore.boxName).close();
+      await Hive.box<dynamic>(ShelfGroupStore.boxName).close();
     });
     expect(ShelfGroupStore.instance.isReady, isFalse);
     await tester.pumpWidget(_app());
@@ -207,7 +206,7 @@ void main() {
     ShelfViewStore.instance.resetForTest();
     await tester.runAsync(() async {
       await ShelfStore.instance.add(_item('a', title: '甲书'));
-      await EncryptedHive.box<dynamic>(Hive, ShelfGroupStore.boxName).close();
+      await Hive.box<dynamic>(ShelfGroupStore.boxName).close();
     });
     expect(ShelfGroupStore.instance.isReady, isFalse);
     await tester.pumpWidget(_app());

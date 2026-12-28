@@ -41,7 +41,9 @@ class ReaderListenButton extends StatelessWidget {
       child: Material(
         color: preset.isEink ? Colors.white : Colors.transparent,
         shape: CircleBorder(
-          side: preset.isEink ? const BorderSide() : BorderSide.none,
+          side: preset.isEink
+              ? const BorderSide(color: Colors.black, width: 1.5)
+              : BorderSide.none,
         ),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
@@ -70,7 +72,10 @@ class ReaderListenButton extends StatelessWidget {
                     SizedBox.square(
                       dimension: 18,
                       child: reducedMotion
-                          ? Icon(Icons.hourglass_empty, color: preset.textColor)
+                          ? Icon(
+                              Icons.hourglass_empty,
+                              color: preset.paletteOf(context).textColor,
+                            )
                           : const CircularProgressIndicator(
                               strokeWidth: 2,
                               color: Colors.white,

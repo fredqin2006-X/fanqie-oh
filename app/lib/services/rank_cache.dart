@@ -2,9 +2,8 @@ import 'dart:async';
 
 import 'package:hive_ce_flutter/hive_flutter.dart';
 
-import 'encrypted_hive.dart';
-
 import '../models/rank.dart';
+import 'app_hive.dart';
 
 /// The rank catalogue as previously stored.
 class RankCatalogSnapshot {
@@ -61,16 +60,36 @@ class RankCache {
     final box = _box;
     if (box != null) return box;
     try {
-      return _box = await (_opening ??= EncryptedHive.openBox(_hive, _boxName));
+      return _box = await (_opening ??= AppHive.openBox(_hive, _boxName));
     } on Object {
       _opening = null;
       rethrow;
     }
   }
 
-  /// Opens the box ahead of the first load. Called (and awaited) from app
-  /// bootstrap; a failure leaves every load returning null.
-  Future<void> warmUp() async {
+  /// Opens the box ahead of the first load. Called from app bootstrap without
+  /// blocking the startup gate; the rank page awaits [pendingWarmUp] before its
+  /// first cache read. A failure leaves every load returning null.
+  Future<void> warmUp() {
+    final inFlight = _warmUpInFlight;
+    if (inFlight != null) return inFlight;
+    late final Future<void> future;
+    future = _warmUp().whenComplete(() {
+      if (identical(_warmUpInFlight, future)) _warmUpInFlight = null;
+    });
+    _warmUpInFlight = future;
+    return future;
+  }
+
+  Future<void>? _warmUpInFlight;
+
+  /// [warmUp] 仍在进行时返回该 Future；未开始或已结束时为 null。
+  ///
+  /// 榜单页首次读取缓存前先 await 它，避免可选缓存不挡启动闸门后首屏抢跑
+  /// 成冷加载。
+  Future<void>? get pendingWarmUp => _warmUpInFlight;
+
+  Future<void> _warmUp() async {
     _box = null;
     _opening = null;
     if (!hiveReady) return;

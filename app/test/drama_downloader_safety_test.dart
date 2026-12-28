@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -126,14 +127,26 @@ void main() {
 Future<DramaDownloadTask> _waitForTerminalTask(
   DramaDownloader downloader,
 ) async {
-  for (var i = 0; i < 300; i++) {
+  final terminalTask = Completer<DramaDownloadTask>();
+  void checkTask() {
     final tasks = downloader.value;
-    if (tasks.isNotEmpty &&
+    if (!terminalTask.isCompleted &&
+        tasks.isNotEmpty &&
         (tasks.single.status == DramaDownloadStatus.completed ||
             tasks.single.status == DramaDownloadStatus.failed)) {
-      return tasks.single;
+      terminalTask.complete(tasks.single);
     }
-    await Future<void>.delayed(const Duration(milliseconds: 10));
   }
-  throw StateError('download task did not finish');
+
+  downloader.addListener(checkTask);
+  try {
+    checkTask();
+    // Failed transfers retry after 900ms and 1800ms; allow time for real I/O.
+    return await terminalTask.future.timeout(
+      const Duration(seconds: 10),
+      onTimeout: () => throw StateError('download task did not finish'),
+    );
+  } finally {
+    downloader.removeListener(checkTask);
+  }
 }

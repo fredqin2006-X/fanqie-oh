@@ -1,3 +1,4 @@
+import '../../services/poster_cache.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 
@@ -107,6 +108,10 @@ class _SeriesDetailIntroSectionState extends State<SeriesDetailIntroSection> {
         child: member.avatar.isEmpty
             ? _initial(palette, member)
             : CachedNetworkImage(
+                cacheManager: PosterCache.instance,
+                memCacheWidth: 120,
+                fadeInDuration: Duration.zero,
+                fadeOutDuration: Duration.zero,
                 imageUrl: ApiClient.instance.absoluteUrl(member.avatar),
                 fit: BoxFit.cover,
                 errorWidget: (_, _, _) => _initial(palette, member),

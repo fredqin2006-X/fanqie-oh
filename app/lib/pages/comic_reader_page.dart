@@ -1,12 +1,16 @@
+import '../widgets/tablet_layout.dart';
 import '../services/desktop_platform.dart';
 import '../services/audio_floating_routes.dart';
 import '../widgets/desktop_chapter_sidebar.dart';
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/chapter_media.dart';
+import '../models/comic_reading_mode.dart';
 import '../models/media_item.dart';
 import '../services/api_client.dart';
 import '../services/backend_transport.dart';
@@ -14,8 +18,11 @@ import '../services/comic_page_layout.dart';
 import '../services/fair_memory.dart';
 import '../services/library_store.dart';
 import '../services/chapter_cache_store.dart';
+import '../services/comic_downloads.dart';
 import '../services/media_history_store.dart';
+import '../services/reader_device.dart';
 import '../services/reader_history.dart';
+import '../services/reader_menu_settings.dart';
 import '../services/shelf_store.dart';
 import '../services/shelf_toggle.dart';
 import '../services/user_facing_error.dart';
@@ -25,9 +32,11 @@ import '../widgets/comic/comic_directory_sheet.dart';
 import '../widgets/comic/comic_image_viewer.dart';
 import '../widgets/comic/comic_reader_toolbar.dart';
 import '../widgets/comic/comic_reader_viewport.dart';
+import 'comic_download_sheet.dart';
 import '../widgets/home/home_back_button.dart';
 import '../widgets/home/home_design.dart';
 import '../widgets/home/home_feed_states.dart';
+import '../widgets/home/home_sheet.dart';
 
 // 漫画图的默认提供方放在 ComicImageTile 里（墨水屏包装也在那），这里转出
 // 给既有调用方 / 测试继续从本页面导入。
@@ -39,6 +48,7 @@ part 'comic/comic_reader_session.dart';
 typedef ComicChapterLoader = Future<List<ComicImage>> Function(Chapter chapter);
 typedef ComicImageProviderFactory =
     ImageProvider<Object> Function(ComicImage image);
+typedef _ComicChapterSpan = ({int chapter, int start, int length});
 
 class ComicReaderPage extends StatefulWidget {
   final String bookId;
@@ -49,6 +59,8 @@ class ComicReaderPage extends StatefulWidget {
   final ReaderStore? readerStore;
   final ComicChapterLoader? chapterLoader;
   final ComicImageProviderFactory? imageProviderFactory;
+  final ComicDownloads? downloads;
+  final bool offlineOnly;
 
   /// 目录缓存，供「最近阅读/书架」下次直接续读漫画用。
   ///
@@ -70,6 +82,8 @@ class ComicReaderPage extends StatefulWidget {
     this.readerStore,
     this.chapterLoader,
     this.imageProviderFactory,
+    this.downloads,
+    this.offlineOnly = false,
     this.cache,
     this.shelfItem,
   });
@@ -80,6 +94,8 @@ class ComicReaderPage extends StatefulWidget {
 
 class _ComicReaderPageState extends State<ComicReaderPage>
     with WidgetsBindingObserver {
+  static const _defaultReadingModeKey = 'comic_reader_default_reading_mode';
+
   final _scroll = ScrollController(keepScrollOffset: false);
   // 翻页模式专用；条漫模式不用控制器，位置由 _scroll 负责。
   PageController? _pageController;
@@ -105,10 +121,13 @@ class _ComicReaderPageState extends State<ComicReaderPage>
   late int _chapterIndex;
   List<ComicImage> _images = const [];
   List<double> _ratios = const [];
+  final List<_ComicChapterSpan> _spans = [];
   final Set<int> _readyImages = {};
   ComicPageLayout? _layout;
+  ComicPageLayout? _previousLayout;
   double _layoutWidth = 0;
   int _layoutRevision = 0;
+  final _stripRevision = ValueNotifier<int>(0);
   int _builtLayoutRevision = -1;
   double? _restoreAnchor;
   int _restoreTicket = 0;
@@ -117,11 +136,19 @@ class _ComicReaderPageState extends State<ComicReaderPage>
   /// In-flight comic image request; cancelled when a newer chapter load wins or
   /// the page is disposed.
   BackendRequest? _imageRequest;
+  BackendRequest? _nextImageRequest;
+  String? _nextChapterError;
   int _visiblePage = 0;
+  int _lastReadPage = 0;
   double _lastPosition = 0;
   bool _restoring = true;
   bool _loading = true;
-  bool _pagedMode = false;
+  ComicReadingMode _comicMode = ComicReadingMode.inherit;
+  ComicReadingMode _defaultMode = ComicReadingMode.strip;
+  late final Future<void> _readingModesReady = _loadReadingModes();
+  final _device = ReaderDevice();
+  ReaderMenuSettings? _menuSettings;
+  bool _deviceActive = true;
   bool _progressReady = false;
   bool _appActive = true;
   bool _sessionActive = false;
@@ -133,6 +160,10 @@ class _ComicReaderPageState extends State<ComicReaderPage>
   String? _error;
 
   Chapter get _chapter => widget.chapters[_chapterIndex];
+  String get _comicModeKey => 'comic_reader_mode.${widget.bookId}';
+  ComicReadingMode get _readingMode =>
+      _comicMode == ComicReadingMode.inherit ? _defaultMode : _comicMode;
+  bool get _pagedMode => _readingMode.isPaged;
 
   /// part 里的扩展不是 [State] 子类，不能直接调受保护的 `setState`，
   /// 统一转一层（与 reader_page 的 `_setState` 相同）。
@@ -142,6 +173,15 @@ class _ComicReaderPageState extends State<ComicReaderPage>
   void didChangeDependencies() {
     super.didChangeDependencies();
     AudioFloatingRouteScope.configure(context, hidden: true);
+    _device.updateOrientationRoute(context, (settings) {
+      if (settings != null) _menuSettings = settings;
+      _syncOrientation();
+    });
+  }
+
+  void _syncOrientation() {
+    if (!_deviceActive || widget.chapters.isEmpty) return;
+    unawaited(_device.syncOrientation(_menuSettings?.screenOrientation));
   }
 
   @override
@@ -154,6 +194,9 @@ class _ComicReaderPageState extends State<ComicReaderPage>
     _appActive =
         WidgetsBinding.instance.lifecycleState == null ||
         WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
+    _deviceActive =
+        _appActive ||
+        WidgetsBinding.instance.lifecycleState == AppLifecycleState.inactive;
     _chapterIndex = widget.chapters.isEmpty
         ? 0
         : widget.startIndex.clamp(0, widget.chapters.length - 1);
@@ -169,7 +212,9 @@ class _ComicReaderPageState extends State<ComicReaderPage>
 
   @override
   void dispose() {
+    if (ReaderDevice.supportsOrientation) unawaited(_device.close());
     _imageRequest?.cancel();
+    _nextImageRequest?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     _unregisterFairMemoryFlush?.call();
     _unregisterFairMemoryFlush = null;
@@ -177,6 +222,7 @@ class _ComicReaderPageState extends State<ComicReaderPage>
     _settleReadTime();
     _sessionActive = false;
     unawaited(_saveProgress());
+    _stripRevision.dispose();
     _scroll.dispose();
     _pageController?.dispose();
     super.dispose();
@@ -185,6 +231,14 @@ class _ComicReaderPageState extends State<ComicReaderPage>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     final active = state == AppLifecycleState.resumed;
+    if (state != AppLifecycleState.inactive) {
+      _deviceActive = active;
+      if (active) {
+        _syncOrientation();
+      } else {
+        unawaited(_device.syncOrientation(null));
+      }
+    }
     if (!active && _appActive) {
       _settleReadTime();
       _sessionActive = false;
@@ -198,7 +252,13 @@ class _ComicReaderPageState extends State<ComicReaderPage>
 
   @override
   Widget build(BuildContext context) {
-    if (!isWindowsDesktop) return _buildSurface(context);
+    if (!isWindowsDesktop) {
+      return TabletLayout.centered(
+        context,
+        maxWidth: 920,
+        child: _buildSurface(context),
+      );
+    }
     final palette = HomePalette.of(context);
     return ValueListenableBuilder<bool>(
       valueListenable: DesktopPlatform.fullscreen,

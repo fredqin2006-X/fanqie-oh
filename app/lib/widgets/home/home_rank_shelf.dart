@@ -12,6 +12,7 @@ import '../../models/book_detail.dart' show formatCounter;
 import '../../models/media_item.dart';
 import '../../services/app_style_tokens.dart';
 import '../../services/poster_cache.dart';
+import '../../services/renderer_capabilities.dart';
 import 'home_archive.dart';
 import 'home_design.dart';
 import 'home_media_card.dart';
@@ -237,7 +238,21 @@ class _HomeRankShelfState extends State<HomeRankShelf> {
 
   ImageConfiguration _config = ImageConfiguration.empty;
   _ShelfGeometry? _geometry;
-  int _focus = 0;
+  final _focused = ValueNotifier(0);
+  final _coverRevision = ValueNotifier(0);
+  int get _focus => _focused.value;
+  set _focus(int index) => _focused.value = index;
+  List<_Volume> _volumes = const [];
+  Record? _volumeStyle;
+
+  void _clearVolumes() {
+    for (final volume in _volumes) {
+      volume.dispose();
+    }
+    _volumes = const [];
+    _volumeStyle = null;
+  }
+
   bool _scrollAlignmentPending = false;
   int? _targetIndex;
   int _scrollCommand = 0;
@@ -287,7 +302,31 @@ class _HomeRankShelfState extends State<HomeRankShelf> {
     if (widget.flat && !_flat) {
       _switchToFlat();
     }
-    if (!_sameBooks(oldWidget.books, widget.books)) {
+    if (!widget.flat && oldWidget.flat && _flat && !HomeRankShelf.degraded) {
+      _flat = false;
+      _scrollAlignmentPending = true;
+      _resolveImages();
+      _startProbe();
+    }
+    final changed = !_sameBooks(oldWidget.books, widget.books);
+    if (changed ||
+        widget.books.asMap().entries.any((entry) {
+          final old = oldWidget.books[entry.key];
+          return old.title != entry.value.title ||
+              old.author != entry.value.author;
+        })) {
+      _clearVolumes();
+    }
+    if (!changed &&
+        !_flat &&
+        widget.books.asMap().entries.any(
+          (entry) => oldWidget.books[entry.key].cover != entry.value.cover,
+        )) {
+      _releaseImages();
+      _resolveImages();
+      _coverRevision.value++;
+    }
+    if (changed) {
       // 换榜才回到第一本；同一批书的父级重建不能冲掉当前名次。
       _focus = 0;
       _scrollAlignmentPending = true;
@@ -310,6 +349,9 @@ class _HomeRankShelfState extends State<HomeRankShelf> {
       ..removeListener(_onScroll)
       ..dispose();
     _releaseImages();
+    _clearVolumes();
+    _focused.dispose();
+    _coverRevision.dispose();
     super.dispose();
   }
 
@@ -356,6 +398,7 @@ class _HomeRankShelfState extends State<HomeRankShelf> {
       _targetIndex = null;
       _scrollCommand++;
     });
+    _clearVolumes();
     // 降级后平面轨道自己加载封面，3D 解好的图和流监听不再需要。
     _releaseImages();
   }
@@ -381,7 +424,8 @@ class _HomeRankShelfState extends State<HomeRankShelf> {
           return;
         }
         final previous = _images[key];
-        setState(() => _images[key] = info.image);
+        _images[key] = info.image;
+        _coverRevision.value++;
         previous?.dispose();
       }, onError: (_, _) {});
       // 缓存命中时 addListener 会同步回调，必须先登记订阅。
@@ -427,7 +471,7 @@ class _HomeRankShelfState extends State<HomeRankShelf> {
         .round()
         .clamp(0, math.max(0, widget.books.length - 1))
         .toInt();
-    if (next != _focus) setState(() => _focus = next);
+    _focus = next;
   }
 
   void _onFlatScroll() {
@@ -441,7 +485,7 @@ class _HomeRankShelfState extends State<HomeRankShelf> {
         .round()
         .clamp(0, math.max(0, widget.books.length - 1))
         .toInt();
-    if (next != _focus) setState(() => _focus = next);
+    _focus = next;
   }
 
   void _alignScrollAfterLayout(Duration _) {
@@ -471,7 +515,7 @@ class _HomeRankShelfState extends State<HomeRankShelf> {
     final palette = HomePalette.of(context);
     final books = widget.books;
     if (books.isEmpty) return const SizedBox.shrink();
-    final index = _focus.clamp(0, books.length - 1);
+
     return Center(
       heightFactor: 1,
       child: ConstrainedBox(
@@ -499,17 +543,28 @@ class _HomeRankShelfState extends State<HomeRankShelf> {
             if (_flat) {
               return _buildFlat(context, palette, books, geometry);
             }
-            final volumes = [
-              for (var i = 0; i < books.length; i++)
-                _Volume.build(
-                  books[i],
-                  i,
-                  geometry,
-                  palette,
-                  scaler,
-                  _images[_keyOf(books[i])],
-                ),
-            ];
+            final style = (
+              geometry.spine,
+              geometry.cover,
+              geometry.bodyHeight,
+              scaler.scale(9),
+              scaler.scale(15),
+              scaler.scale(16),
+              scaler.scale(8),
+              palette.dark,
+              palette.eink,
+              palette.oled,
+              palette.style,
+              palette.custom,
+            );
+            if (style != _volumeStyle) {
+              _clearVolumes();
+              _volumes = [
+                for (var i = 0; i < books.length; i++)
+                  _Volume.build(books[i], i, geometry, palette, scaler),
+              ];
+              _volumeStyle = style;
+            }
             return Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
@@ -529,7 +584,9 @@ class _HomeRankShelfState extends State<HomeRankShelf> {
                                 painter: _ShelfPainter(
                                   controller: _scroll,
                                   books: books,
-                                  volumes: volumes,
+                                  volumes: _volumes,
+                                  images: _images,
+                                  covers: _coverRevision,
                                   geometry: geometry,
                                   palette: palette,
                                   coverRadius: AppStyleTokens.of(
@@ -563,14 +620,7 @@ class _HomeRankShelfState extends State<HomeRankShelf> {
                     ),
                   ),
                 ),
-                _InfoRow(book: books[index], onOpen: () => _open(index)),
-                _Pager(
-                  index: index,
-                  count: books.length,
-                  readLabel: _readLabel(books[index]),
-                  onPrevious: () => _step(-1),
-                  onNext: () => _step(1),
-                ),
+                _footer(books),
               ],
             );
           },
@@ -589,7 +639,6 @@ class _HomeRankShelfState extends State<HomeRankShelf> {
     List<MediaItem> books,
     _ShelfGeometry geometry,
   ) {
-    final index = _focus.clamp(0, books.length - 1);
     final coverRadius = AppStyleTokens.of(context).coverRadius;
     final innerWidth = math.max(1.0, geometry.width - 32);
     const gap = 12.0;
@@ -662,17 +711,31 @@ class _HomeRankShelfState extends State<HomeRankShelf> {
             ),
           ),
         ),
-        _InfoRow(book: books[index], onOpen: () => _open(index)),
-        _Pager(
-          index: index,
-          count: books.length,
-          readLabel: _readLabel(books[index]),
-          onPrevious: () => _step(-1),
-          onNext: () => _step(1),
-        ),
+        _footer(books),
       ],
     );
   }
+
+  Widget _footer(List<MediaItem> books) => ValueListenableBuilder<int>(
+    valueListenable: _focused,
+    builder: (context, focus, _) {
+      final index = focus.clamp(0, books.length - 1);
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          _InfoRow(book: books[index], onOpen: () => _open(index)),
+          _Pager(
+            index: index,
+            count: books.length,
+            readLabel: _readLabel(books[index]),
+            onPrevious: () => _step(-1),
+            onNext: () => _step(1),
+          ),
+        ],
+      );
+    },
+  );
 
   void _handleTap(Offset position, _ShelfGeometry geometry) {
     if (!_scroll.hasClients || _scrollAlignmentPending) return;
@@ -948,7 +1011,7 @@ class _Volume {
     required this.sideRank,
     required this.sideRk,
     required this.sideAuthor,
-    required this.image,
+
     required this.gradient,
   });
 
@@ -964,7 +1027,12 @@ class _Volume {
 
   /// 侧封封面图底部的作者名。
   final TextPainter sideAuthor;
-  final ui.Image? image;
+  void dispose() {
+    for (final text in [rank, title, sideTitle, sideRank, sideRk, sideAuthor]) {
+      text.dispose();
+    }
+  }
+
   final List<Color> gradient;
 
   static _Volume build(
@@ -973,7 +1041,6 @@ class _Volume {
     _ShelfGeometry g,
     HomePalette palette,
     TextScaler scaler,
-    ui.Image? image,
   ) {
     final code = homeCodeStyle(palette, size: 7);
     final titleSize = scaler.scale(9);
@@ -1028,7 +1095,7 @@ class _Volume {
         maxWidth: math.max(1, g.cover - 26),
         maxLines: 1,
       ),
-      image: image,
+
       gradient: _fallbackGradient(item.kind),
     );
   }
@@ -1061,11 +1128,20 @@ class _ShelfPainter extends CustomPainter {
     required this.controller,
     required this.books,
     required this.volumes,
+    required this.images,
+    required ValueNotifier<int> covers,
     required this.geometry,
     required this.palette,
     required this.coverRadius,
     required this.stepped,
-  }) : super(repaint: controller);
+  }) : super(repaint: Listenable.merge([controller, covers]));
+
+  final Map<String, ui.Image> images;
+  final _face = Path();
+  final _fill = Paint();
+  final _outline = Paint()..style = PaintingStyle.stroke;
+  final _shadow = Paint()
+    ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 10);
 
   final ScrollController controller;
   final List<MediaItem> books;
@@ -1130,7 +1206,10 @@ class _ShelfPainter extends CustomPainter {
         : (palette.dark ? const Color(0x1AFFFFFF) : const Color(0x29000000));
     final strokeWidth = palette.eink ? 1.0 : 0.8;
 
-    if (pose.weight > 0.05 && !palette.eink && !palette.oled) {
+    if (pose.weight > 0.05 &&
+        !palette.eink &&
+        !palette.oled &&
+        !usesSoftwareGpuRendering) {
       canvas.drawOval(
         Rect.fromCenter(
           center: Offset(
@@ -1140,9 +1219,7 @@ class _ShelfPainter extends CustomPainter {
           width: g.cover * 1.1,
           height: 18,
         ),
-        Paint()
-          ..color = Colors.black.withValues(alpha: 0.10 * pose.weight)
-          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 10),
+        _shadow..color = Colors.black.withValues(alpha: 0.10 * pose.weight),
       );
     }
 
@@ -1172,7 +1249,16 @@ class _ShelfPainter extends CustomPainter {
       strokeWidth,
     );
 
-    if (pose.weight > 0.25) _paintSideArt(canvas, volume, x, y, pose.weight);
+    if (pose.weight > 0.25) {
+      _paintSideArt(
+        canvas,
+        volume,
+        x,
+        y,
+        pose.weight,
+        images[_HomeRankShelfState._keyOf(books[index])],
+      );
+    }
 
     _quad(
       canvas,
@@ -1212,6 +1298,7 @@ class _ShelfPainter extends CustomPainter {
     double x,
     double y,
     double weight,
+    ui.Image? image,
   ) {
     final g = geometry;
     final eink = palette.eink;
@@ -1226,10 +1313,12 @@ class _ShelfPainter extends CustomPainter {
       ..setEntry(1, 3, y);
     canvas.transform(matrix.storage);
     // 整块侧封统一乘透明度：编号、作者和封面图「一起被抽出来」。
-    canvas.saveLayer(
-      Rect.fromLTWH(0, 0, g.cover, g.bodyHeight),
-      Paint()..color = Colors.white.withValues(alpha: alpha),
-    );
+    if (alpha < 1) {
+      canvas.saveLayer(
+        Rect.fromLTWH(0, 0, g.cover, g.bodyHeight),
+        Paint()..color = Colors.white.withValues(alpha: alpha),
+      );
+    }
     const margin = 9.0;
     final art = Rect.fromLTWH(
       margin,
@@ -1243,7 +1332,7 @@ class _ShelfPainter extends CustomPainter {
         RRect.fromRectAndRadius(art, Radius.circular(coverRadius)),
       );
     }
-    final image = volume.image;
+
     if (image != null) {
       canvas.drawImageRect(
         image,
@@ -1293,7 +1382,7 @@ class _ShelfPainter extends CustomPainter {
     if (!palette.isClassic) {
       volume.sideRk.paint(canvas, Offset(margin, g.bodyHeight - 18));
     }
-    canvas.restore();
+    if (alpha < 1) canvas.restore();
     canvas.restore();
   }
 
@@ -1315,21 +1404,32 @@ class _ShelfPainter extends CustomPainter {
     Color stroke,
     double strokeWidth,
   ) {
-    final path = Path()..moveTo(points[0].dx, points[0].dy);
+    final path = _face
+      ..reset()
+      ..moveTo(points[0].dx, points[0].dy);
     for (final point in points.skip(1)) {
       path.lineTo(point.dx, point.dy);
     }
     path.close();
-    canvas.drawPath(path, Paint()..color = fill);
+    canvas.drawPath(path, _fill..color = fill);
     canvas.drawPath(
       path,
-      Paint()
-        ..style = PaintingStyle.stroke
+      _outline
         ..strokeWidth = strokeWidth
         ..color = stroke,
     );
   }
 
   @override
-  bool shouldRepaint(_ShelfPainter oldDelegate) => true;
+  bool shouldRepaint(_ShelfPainter old) =>
+      old.volumes != volumes ||
+      old.controller != controller ||
+      old.coverRadius != coverRadius ||
+      old.stepped != stepped ||
+      old.geometry.width != geometry.width ||
+      old.geometry.pitch != geometry.pitch ||
+      old.geometry.scale != geometry.scale ||
+      old.geometry.height != geometry.height ||
+      old.geometry.base != geometry.base ||
+      old.geometry.anchor != geometry.anchor;
 }

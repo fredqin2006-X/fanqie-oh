@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../theme_backdrop.dart';
+
 /// 播放页右侧浮层的统一形态：贴右缘、全高、左圆角 12、200ms 从右滑入、
 /// 0.5 遮罩，宽度约为窗口的三分之一（夹在 240–420dp）。
 ///
@@ -33,22 +35,33 @@ class PlayerSidePanel {
     pageBuilder: (context, _, _) => LayoutBuilder(
       // 宽度按路由自己的约束量：`MediaQuery.size` 是整块屏的尺寸，页面被
       // 嵌在别处（桌面窄窗、测试 surface）时两者并不相等。
-      builder: (context, constraints) => Align(
-        alignment: Alignment.centerRight,
-        child: SizedBox(
-          key: const ValueKey('player-side-panel'),
-          width: widthFor(constraints.maxWidth),
-          height: double.infinity,
-          child: Material(
-            color: background,
-            clipBehavior: Clip.antiAlias,
-            borderRadius: const BorderRadius.horizontal(
-              left: Radius.circular(12),
+      builder: (context, constraints) {
+        final drawerCustomized =
+            ThemeContainerSurface.activeSpecOf(context, 'drawer') != null;
+        return Align(
+          alignment: Alignment.centerRight,
+          child: SizedBox(
+            key: const ValueKey('player-side-panel'),
+            width: widthFor(constraints.maxWidth),
+            height: double.infinity,
+            child: ThemeContainerSurface(
+              slot: 'drawer',
+              surfaceColor: background,
+              borderRadius: const BorderRadius.horizontal(
+                left: Radius.circular(12),
+              ),
+              child: Material(
+                color: drawerCustomized ? Colors.transparent : background,
+                clipBehavior: Clip.antiAlias,
+                borderRadius: const BorderRadius.horizontal(
+                  left: Radius.circular(12),
+                ),
+                child: builder(context),
+              ),
             ),
-            child: builder(context),
           ),
-        ),
-      ),
+        );
+      },
     ),
     transitionBuilder: (context, animation, _, child) => SlideTransition(
       position: Tween(

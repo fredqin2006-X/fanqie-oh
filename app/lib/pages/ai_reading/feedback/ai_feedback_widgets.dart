@@ -90,6 +90,18 @@ String aiFeedbackKindDescription(AiFeedbackKind kind) => switch (kind) {
   AiFeedbackKind.missedChange => '记录 AI 漏掉的问题，不锁定显示',
 };
 
+/// 反馈来源的展示文案。旧用例默认是 AI 修改产生的反馈。
+String aiFeedbackSourceLabel(AiFeedbackCase feedback) {
+  return switch (feedback.source) {
+    AiFeedbackSource.edit => 'AI 修改',
+    AiFeedbackSource.missedSelection => '选区标记',
+    AiFeedbackSource.readerComment =>
+      feedback.originalObservation?['readerAuthor'] == true
+          ? '读者评论（作者）'
+          : '读者评论',
+  };
+}
+
 /// 反馈时间：同年只显示月日，跨年补年份。
 String aiFeedbackTimeLabel(DateTime time) {
   final local = time.toLocal();

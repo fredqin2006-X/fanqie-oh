@@ -245,7 +245,7 @@ void main() {
           nativePlayer: player,
           danmaku: const [
             entry,
-            PlayletComment(id: 'seek', text: '拖动目标', offsetMs: 50000),
+            PlayletComment(id: 'seek', text: '拖动目标', offsetMs: 40000),
           ],
         ),
       );
@@ -260,20 +260,27 @@ void main() {
             .playing,
         isFalse,
       );
-      final sought = find.byKey(const ValueKey('danmaku-seek'));
-      expect(player.currentPosition, const Duration(seconds: 54));
-      expect(sought, findsOneWidget);
-      final duringSeek = tester.getTopLeft(sought);
+      // The surface drag only previews; the native position stays at its
+      // 20s base until the release commits the relative 44s target.
+      expect(player.currentPosition, const Duration(seconds: 20));
+      expect(player.calls.where((call) => call.startsWith('seek:')), isEmpty);
+      final duringSeek = tester.getTopLeft(moving);
       await tester.pump(const Duration(milliseconds: 160));
-      expect(tester.getTopLeft(sought), duringSeek);
+      expect(tester.getTopLeft(moving), duringSeek);
       await gesture.up();
       await tester.pump();
+      expect(player.currentPosition, const Duration(seconds: 44));
+      expect(player.calls.where((call) => call.startsWith('seek:')), [
+        'seek:44',
+      ]);
       expect(
         tester
             .widget<PlayletDanmakuLayer>(find.byType(PlayletDanmakuLayer))
             .playing,
         isTrue,
       );
+      final sought = find.byKey(const ValueKey('danmaku-seek'));
+      expect(sought, findsOneWidget);
       final afterSeek = tester.getTopLeft(sought);
       await tester.pump(const Duration(milliseconds: 16));
       expect(tester.getTopLeft(sought).dx, lessThan(afterSeek.dx));

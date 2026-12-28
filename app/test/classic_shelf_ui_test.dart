@@ -19,6 +19,7 @@ import 'package:fqapp/services/app_style_tokens.dart';
 import 'package:fqapp/services/book_open_preferences.dart';
 import 'package:fqapp/services/chapter_cache_store.dart';
 import 'package:fqapp/services/classic_shelf_layout.dart';
+import 'package:fqapp/services/classic_shelf_header_preferences.dart';
 import 'package:fqapp/services/library_store.dart';
 import 'package:fqapp/services/shelf_group_store.dart';
 import 'package:fqapp/services/shelf_store.dart';
@@ -165,6 +166,7 @@ void main() {
       });
       ShelfViewStore.instance.resetForTest();
       ClassicShelfLayout.instance.resetForTest();
+      ClassicShelfHeaderPreferences.instance.resetForTest();
       BookOpenPreferences.instance.resetForTest();
       directory = await Directory.systemTemp.createTemp('fqapp-classic-shelf-');
       Hive.init(directory.path);
@@ -181,10 +183,11 @@ void main() {
       await directory.delete(recursive: true);
       ClassicShelfLayout.instance.resetForTest();
       ShelfViewStore.instance.resetForTest();
+      ClassicShelfHeaderPreferences.instance.resetForTest();
     });
 
     for (final (width, scale, columns) in [
-      (360.0, 1.0, 6),
+      (360.0, 1.0, 3),
       (320.0, 1.0, 3),
       (360.0, 2.0, 3),
     ]) {
@@ -194,11 +197,16 @@ void main() {
           final size = Size(width, 900);
           await tester.binding.setSurfaceSize(size);
           addTearDown(() => tester.binding.setSurfaceSize(null));
-          await tester.pumpWidget(
+          await pumpReaderWidget(
+            tester,
             _app(_style(), size: size, textScaler: TextScaler.linear(scale)),
           );
-          await tester.pumpAndSettle();
+          await pumpReaderAndSettle(tester);
 
+          await tester.tap(
+            find.byKey(const Key('classic-shelf-filter-toggle')),
+          );
+          await pumpReaderAndSettle(tester);
           final chips = [
             for (final kind in [
               'all',
@@ -222,7 +230,7 @@ void main() {
             expect(rect.height, greaterThanOrEqualTo(48));
           }
           await tester.tap(chips.last);
-          await tester.pumpAndSettle();
+          await pumpReaderAndSettle(tester);
           expect(chips.map(tester.getRect), orderedEquals(bounds));
           expect(
             find.byKey(const Key('classic-shelf-active-filters')),
@@ -239,8 +247,8 @@ void main() {
       final size = const Size(360, 900);
       await tester.binding.setSurfaceSize(size);
       addTearDown(() => tester.binding.setSurfaceSize(null));
-      await tester.pumpWidget(_app(_style(), size: size));
-      await tester.pumpAndSettle();
+      await pumpReaderWidget(tester, _app(_style(), size: size));
+      await pumpReaderAndSettle(tester);
       for (final key in ['shelf-group-chip', 'shelf-layout-picker']) {
         final button = find.byKey(Key(key));
         final surface = find.descendant(
@@ -257,7 +265,7 @@ void main() {
         expect(tester.getRect(surface), pillRect);
         expect(find.text('书架分组：全部书籍'), findsNothing);
         await press.cancel();
-        await tester.pumpAndSettle();
+        await pumpReaderAndSettle(tester);
       }
     });
 
@@ -266,16 +274,18 @@ void main() {
       (tester) async {
         await _size(tester);
         final style = _style();
-        await tester.pumpWidget(_app(style));
-        await tester.pumpAndSettle();
+        await pumpReaderWidget(tester, _app(style));
+        await pumpReaderAndSettle(tester);
         const kinds = ['all', 'book', 'manga', 'video', 'manju', 'audio'];
+        await tester.tap(find.byKey(const Key('classic-shelf-filter-toggle')));
+        await pumpReaderAndSettle(tester);
         final audio = find.byKey(const Key('library-shelf-kind-audio'));
         await tester.tap(audio);
-        await tester.pumpAndSettle();
+        await pumpReaderAndSettle(tester);
         expect(tester.widget<HomeChip>(audio).selected, isTrue);
 
         style.value = const AppStyleTokens.archive();
-        await tester.pumpAndSettle();
+        await pumpReaderAndSettle(tester);
         for (final kind in kinds) {
           expect(
             find.byKey(Key('library-shelf-kind-$kind')).hitTestable(),
@@ -293,11 +303,14 @@ void main() {
           tester,
         ) async {
           await _size(tester);
-          await tester.pumpWidget(_app(_style(), disableAnimations: false));
-          await tester.pumpAndSettle();
+          await pumpReaderWidget(
+            tester,
+            _app(_style(), disableAnimations: false),
+          );
+          await pumpReaderAndSettle(tester);
           if (initial == 2) {
             await tester.tap(find.text('收藏'));
-            await tester.pumpAndSettle();
+            await pumpReaderAndSettle(tester);
           }
           final indicator = find.byKey(const Key('classic-tab-underline'));
           final target = tester.getCenter(find.text('浏览历史')).dx;
@@ -344,15 +357,15 @@ void main() {
 
     testWidgets('依赖连续变化不会无限测量，下划线仍压在选中标签上', (tester) async {
       await _size(tester);
-      await tester.pumpWidget(_app(_style(), disableAnimations: true));
-      await tester.pumpAndSettle();
+      await pumpReaderWidget(tester, _app(_style(), disableAnimations: true));
+      await pumpReaderAndSettle(tester);
 
       // 连续改视口 = 连续 didChangeDependencies。若「测量 → setState →
       // 再测量」没有收敛，pumpAndSettle 会超时。
       await tester.binding.setSurfaceSize(const Size(420, 900));
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       await tester.binding.setSurfaceSize(const Size(380, 900));
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
 
       final indicator = find.byKey(const Key('classic-tab-underline'));
       expect(
@@ -365,16 +378,19 @@ void main() {
     for (final (initial, target) in [(0, 1), (1, 0), (1, 2), (2, 1)]) {
       testWidgets('书架连续滑动 $initial 到 $target：邻页接管时不二次入场或纵跳', (tester) async {
         await _size(tester);
-        await tester.pumpWidget(_app(_style(), disableAnimations: false));
-        await tester.pumpAndSettle();
+        await pumpReaderWidget(
+          tester,
+          _app(_style(), disableAnimations: false),
+        );
+        await pumpReaderAndSettle(tester);
         const labels = ['书架', '浏览历史', '收藏'];
         const notices = ['书架暂无书籍', '未找到相关内容', '暂无收藏内容'];
         // 先记录目标页静止时的位置，确保分页落位后的布局一致。
         await tester.tap(find.text(labels[target]));
-        await tester.pumpAndSettle();
+        await pumpReaderAndSettle(tester);
         final expected = tester.getRect(find.text(notices[target]));
         await tester.tap(find.text(labels[initial]));
-        await tester.pumpAndSettle();
+        await pumpReaderAndSettle(tester);
         final area = find.byType(TabSwipeArea);
         final direction = target > initial ? 1 : -1;
         final gesture = await tester.startGesture(tester.getCenter(area));
@@ -450,8 +466,8 @@ void main() {
           group,
         );
       });
-      await tester.pumpWidget(_app(_style(), disableAnimations: false));
-      await tester.pumpAndSettle();
+      await pumpReaderWidget(tester, _app(_style(), disableAnimations: false));
+      await pumpReaderAndSettle(tester);
       final history = find.byKey(const PageStorageKey('classic-shelf-list-1'));
       // 保活页留在 keep-alive 桶里（offstage），断言滚动位置时要连它一起找。
       final keptHistory = find.byKey(
@@ -468,12 +484,12 @@ void main() {
           )
           .position;
       await tester.tap(find.text('浏览历史'));
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(find.text('组外条目'), findsNothing);
       historyPosition().jumpTo(400);
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       await tester.tap(find.text('书架'));
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
 
       for (final cancel in [true, false]) {
         final gesture = await tester.startGesture(const Offset(200, 500));
@@ -499,7 +515,7 @@ void main() {
           }
         }
         await gesture.up();
-        await tester.pumpAndSettle();
+        await pumpReaderAndSettle(tester);
         expect(
           tester.widget<TabSwipeArea>(find.byType(TabSwipeArea)).index,
           cancel ? 0 : 1,
@@ -523,8 +539,8 @@ void main() {
         await ShelfStore.instance.add(_item());
       });
       final style = _style();
-      await tester.pumpWidget(_app(style));
-      await tester.pumpAndSettle();
+      await pumpReaderWidget(tester, _app(style));
+      await pumpReaderAndSettle(tester);
 
       final underline = find.byKey(const Key('classic-tab-underline'));
       expect(underline, findsOneWidget);
@@ -540,7 +556,7 @@ void main() {
 
       // After switching, it follows the new label.
       await tester.tap(find.text('浏览历史'));
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       final nextLabel = tester.getRect(find.text('浏览历史'));
       final nextBar = tester.getRect(underline);
       expect(
@@ -566,8 +582,8 @@ void main() {
           });
         });
         final style = _style();
-        await tester.pumpWidget(_app(style));
-        await tester.pumpAndSettle();
+        await pumpReaderWidget(tester, _app(style));
+        await pumpReaderAndSettle(tester);
         expect(find.text('书架'), findsOneWidget);
         expect(find.text('浏览历史'), findsOneWidget);
         expect(find.text('收藏'), findsOneWidget);
@@ -582,22 +598,22 @@ void main() {
               .abs(),
           lessThan(1),
         );
-        expect(find.text('今日已读0分钟'), findsOneWidget);
+        expect(find.text('今日已读0分钟'), findsNothing);
         // 手机工具栏用一个当前版式选择器替换常显的三段开关;三个选项仍然
         // 可达,点开就是原来的选择。
         final picker = find.byKey(const Key('shelf-layout-picker'));
         expect(picker, findsOneWidget);
         expect(
-          find.descendant(of: picker, matching: find.text('宫格')),
+          find.descendant(of: picker, matching: find.byType(Icon)),
           findsOneWidget,
         );
         await tester.tap(picker);
-        await tester.pumpAndSettle();
+        await pumpReaderAndSettle(tester);
         for (final name in ['grid', 'double', 'list']) {
           expect(find.byKey(Key('shelf-layout-$name')), findsOneWidget);
         }
         await tester.binding.handlePopRoute();
-        await tester.pumpAndSettle();
+        await pumpReaderAndSettle(tester);
         // The underline is drawn once for the whole row now, so it can slide
         // between the tabs; it is 26dp wide and uses the accent colour.
         final underline = tester.widget<AnimatedPositioned>(
@@ -633,7 +649,7 @@ void main() {
         expect(find.byType(ShelfCollectionView), findsNothing);
         expect(ShelfViewStore.instance.mode, BookCollectionMode.shelfGrid);
         expect(tester.takeException(), isNull);
-        await tester.pumpWidget(const SizedBox.shrink());
+        await pumpReaderWidget(tester, const SizedBox.shrink());
       },
     );
 
@@ -642,7 +658,8 @@ void main() {
       (tester) async {
         await _size(tester);
         final style = _style();
-        await tester.pumpWidget(
+        await pumpReaderWidget(
+          tester,
           _app(
             style,
             page: LibraryPage(
@@ -651,13 +668,13 @@ void main() {
             ),
           ),
         );
-        await tester.pumpAndSettle();
+        await pumpReaderAndSettle(tester);
         await tester.tap(find.text('收藏'));
-        await tester.pumpAndSettle();
+        await pumpReaderAndSettle(tester);
         await tester.tap(
           find.byKey(const Key('library-collection-filter-manju')),
         );
-        await tester.pumpAndSettle();
+        await pumpReaderAndSettle(tester);
         expect(find.text('暂无漫剧'), findsOneWidget);
         expect(find.text('找漫剧'), findsOneWidget);
         expect(find.text('找短剧'), findsNothing);
@@ -674,7 +691,7 @@ void main() {
         );
         expect(block.center.dy, lessThan(490));
         expect(tester.takeException(), isNull);
-        await tester.pumpWidget(const SizedBox.shrink());
+        await pumpReaderWidget(tester, const SizedBox.shrink());
       },
     );
 
@@ -683,7 +700,8 @@ void main() {
       (tester) async {
         await _size(tester);
         final style = _style();
-        await tester.pumpWidget(
+        await pumpReaderWidget(
+          tester,
           _app(
             style,
             page: LibraryPage(
@@ -692,9 +710,9 @@ void main() {
             ),
           ),
         );
-        await tester.pumpAndSettle();
+        await pumpReaderAndSettle(tester);
         await tester.tap(find.text('收藏'));
-        await tester.pumpAndSettle();
+        await pumpReaderAndSettle(tester);
         Rect block() => tester.getRect(
           find
               .ancestor(
@@ -711,12 +729,12 @@ void main() {
         await tester.tap(
           find.byKey(const Key('library-collection-filter-manju')),
         );
-        await tester.pumpAndSettle();
+        await pumpReaderAndSettle(tester);
         expect(find.text('暂无漫剧'), findsOneWidget);
         final filteredCenter = block().center.dy;
         expect((filteredCenter - plainCenter).abs(), lessThan(2));
         expect(tester.takeException(), isNull);
-        await tester.pumpWidget(const SizedBox.shrink());
+        await pumpReaderWidget(tester, const SizedBox.shrink());
       },
     );
 
@@ -726,15 +744,15 @@ void main() {
         await _size(tester);
         await tester.runAsync(() => ShelfStore.instance.add(_item()));
         final style = _style();
-        await tester.pumpWidget(_app(style));
-        await tester.pumpAndSettle();
+        await pumpReaderWidget(tester, _app(style));
+        await pumpReaderAndSettle(tester);
         final state = tester.state(find.byType(LibraryPage));
         final density = ShelfViewStore.instance.state.density;
         for (final width in [512.0, 560.0, 599.0, 600.0]) {
           final size = Size(width, 900);
           await tester.binding.setSurfaceSize(size);
-          await tester.pumpWidget(_app(style, size: size));
-          await tester.pumpAndSettle();
+          await pumpReaderWidget(tester, _app(style, size: size));
+          await pumpReaderAndSettle(tester);
           expect(
             find.byKey(const Key('shelf-layout-picker')),
             width < 600 ? findsOneWidget : findsNothing,
@@ -748,16 +766,16 @@ void main() {
           expect(tester.takeException(), isNull);
         }
         await tester.binding.setSurfaceSize(const Size(400, 900));
-        await tester.pumpWidget(_app(style));
-        await tester.pumpAndSettle();
+        await pumpReaderWidget(tester, _app(style));
+        await pumpReaderAndSettle(tester);
         for (final (segment, layout) in [
           ('double', BookshelfLayout.doubleColumn),
           ('list', BookshelfLayout.list),
         ]) {
           await tester.tap(find.byKey(const Key('shelf-layout-picker')));
-          await tester.pumpAndSettle();
+          await pumpReaderAndSettle(tester);
           await tester.tap(find.byKey(Key('shelf-layout-$segment')));
-          await tester.pumpAndSettle();
+          await pumpReaderAndSettle(tester);
           await tester.runAsync(() => ClassicShelfLayout.instance.whenIdle());
           expect(
             find.byType(
@@ -772,24 +790,24 @@ void main() {
           expect(prefs.getString('shelfLayout'), 'shelfGrid');
           expect(prefs.getString('shelfGridDensity'), '3x4');
           style.value = const AppStyleTokens.archive();
-          await tester.pumpAndSettle();
+          await pumpReaderAndSettle(tester);
           expect(tester.state(find.byType(LibraryPage)), same(state));
           expect(find.byType(ArchiveFileCarousel), findsOneWidget);
           expect(ShelfViewStore.instance.state.density, density);
           expect(ShelfViewStore.instance.mode, BookCollectionMode.shelfGrid);
           style.value = const AppStyleTokens.classic();
-          await tester.pumpAndSettle();
+          await pumpReaderAndSettle(tester);
           expect(tester.state(find.byType(LibraryPage)), same(state));
           expect(ClassicShelfLayout.instance.value, layout);
           expect(find.byType(ArchiveFileCarousel), findsNothing);
         }
-        await tester.pumpWidget(const SizedBox.shrink());
+        await pumpReaderWidget(tester, const SizedBox.shrink());
         ClassicShelfLayout.instance.resetForTest();
-        await tester.pumpWidget(_app(style));
-        await tester.pumpAndSettle();
+        await pumpReaderWidget(tester, _app(style));
+        await pumpReaderAndSettle(tester);
         expect(find.byType(BookshelfListCard), findsOneWidget);
         expect(tester.takeException(), isNull);
-        await tester.pumpWidget(const SizedBox.shrink());
+        await pumpReaderWidget(tester, const SizedBox.shrink());
       },
     );
 
@@ -812,15 +830,15 @@ void main() {
           await ShelfStore.instance.add(other);
         });
         final style = _style();
-        await tester.pumpWidget(_app(style));
-        await tester.pumpAndSettle();
+        await pumpReaderWidget(tester, _app(style));
+        await pumpReaderAndSettle(tester);
         final state = tester.state(find.byType(LibraryPage));
         final first = find.byKey(const ValueKey('shelf-grid-book:123'));
         final second = find.byKey(const ValueKey('shelf-grid-shuqi/book:123'));
         final original = tester.widget<BookshelfGridCard>(first).item;
         final otherOriginal = tester.widget<BookshelfGridCard>(second).item;
         await tester.longPress(first);
-        await tester.pumpAndSettle();
+        await pumpReaderAndSettle(tester);
         expect(find.text('已选择 1 本'), findsOneWidget);
         expect(tester.widget<BookshelfGridCard>(second).selected, isFalse);
         expect(
@@ -828,11 +846,11 @@ void main() {
           findsOneWidget,
         );
         style.value = const AppStyleTokens.archive();
-        await tester.pumpAndSettle();
+        await pumpReaderAndSettle(tester);
         expect(tester.state(find.byType(LibraryPage)), same(state));
         expect(find.text('已选择 1 本'), findsOneWidget);
         style.value = const AppStyleTokens.classic();
-        await tester.pumpAndSettle();
+        await pumpReaderAndSettle(tester);
         expect(tester.state(find.byType(LibraryPage)), same(state));
         final restored = tester.widget<BookshelfGridCard>(first);
         final otherRestored = tester.widget<BookshelfGridCard>(second);
@@ -842,11 +860,11 @@ void main() {
         expect(restored.selected, isTrue);
         expect(otherRestored.selected, isFalse);
         await tester.tap(first);
-        await tester.pumpAndSettle();
+        await pumpReaderAndSettle(tester);
         expect(find.text('已选择 0 本'), findsOneWidget);
         expect(find.byType(ReaderPage), findsNothing);
         expect(tester.takeException(), isNull);
-        await tester.pumpWidget(const SizedBox.shrink());
+        await pumpReaderWidget(tester, const SizedBox.shrink());
       },
     );
 
@@ -866,8 +884,8 @@ void main() {
       });
       await ShelfViewStore.instance.load();
       final style = _style();
-      await tester.pumpWidget(_app(style));
-      await tester.pumpAndSettle();
+      await pumpReaderWidget(tester, _app(style));
+      await pumpReaderAndSettle(tester);
       expect(
         find.byKey(const Key('classic-shelf-active-filters')),
         findsOneWidget,
@@ -881,7 +899,7 @@ void main() {
       // ShelfViewStore's queue is initialized outside fake async. Invoke the
       // actual control callback in the same real-I/O zone and await its chain.
       await tester.runAsync(clear as Future<void> Function());
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(
         find.byKey(const Key('classic-shelf-active-filters')),
         findsNothing,
@@ -893,7 +911,7 @@ void main() {
         ShelfCategory.all,
       );
       await tester.tap(find.byKey(const Key('library-more-button')));
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       for (final name in [
         'importBook',
         'cachedBooks',
@@ -904,7 +922,7 @@ void main() {
         expect(find.byKey(Key('library-menu-$name')), findsOneWidget);
       }
       expect(tester.takeException(), isNull);
-      await tester.pumpWidget(const SizedBox.shrink());
+      await pumpReaderWidget(tester, const SizedBox.shrink());
     });
 
     for (final layout in BookshelfLayout.values) {
@@ -948,9 +966,12 @@ void main() {
             );
           }
           var probes = 0;
+          String? openedBookId;
+          int? openedStartIndex;
           final observer = _PushObserver();
           final style = _style();
-          await tester.pumpWidget(
+          await pumpReaderWidget(
+            tester,
             _app(
               style,
               observer: observer,
@@ -961,23 +982,41 @@ void main() {
                   probes++;
                   return (online: false, metered: false);
                 },
+                debugRecentReaderBuilder:
+                    (
+                      _, {
+                      required bookId,
+                      required title,
+                      required startIndex,
+                      required chapters,
+                      required item,
+                    }) {
+                      openedBookId = bookId;
+                      openedStartIndex = startIndex;
+                      return const SizedBox(
+                        key: ValueKey('cached-resume-stub'),
+                      );
+                    },
               ),
             ),
           );
-          await tester.pumpAndSettle();
+          await pumpReaderAndSettle(tester);
           observer.pushes = 0;
           await tester.tap(
             find.byKey(ValueKey('shelf-${layout.segmentKey}-book:123')),
           );
-          await tester.pumpAndSettle();
+          await pumpReaderAndSettle(tester);
           expect(observer.pushes, 1);
-          final reader = tester.widget<ReaderPage>(find.byType(ReaderPage));
-          expect(reader.startIndex, 1);
-          expect(reader.bookId, '123');
+          expect(
+            find.byKey(const ValueKey('cached-resume-stub')),
+            findsOneWidget,
+          );
+          expect(openedStartIndex, 1);
+          expect(openedBookId, '123');
           expect(find.byType(DetailPage, skipOffstage: false), findsNothing);
           expect(probes, 0);
           expect(tester.takeException(), isNull);
-          await tester.pumpWidget(const SizedBox.shrink());
+          await pumpReaderWidget(tester, const SizedBox.shrink());
         },
       );
     }
@@ -992,8 +1031,8 @@ void main() {
         await ShelfGroupStore.instance.assignKeys(['book:123'], group);
       });
       final style = _style();
-      await tester.pumpWidget(_app(style));
-      await tester.pumpAndSettle();
+      await pumpReaderWidget(tester, _app(style));
+      await pumpReaderAndSettle(tester);
 
       final chip = find.byKey(const Key('shelf-group-chip'));
       expect(chip, findsOneWidget);
@@ -1056,13 +1095,13 @@ void main() {
 
       // archive 分支不渲染经典胶囊；筛选本身不受版式切换影响。
       style.value = const AppStyleTokens.archive();
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(find.byKey(const Key('shelf-group-chip')), findsNothing);
       expect(find.byType(ArchiveFileCarousel), findsOneWidget);
       expect(ShelfViewStore.instance.categoryOf(ShelfTabScope.shelf), group);
 
       style.value = const AppStyleTokens.classic();
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(
         find.descendant(of: chip, matching: find.text('在读')),
         findsOneWidget,
@@ -1073,7 +1112,7 @@ void main() {
       );
       expect(find.byType(BookshelfGridCard), findsOneWidget);
       expect(tester.takeException(), isNull);
-      await tester.pumpWidget(const SizedBox.shrink());
+      await pumpReaderWidget(tester, const SizedBox.shrink());
     });
 
     testWidgets('分组筛选后列表过滤，空分组显示组名空态', (tester) async {
@@ -1086,8 +1125,8 @@ void main() {
         empty = await ShelfGroupStore.instance.addGroup('睡前');
         await ShelfGroupStore.instance.assignKeys(['book:123'], filled);
       });
-      await tester.pumpWidget(_app(_style()));
-      await tester.pumpAndSettle();
+      await pumpReaderWidget(tester, _app(_style()));
+      await pumpReaderAndSettle(tester);
 
       final chip = find.byKey(const Key('shelf-group-chip'));
       await tester.runAsync(
@@ -1116,7 +1155,7 @@ void main() {
         findsOneWidget,
       );
       expect(tester.takeException(), isNull);
-      await tester.pumpWidget(const SizedBox.shrink());
+      await pumpReaderWidget(tester, const SizedBox.shrink());
     });
 
     testWidgets('空书架选中分组时优先显示组名空态', (tester) async {
@@ -1125,8 +1164,8 @@ void main() {
       await tester.runAsync(() async {
         group = await ShelfGroupStore.instance.addGroup('睡前');
       });
-      await tester.pumpWidget(_app(_style()));
-      await tester.pumpAndSettle();
+      await pumpReaderWidget(tester, _app(_style()));
+      await pumpReaderAndSettle(tester);
       await tester.runAsync(
         () => ShelfViewStore.instance.setCategoryOf(ShelfTabScope.shelf, group),
       );
@@ -1137,7 +1176,7 @@ void main() {
       expect(find.text('书架暂无书籍'), findsNothing);
       expect(find.text('未找到相关内容'), findsNothing);
       expect(tester.takeException(), isNull);
-      await tester.pumpWidget(const SizedBox.shrink());
+      await pumpReaderWidget(tester, const SizedBox.shrink());
     });
 
     testWidgets('分组有书但来源筛选隐藏时保留筛选空态', (tester) async {
@@ -1148,8 +1187,8 @@ void main() {
         group = await ShelfGroupStore.instance.addGroup('想读');
         await ShelfGroupStore.instance.assignKeys(['book:123'], group);
       });
-      await tester.pumpWidget(_app(_style()));
-      await tester.pumpAndSettle();
+      await pumpReaderWidget(tester, _app(_style()));
+      await pumpReaderAndSettle(tester);
       await tester.runAsync(() async {
         await ShelfViewStore.instance.setCategoryOf(ShelfTabScope.shelf, group);
         await ShelfViewStore.instance.setSource(ShelfSourceFilter.local);
@@ -1161,7 +1200,7 @@ void main() {
       expect(find.text('「想读」暂无书籍'), findsNothing);
       expect(find.text('未找到相关内容'), findsNothing);
       expect(tester.takeException(), isNull);
-      await tester.pumpWidget(const SizedBox.shrink());
+      await pumpReaderWidget(tester, const SizedBox.shrink());
     });
 
     testWidgets('320dp + 2x 字号下紧凑工具栏按需换行不溢出，长分组名只省略', (tester) async {
@@ -1178,14 +1217,15 @@ void main() {
         'shelfCategory': group,
       });
       await ShelfViewStore.instance.load();
-      await tester.pumpWidget(
+      await pumpReaderWidget(
+        tester,
         _app(
           _style(),
           size: const Size(320, 800),
           textScaler: const TextScaler.linear(2),
         ),
       );
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
 
       final chip = find.byKey(const Key('shelf-group-chip'));
       expect(chip, findsOneWidget);
@@ -1195,22 +1235,22 @@ void main() {
       );
       expect(label.maxLines, 1);
       expect(label.overflow, TextOverflow.ellipsis);
-      expect(find.text('今日已读0分钟'), findsOneWidget);
+      expect(find.text('今日已读0分钟'), findsNothing);
       final picker = find.byKey(const Key('shelf-layout-picker'));
       expect(picker, findsOneWidget);
       expect(
-        find.descendant(of: picker, matching: find.text('宫格')),
+        find.descendant(of: picker, matching: find.byType(Icon)),
         findsOneWidget,
       );
       await tester.tap(picker);
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       for (final name in ['grid', 'double', 'list']) {
         expect(find.byKey(Key('shelf-layout-$name')), findsOneWidget);
       }
       await tester.binding.handlePopRoute();
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(tester.takeException(), isNull);
-      await tester.pumpWidget(const SizedBox.shrink());
+      await pumpReaderWidget(tester, const SizedBox.shrink());
     });
 
     testWidgets('3x 辅助功能字号下筛选行钳制字号，定高契约不溢出', (tester) async {
@@ -1226,10 +1266,11 @@ void main() {
         'shelfCategory': group,
       });
       await ShelfViewStore.instance.load();
-      await tester.pumpWidget(
+      await pumpReaderWidget(
+        tester,
         _app(_style(), textScaler: const TextScaler.linear(3)),
       );
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
 
       final row = find.byKey(const Key('classic-shelf-active-filters'));
       expect(row, findsOneWidget);
@@ -1243,7 +1284,7 @@ void main() {
         lessThanOrEqualTo(14 * 1.3 + 0.01),
       );
       expect(tester.takeException(), isNull);
-      await tester.pumpWidget(const SizedBox.shrink());
+      await pumpReaderWidget(tester, const SizedBox.shrink());
     });
 
     testWidgets('下滑收起一级 tab 行，上滑与切 tab 露出', (tester) async {
@@ -1253,25 +1294,25 @@ void main() {
           await ShelfStore.instance.add(_bookAt(index));
         }
       });
-      await tester.pumpWidget(_app(_style()));
-      await tester.pumpAndSettle();
+      await pumpReaderWidget(tester, _app(_style()));
+      await pumpReaderAndSettle(tester);
 
       final slot = find.byKey(const Key('classic-tab-row-slot'));
       expect(tester.getSize(slot).height, greaterThan(30), reason: '初始应完整展开');
 
       // 下滑（reverse）收起：收起是高度归零，不是只平移，宫格真的多出一行。
       await tester.drag(find.byType(GridView).first, const Offset(0, -240));
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(tester.getSize(slot).height, 0);
 
       // 上滑（forward）露出。
       await tester.drag(find.byType(GridView).first, const Offset(0, 240));
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(tester.getSize(slot).height, greaterThan(30));
 
       // 收起状态下横滑切 tab：换页是“回到入口”的动作，必须把条子带回来。
       await tester.drag(find.byType(GridView).first, const Offset(0, -240));
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(tester.getSize(slot).height, 0);
       final gesture = await tester.startGesture(const Offset(200, 500));
       for (var frame = 0; frame < 24; frame++) {
@@ -1279,10 +1320,10 @@ void main() {
         await tester.pump(const Duration(milliseconds: 16));
       }
       await gesture.up();
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(tester.getSize(slot).height, greaterThan(30));
       expect(tester.takeException(), isNull);
-      await tester.pumpWidget(const SizedBox.shrink());
+      await pumpReaderWidget(tester, const SizedBox.shrink());
     });
   });
 }

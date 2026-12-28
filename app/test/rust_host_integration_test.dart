@@ -6,6 +6,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:fqapp/services/api_client.dart';
+import 'package:fqapp/models/book_comment.dart';
 import 'package:fqapp/services/backend_service.dart';
 import 'package:fqapp/services/network_proxy_preferences.dart';
 import 'package:fqapp/services/backend_transport.dart';
@@ -79,16 +80,25 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   final libraryPath = hostLibraryPath();
   final skipReason = hostLibrarySkipReason();
+  if (skipReason != null) {
+    test('Rust host integration', () {}, skip: skipReason);
+    return;
+  }
 
   late HttpServer mock;
   late String mockOrigin;
   late Directory root;
   final mockRequests = <Uri>[];
+  final mockBodies = <Map<String, dynamic>>[];
   Duration mockDelay = Duration.zero;
   String mockPayload = '{"code":0,"data":{"served_by":"mock-upstream"}}';
 
   setUpAll(() async {
-    if (skipReason != null) return;
+    expect(
+      File(libraryPath).existsSync(),
+      isTrue,
+      reason: 'Missing checked-in host core: $libraryPath',
+    );
     await RustLib.init(externalLibrary: ExternalLibrary.open(libraryPath));
     // Tell the transport the process-wide runtime is up, so its own
     // idempotent loader does not try to initialize the bridge a second time.
@@ -97,6 +107,23 @@ void main() {
     mockOrigin = 'http://127.0.0.1:${mock.port}';
     mock.listen((request) async {
       mockRequests.add(request.uri);
+      final bytes = await request.fold<List<int>>(
+        [],
+        (all, chunk) => all..addAll(chunk),
+      );
+      // Playback requests carry compressed/binary data. Only the comment JSON
+      // request is inspected here; consuming other bodies must not decode them
+      // as text or fail an unrelated test through this server's async listener.
+      if (bytes.isNotEmpty &&
+          request.headers.contentType?.mimeType == 'application/json') {
+        final decoded =
+            request.headers.value(HttpHeaders.contentEncodingHeader) == 'gzip'
+            ? gzip.decode(bytes)
+            : bytes;
+        mockBodies.add(
+          Map<String, dynamic>.from(jsonDecode(utf8.decode(decoded)) as Map),
+        );
+      }
       final delay = mockDelay;
       if (delay > Duration.zero) {
         await Future<void>.delayed(delay);
@@ -109,7 +136,6 @@ void main() {
   });
 
   tearDownAll(() async {
-    if (skipReason != null) return;
     await mock.close(force: true);
   });
 
@@ -127,6 +153,7 @@ void main() {
     File('${root.path}/src/ok.txt').writeAsStringSync('0123456789');
     File('${root.path}/outside.txt').writeAsStringSync('OFFLINE_TEST_MARKER');
     mockRequests.clear();
+    mockBodies.clear();
     mockDelay = Duration.zero;
     mockPayload = '{"code":0,"data":{"served_by":"mock-upstream"}}';
   });
@@ -170,6 +197,106 @@ void main() {
     );
     return ApiClient(transport: transport);
   }
+
+  test('failed paragraph fallback surfaces the original error', () async {
+    final api = await startApiClient();
+    // Both routes fail. The core returns the original capitalized error
+    // envelope with HTTP 200 when it cannot recover the paragraph.
+    mockPayload = jsonEncode({
+      'Code': 110001,
+      'Message': '未知异常',
+      'BaseResp': {'StatusCode': 110001, 'StatusMessage': '未知异常'},
+    });
+    Future<BookCommentPage> load() => api.paragraphComments(
+      '1111111111111111111',
+      '2222222222222222222',
+      itemVersion: '1',
+      paraIndex: 0,
+    );
+
+    await expectLater(
+      load(),
+      throwsA(
+        isA<ApiException>()
+            .having((e) => e.upstreamCode, 'upstreamCode', 110001)
+            .having((e) => e.message, 'message', '未知异常'),
+      ),
+    );
+    expect(
+      mockRequests.map((uri) => uri.path),
+      contains('/reading/ugc/idea/comment_list/v'),
+    );
+
+    // A genuine empty list is still a successful response on retry.
+    mockPayload = '{"code":0,"data":{"data_list":[]}}';
+    expect((await load()).comments, isEmpty);
+  });
+
+  test(
+    'paragraph reply count and opaque cursor reach upstream through shipped core',
+    () async {
+      final api = await startApiClient();
+      mockPayload = jsonEncode({
+        'code': 0,
+        'data': {
+          'reply_list': [
+            {
+              'reply_id': 'r1',
+              'common': {
+                'content': {'text': 'first'},
+              },
+            },
+          ],
+          'comment_list_info': {
+            'cursor': 'opaque+next/=',
+            'has_more': true,
+            'total': 2,
+          },
+        },
+      });
+      const comment = BookComment(id: '123');
+      final first = await api.paragraphCommentReplies(
+        '456',
+        '789',
+        comment,
+        count: 2,
+      );
+      expect(first.replies.single.id, 'r1');
+      expect(mockBodies.single['count'], 2);
+      expect(mockBodies.single, isNot(contains('cursor')));
+      expect(
+        (mockBodies.single['business_param'] as Map)['need_count'],
+        isTrue,
+      );
+      mockPayload = jsonEncode({
+        'code': 0,
+        'data': {
+          'reply_list': [
+            {
+              'reply_id': 'r2',
+              'common': {
+                'content': {'text': 'second'},
+              },
+            },
+          ],
+          'comment_list_info': {'cursor': 'done', 'has_more': false},
+        },
+      });
+      final next = await api.paragraphCommentReplies(
+        '456',
+        '789',
+        comment,
+        count: 2,
+        cursor: first.cursor,
+      );
+      expect(next.replies.single.id, 'r2');
+      expect(next.hasMore, isFalse);
+      expect(mockBodies, hasLength(2));
+      expect(mockBodies.last['cursor'], 'opaque+next/=');
+      expect(mockBodies.last['count'], 2);
+      expect((mockBodies.last['business_param'] as Map)['need_count'], isFalse);
+    },
+  );
 
   test(
     'the real FFI path initializes, serves static files and reaches upstream',
@@ -234,7 +361,6 @@ void main() {
         '7507512821328904729',
       );
     },
-    skip: skipReason,
   );
 
   test('cancelling an in-flight FFI request aborts it promptly', () async {
@@ -261,7 +387,7 @@ void main() {
       lessThan(const Duration(seconds: 3)),
       reason: 'the in-flight upstream call must be torn down, not awaited',
     );
-  }, skip: skipReason);
+  });
 
   test('a deadline is reported separately from a cancellation', () async {
     await startCore();
@@ -281,7 +407,7 @@ void main() {
     expect(stopped.elapsed, lessThan(const Duration(seconds: 3)));
     // Nothing is left registered for that id.
     expect(await rust.cancel(requestId: 'timeout-me'), isFalse);
-  }, skip: skipReason);
+  });
 
   test('shutdown and restart produce a working core again', () async {
     expect(await startCore(), 'running');
@@ -312,7 +438,7 @@ void main() {
     );
     expect(afterRestart.status, 200);
     expect(firstBase, isNotEmpty);
-  }, skip: skipReason);
+  });
 
   test(
     'codec rejection cannot become a source through Dart legacy parsing',
@@ -335,7 +461,6 @@ void main() {
       expect(response.status, 500);
       expect(bodyOf(response), isNot(contains('https://example.invalid/')));
     },
-    skip: skipReason,
   );
 
   test(
@@ -355,7 +480,6 @@ void main() {
         ),
       );
     },
-    skip: skipReason,
   );
 
   test(
@@ -369,7 +493,6 @@ void main() {
       expect(source.keyHex, '4990a92de837e29e18031a370ab744e6');
       expect(jsonEncode(payload), isNot(contains('bytevc2.mp4')));
     },
-    skip: skipReason,
   );
 
   test(
@@ -387,7 +510,6 @@ void main() {
       expect(source.url, 'https://example.invalid/legacy.mp4');
       expect(source.keyHex, isEmpty);
     },
-    skip: skipReason,
   );
 
   test(
@@ -436,7 +558,6 @@ void main() {
       expect(proxied.length, proxyCount);
       expect(mockRequests.length, greaterThan(directCount));
     },
-    skip: skipReason,
   );
 
   test(
@@ -467,7 +588,6 @@ void main() {
       await backend.stop();
       expect(backend.isRunning, isFalse);
     },
-    skip: skipReason,
   );
 }
 

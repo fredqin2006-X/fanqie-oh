@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:math';
 
+import 'package:characters/characters.dart';
 import 'package:flutter/foundation.dart';
 
 import 'ai_models.dart';
@@ -11,6 +12,43 @@ class AiFeedbackConflict implements Exception {
   final String message;
   @override
   String toString() => message;
+}
+
+/// 提示词优化只使用作者自己的反馈；读者评论是第三方内容，不随优化样本外发。
+List<AiFeedbackCase> aiFeedbackCasesForPromptOptimization(
+  Iterable<AiFeedbackCase> cases,
+) => [
+  for (final item in cases)
+    if (item.source != AiFeedbackSource.readerComment) item,
+];
+
+/// [offset] 是否落在字素簇边界上，避免读者反馈引用切在代理对或组合字符中间。
+bool _isGraphemeBoundary(String text, int offset) {
+  if (offset < 0 || offset > text.length) return false;
+  var boundary = 0;
+  if (offset == 0) return true;
+  for (final grapheme in text.characters) {
+    boundary += grapheme.length;
+    if (boundary == offset) return true;
+    if (boundary > offset) return false;
+  }
+  return boundary == offset;
+}
+
+/// 检查 UTF-16 字符串没有落单的代理码元。
+bool _isWellFormedUtf16(String text) {
+  for (var i = 0; i < text.length; i++) {
+    final unit = text.codeUnitAt(i);
+    if (unit >= 0xD800 && unit <= 0xDBFF) {
+      if (i + 1 >= text.length) return false;
+      final next = text.codeUnitAt(i + 1);
+      if (next < 0xDC00 || next > 0xDFFF) return false;
+      i++;
+    } else if (unit >= 0xDC00 && unit <= 0xDFFF) {
+      return false;
+    }
+  }
+  return true;
 }
 
 /// Book-level feedback cases and the two persistent display protections.
@@ -62,6 +100,7 @@ class AiFeedbackService extends ChangeNotifier {
       kind: source.kind,
       assertion: source.assertion,
       comment: source.comment,
+      source: source.source,
       caseRevision: source.caseRevision,
       history: source.history,
       status: source.status,
@@ -212,6 +251,7 @@ class AiFeedbackService extends ChangeNotifier {
       kind: feedback.kind,
       assertion: assertion,
       comment: feedback.comment,
+      source: feedback.source,
       caseRevision: revision,
       history: [
         ...feedback.history,
@@ -362,6 +402,7 @@ class AiFeedbackService extends ChangeNotifier {
       kind: kind,
       assertion: assertion,
       comment: comment,
+      source: AiFeedbackSource.edit,
       caseRevision: 1,
       history: [
         AiFeedbackHistoryEntry(
@@ -512,6 +553,7 @@ class AiFeedbackService extends ChangeNotifier {
       kind: AiFeedbackKind.missedChange,
       assertion: assertion,
       comment: comment,
+      source: AiFeedbackSource.missedSelection,
       caseRevision: 1,
       history: [
         AiFeedbackHistoryEntry(
@@ -543,6 +585,113 @@ class AiFeedbackService extends ChangeNotifier {
         cases: [...?current?.cases, feedback],
         protections: [...?current?.protections],
       ),
+    ).then(
+      (aggregate) => aggregate.cases.firstWhere(
+        (c) => c.feedbackId == feedback.feedbackId,
+      ),
+    );
+  }
+
+  /// 把读者反馈里定位到的原文引用记成一条「漏改了」反馈。
+  ///
+  /// 读者评论是第三方内容，所以只把它当作反馈线索，来源记为
+  /// [AiFeedbackSource.readerComment]；这类用例不会随提示词优化请求外发。
+  Future<AiFeedbackCase> addFromReaderComment({
+    required String bookId,
+    required String chapterId,
+    required AiChapterSnapshot snapshot,
+    required int paragraphIndex,
+    required int start,
+    required int end,
+    required String comment,
+    bool isAuthor = false,
+  }) async {
+    final text = comment.trim();
+    if (text.isEmpty) {
+      throw const AiFeedbackConflict('评论内容为空');
+    }
+    if (paragraphIndex < 0 || paragraphIndex >= snapshot.paragraphs.length) {
+      throw const AiFeedbackConflict('读者反馈所在段落无效');
+    }
+    final paragraph = snapshot.paragraphs[paragraphIndex];
+    if (start < 0 || end <= start || end > paragraph.length) {
+      throw const AiFeedbackConflict('读者反馈引用的原文范围无效');
+    }
+    if (!_isGraphemeBoundary(paragraph, start) ||
+        !_isGraphemeBoundary(paragraph, end)) {
+      throw const AiFeedbackConflict('读者反馈引用的原文范围无效');
+    }
+    final sourceStart = snapshot.paragraphStarts[paragraphIndex] + start;
+    final sourceEnd = sourceStart + (end - start);
+    final sourceText = snapshot.requestText.substring(sourceStart, sourceEnd);
+    if (!_isWellFormedUtf16(sourceText)) {
+      throw const AiFeedbackConflict('读者反馈引用的原文范围无效');
+    }
+    final now = DateTime.now();
+    final assertion = AiFeedbackAssertion(
+      type: 'manual_review',
+      assertionAnchorStart: sourceStart,
+      assertionAnchorEnd: sourceEnd,
+    );
+    final feedback = AiFeedbackCase(
+      feedbackId: _newId('fb'),
+      bookId: bookId,
+      chapterId: chapterId,
+      canonicalVersion: snapshot.canonicalVersion,
+      canonicalHash: snapshot.canonicalHash,
+      anchor: AiSourceAnchor(
+        sourceStart: sourceStart,
+        sourceEnd: sourceEnd,
+        paragraphIndex: paragraphIndex,
+        sourceText: sourceText,
+      ),
+      kind: AiFeedbackKind.missedChange,
+      assertion: assertion,
+      comment: text,
+      source: AiFeedbackSource.readerComment,
+      caseRevision: 1,
+      history: [
+        AiFeedbackHistoryEntry(
+          revision: 1,
+          kind: AiFeedbackKind.missedChange,
+          assertion: assertion,
+          comment: text,
+          status: AiFeedbackStatus.active,
+          changedAt: now,
+        ),
+      ],
+      status: AiFeedbackStatus.active,
+      protectionEnabled: false,
+      createdAt: now,
+      updatedAt: now,
+      originalObservation: {'readerAuthor': isAuthor},
+    );
+    return _mutate(
+      snapshot: snapshot,
+      bookId: bookId,
+      chapterId: chapterId,
+      canonicalVersion: snapshot.canonicalVersion,
+      canonicalHash: snapshot.canonicalHash,
+      mutate: (current) {
+        for (final existing in current?.cases ?? const <AiFeedbackCase>[]) {
+          if (existing.isActive &&
+              existing.source == AiFeedbackSource.readerComment &&
+              existing.anchor.sourceStart == sourceStart &&
+              existing.anchor.sourceEnd == sourceEnd &&
+              existing.comment == text) {
+            throw const AiFeedbackConflict('这条读者反馈已经记为反馈了');
+          }
+        }
+        return _aggregate(
+          current,
+          bookId: bookId,
+          chapterId: chapterId,
+          canonicalVersion: snapshot.canonicalVersion,
+          canonicalHash: snapshot.canonicalHash,
+          cases: [...?current?.cases, feedback],
+          protections: [...?current?.protections],
+        );
+      },
     ).then(
       (aggregate) => aggregate.cases.firstWhere(
         (c) => c.feedbackId == feedback.feedbackId,

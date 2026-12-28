@@ -4,6 +4,7 @@ import 'package:flutter_lucide/flutter_lucide.dart';
 import '../models/category_front.dart';
 import '../services/api_client.dart';
 import '../services/desktop_platform.dart';
+import '../services/drama_feature_preferences.dart';
 import '../services/user_facing_error.dart';
 import '../widgets/category/category_dim_rail.dart';
 import '../widgets/desktop_shell_scope.dart';
@@ -30,11 +31,12 @@ import 'search_page.dart';
 ///
 /// 数据一次 GET 一个频道（`category_tab` 不同瓦片不同）。
 class CategoryPage extends StatefulWidget {
-  const CategoryPage({super.key, this.loader});
+  const CategoryPage({super.key, this.loader, this.onSearch});
 
   /// 数据源注入（生产默认 [ApiClient.categoryFront]；测试替换，同
   /// [SearchPage] 的 loader 规矩——页测不落网络）。
   final Future<CategoryFront> Function({int tab})? loader;
+  final ValueChanged<String>? onSearch;
 
   @override
   State<CategoryPage> createState() => _CategoryPageState();
@@ -95,12 +97,14 @@ class _CategoryPageState extends State<CategoryPage> {
   @override
   void initState() {
     super.initState();
+    DramaFeaturePreferences.visibility.addListener(_onDramaChanged);
     _scroll.addListener(_onScroll);
     _load();
   }
 
   @override
   void dispose() {
+    DramaFeaturePreferences.visibility.removeListener(_onDramaChanged);
     _scroll.dispose();
     super.dispose();
   }
@@ -108,6 +112,32 @@ class _CategoryPageState extends State<CategoryPage> {
   Future<CategoryFront> _fetch({required int tab}) =>
       widget.loader?.call(tab: tab) ??
       ApiClient.instance.categoryFront(tab: tab);
+
+  void _onDramaChanged() {
+    final tabs = _front?.tabs ?? const <CategoryTab>[];
+    final fallback = _visibleChannel(tabs, _tabValue);
+    if (fallback != null && fallback != _tabValue) {
+      _load(tab: fallback);
+    } else {
+      setState(() => _updateSections(fallback));
+    }
+  }
+
+  bool _allowsTab(CategoryTab tab) =>
+      DramaFeaturePreferences.visible ||
+      (tab.value != '6' && DramaFeaturePreferences.allowsLabel(tab.name));
+
+  int? _visibleChannel(List<CategoryTab> tabs, int target) {
+    final selected = tabs.where((tab) => int.tryParse(tab.value) == target);
+    if (selected.isEmpty || _allowsTab(selected.first)) {
+      return target;
+    }
+    return tabs
+        .where(_allowsTab)
+        .map((tab) => int.tryParse(tab.value))
+        .nonNulls
+        .firstOrNull;
+  }
 
   Future<void> _load({int? tab}) async {
     final target = tab ?? _tabValue;
@@ -119,13 +149,16 @@ class _CategoryPageState extends State<CategoryPage> {
     try {
       final front = await _fetch(tab: target);
       if (!mounted || generation != _loadGeneration) return;
+      final visibleChannel = _visibleChannel(front.tabs, target);
+      if (visibleChannel != null && visibleChannel != target) {
+        await _load(tab: visibleChannel);
+        return;
+      }
       setState(() {
         _tabValue = target;
         _front = front;
         _error = front.isEmpty ? '分类暂时没有内容，稍后再试' : null;
-        _sections = front.isEmpty ? const <_Section>[] : _sectionsFor(front);
-        _selected = 0;
-        _expanded.clear();
+        _updateSections(visibleChannel);
       });
       // 频道重取后回到顶部（控制器复用，extent 已变，须等布局落地）。
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -142,14 +175,35 @@ class _CategoryPageState extends State<CategoryPage> {
     }
   }
 
-  /// 分组重建：首组「热门标签」= 全量瓦片（老 schema 的 dim=0 不下瓦片，
+  void _updateSections(int? visibleChannel) {
+    final front = _front;
+    _sections = front == null || front.isEmpty || visibleChannel == null
+        ? const <_Section>[]
+        : _sectionsFor(front);
+    _selected = 0;
+    _expanded.clear();
+  }
+
+  /// 分组重建：首组「热门标签」= 全量可见瓦片（老 schema 的 dim=0 不下瓦片，
   /// 官方该组是跨 dim 精选，数据不可得，用全量保内容），其余 dim 各一组，
   /// 空组跳过。游离 dim 的瓦片只出现在首组。
   static List<_Section> _sectionsFor(CategoryFront front) {
-    final out = <_Section>[_Section('热门标签', front.tiles)];
+    final hiddenDims = {
+      for (final dim in front.dims)
+        if (!DramaFeaturePreferences.allowsLabel(dim.name)) dim.value,
+    };
+    final visible = front.tiles
+        .where(
+          (tile) =>
+              !hiddenDims.contains(tile.dim) &&
+              DramaFeaturePreferences.allowsLabel(tile.name),
+        )
+        .toList(growable: false);
+    if (visible.isEmpty) return const [];
+    final out = <_Section>[_Section('热门标签', visible)];
     for (final dim in front.dims) {
       if (dim.value == '0') continue;
-      final tiles = front.tiles.where((t) => t.dim == dim.value).toList();
+      final tiles = visible.where((t) => t.dim == dim.value).toList();
       if (tiles.isNotEmpty) out.add(_Section(dim.name, tiles));
     }
     return out;
@@ -180,8 +234,11 @@ class _CategoryPageState extends State<CategoryPage> {
   void _onScroll() {
     if (_programmaticScroll) return;
     var selected = 0;
-    for (var i = 0; i < _sections.length; i++) {
-      if (_sectionOffset(i) <= _scroll.offset + 1) selected = i;
+    var offset = 0.0;
+    final target = _scroll.offset + 1;
+    for (var i = 0; i < _sections.length && offset <= target; i++) {
+      selected = i;
+      offset += _sectionHeight(i);
     }
     if (selected != _selected) setState(() => _selected = selected);
   }
@@ -214,6 +271,11 @@ class _CategoryPageState extends State<CategoryPage> {
   }
 
   void _openSearch({String? query, String? tag}) {
+    final onSearch = widget.onSearch;
+    if (onSearch != null) {
+      onSearch(query ?? tag ?? '');
+      return;
+    }
     final category = switch (_tabValue) {
       3 => SearchCategory.audio,
       5 => SearchCategory.manga,
@@ -243,7 +305,10 @@ class _CategoryPageState extends State<CategoryPage> {
         child: Column(
           children: [
             _TopBar(
-              tabs: front?.tabs ?? const [],
+              tabs: [
+                for (final tab in front?.tabs ?? const <CategoryTab>[])
+                  if (_allowsTab(tab)) tab,
+              ],
               selected: _tabValue,
               onSelect: (v) => _load(tab: int.tryParse(v) ?? 1),
               onSearch: _openSearch,
@@ -251,7 +316,9 @@ class _CategoryPageState extends State<CategoryPage> {
             if (_loading)
               Padding(
                 padding: const EdgeInsets.only(top: 120),
-                child: CircularProgressIndicator(color: HomePalette.accent),
+                child: CircularProgressIndicator(
+                  color: HomePalette.accentOf(context),
+                ),
               )
             else if (_error != null)
               Expanded(
@@ -266,6 +333,8 @@ class _CategoryPageState extends State<CategoryPage> {
                   ),
                 ),
               )
+            else if (front != null && _sections.isEmpty)
+              const Expanded(child: Center(child: Text('暂无可显示的分类')))
             else if (front != null)
               Expanded(
                 // 列数按实际内容区宽度算：手机仍是官方三列，桌面按 170dp
@@ -374,6 +443,8 @@ class _TopBar extends StatelessWidget {
                                   ? palette.ink
                                   : (palette.eink
                                         ? palette.ink
+                                        : palette.custom != null
+                                        ? palette.muted
                                         : const Color(0xFF8C8C8C)),
                             ),
                           ),
@@ -412,10 +483,17 @@ class _SectionList extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
+    final sectionRadius = palette.custom != null
+        ? HomePalette.panelRadiusOf(context)
+        : palette.isArchive
+        ? 4.0
+        : 12.0;
     return Container(
       decoration: BoxDecoration(
         color: palette.canvas,
-        borderRadius: const BorderRadius.horizontal(left: Radius.circular(12)),
+        borderRadius: BorderRadius.horizontal(
+          left: Radius.circular(sectionRadius),
+        ),
       ),
       clipBehavior: Clip.antiAlias,
       child: ListView.builder(
@@ -502,7 +580,7 @@ class _SectionHeader extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
-    final gray = palette.dark || palette.eink
+    final gray = palette.dark || palette.eink || palette.custom != null
         ? palette.muted
         : const Color(0xFF969696);
     return Padding(
@@ -588,11 +666,18 @@ class _CategoryChip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
+    final chipRadius = palette.isMinimal
+        ? 8.0
+        : palette.isArchive
+        ? 4.0
+        : 6.0;
+    final useCardChip =
+        palette.custom != null || palette.isMinimal || palette.isArchive;
     return Padding(
       padding: const EdgeInsets.only(top: 6, bottom: 4),
       child: HomePressable(
         onTap: onTap,
-        borderRadius: BorderRadius.circular(6),
+        borderRadius: BorderRadius.circular(chipRadius),
         semanticLabel: '搜索${tile.name}分类',
         child: Container(
           key: ValueKey('category_tile_${tile.id}_${tile.name}'),
@@ -600,9 +685,15 @@ class _CategoryChip extends StatelessWidget {
           decoration: BoxDecoration(
             color: palette.eink
                 ? Colors.white
+                : useCardChip
+                ? palette.surface
                 : (palette.dark ? palette.soft : const Color(0xFFECECEC)),
-            borderRadius: BorderRadius.circular(6),
-            border: palette.eink ? Border.all(color: palette.line) : null,
+            borderRadius: BorderRadius.circular(chipRadius),
+            border: palette.eink
+                ? Border.all(color: palette.line)
+                : useCardChip
+                ? Border.all(color: palette.line, width: 0.6)
+                : null,
           ),
           child: Row(
             mainAxisAlignment: MainAxisAlignment.center,

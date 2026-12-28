@@ -8,7 +8,6 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:fqapp/models/library_backup.dart';
 import 'package:fqapp/models/media_item.dart';
-import 'package:fqapp/services/encrypted_hive.dart';
 import 'package:fqapp/services/library_backup_service.dart';
 import 'package:fqapp/services/library_store.dart';
 import 'package:fqapp/services/shelf_group_store.dart';
@@ -247,7 +246,7 @@ void main() {
 
       // A backup without groups must restore even when the group store is not
       // ready (D-M9); the readiness gate only applies to grouped backups.
-      await EncryptedHive.box<dynamic>(Hive, ShelfGroupStore.boxName).close();
+      await Hive.box<dynamic>(ShelfGroupStore.boxName).close();
       expect(groups.isReady, isFalse);
       expect(await LibraryBackupService().restore(backup), (
         shelf: 0,

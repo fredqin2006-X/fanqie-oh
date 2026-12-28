@@ -9,8 +9,11 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/services/app_theme.dart';
+import 'package:fqapp/services/app_theme_style.dart';
 import 'package:fqapp/services/poster_cache.dart';
+import 'package:fqapp/services/theme_package.dart';
 import 'package:fqapp/widgets/home/home_archive.dart' show einkCoverFilter;
+import 'package:fqapp/widgets/reader/heif_illustration_provider.dart';
 import 'package:fqapp/widgets/shelf/shelf_cover_image.dart';
 
 const _onePixelPng =
@@ -26,7 +29,8 @@ MediaItem _item({String cover = '', String title = '封面书'}) => MediaItem(
   kind: 'book',
 );
 
-Widget _host(Widget child) => MaterialApp(
+Widget _host(Widget child, {ThemeData? theme}) => MaterialApp(
+  theme: theme,
   home: Scaffold(
     body: Center(child: SizedBox(width: 200, height: 280, child: child)),
   ),
@@ -161,6 +165,10 @@ void main() {
     );
     expect(identical(image.cacheManager, PosterCache.instance), isTrue);
     expect(image.memCacheWidth, shelfCoverDecodeWidth(120, 1));
+    expect(image.fadeInDuration, Duration.zero);
+    expect(image.fadeOutDuration, Duration.zero);
+    expect(image.placeholderFadeInDuration, Duration.zero);
+    expect(image.useOldImageOnUrlChange, isTrue);
     final context = tester.element(find.byType(CachedNetworkImage));
     expect(
       image.placeholder!(context, image.imageUrl),
@@ -170,6 +178,25 @@ void main() {
       image.errorWidget!(context, image.imageUrl, Object()),
       isA<ShelfCoverFallback>(),
     );
+  });
+
+  testWidgets('远程封面按设备像素比解码', (tester) async {
+    tester.view.devicePixelRatio = 2.5;
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(
+      _host(
+        ShelfCoverImage(
+          item: _item(cover: 'https://img/cover.jpg'),
+          width: 120,
+          height: 160,
+        ),
+      ),
+    );
+
+    final image = tester.widget<CachedNetworkImage>(
+      find.byType(CachedNetworkImage),
+    );
+    expect(image.memCacheWidth, shelfCoverDecodeWidth(120, 2.5));
   });
 
   testWidgets('调用方 fallback 同时用于占位与错误', (tester) async {
@@ -261,6 +288,48 @@ void main() {
     expect(clip.borderRadius, BorderRadius.circular(10));
   });
 
+  testWidgets('theme package applies oval cover clipping and title overlay', (
+    tester,
+  ) async {
+    final file = File('${temp.path}/cover.png')
+      ..writeAsBytesSync(base64Decode(_onePixelPng));
+    const colors = ThemeColors(
+      accent: Color(0xff365f99),
+      background: Color(0xffedf2f8),
+      card: Color(0xfffafdff),
+      text: Color(0xff20324b),
+      muted: Color(0xff526782),
+    );
+    final package = ThemePackage(
+      id: 'custom.cover-style',
+      name: '封面样式',
+      baseStyle: AppThemeStyle.archive,
+      light: colors,
+      dark: colors,
+      radius: 12,
+      extensions: {
+        'presentation': const ThemePresentation(
+          covers: ThemeCoverSpec(shape: 'oval', overlay: true),
+        ).toJson(),
+      },
+    );
+    await tester.pumpWidget(
+      _host(
+        ShelfCoverImage(
+          item: _item(cover: file.path),
+          width: 120,
+          height: 160,
+          radius: 8,
+        ),
+        theme: AppTheme.createTheme(Brightness.light, package: package),
+      ),
+    );
+
+    expect(find.byType(ClipOval), findsOneWidget);
+    expect(find.byKey(const ValueKey('theme-cover-overlay')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('precacheShelfCover 对本地封面立即返回', (tester) async {
     await tester.pumpWidget(
       _host(ShelfCoverImage(item: _item(), width: 120, height: 160)),
@@ -268,5 +337,119 @@ void main() {
     final context = tester.element(find.byType(ShelfCoverImage));
     await precacheShelfCover(context, '/tmp/cover.png', 120);
     await precacheShelfCover(context, '', 120);
+  });
+
+  test('HEIC 封面预热与显示复用同一个 HeifIllustrationProvider 键', () {
+    const url =
+        'https://p3-reading-sign.fqnovelpic.com/novel-pic/abc.heic?x-expires=1800000000';
+    final precacheProvider = shelfCoverImageProvider(
+      url,
+      120,
+      2,
+      useHeifBridge: true,
+    );
+    final explicitDecodeProvider = shelfCoverImageProvider(
+      url,
+      120,
+      2,
+      decodeWidth: shelfCoverDecodeWidth(120, 2),
+      useHeifBridge: true,
+    );
+    expect(precacheProvider, isA<HeifIllustrationProvider>());
+    final heif = precacheProvider as HeifIllustrationProvider;
+    expect(heif.url, url);
+    expect(heif.maxWidth, 240);
+    expect(heif.maxHeight, shelfCoverHeifMaxHeight(240));
+    expect(heif, equals(explicitDecodeProvider));
+    expect(shelfCoverHeifMaxHeight(1536), 3072);
+    expect(shelfCoverHeifMaxHeight(2000), 3072);
+  });
+
+  testWidgets('Windows HEIC 书架封面通过 HeifIllustrationProvider 解码渲染并在失败时回落占位', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 2;
+    addTearDown(tester.view.resetDevicePixelRatio);
+    const heicUrl =
+        'https://p3-reading-sign.fqnovelpic.com/novel-pic/cover.heic?x-expires=1800000000';
+    final pngBytes = Uint8List.fromList(base64Decode(_onePixelPng));
+    var loaderCalls = 0;
+    var decoderCalls = 0;
+    int? decodedMaxW;
+    int? decodedMaxH;
+
+    await tester.pumpWidget(
+      _host(
+        ShelfCoverImage(
+          item: _item(cover: heicUrl),
+          width: 120,
+          height: 160,
+          useHeifBridge: true,
+          heifLoader: (url) async {
+            loaderCalls++;
+            expect(url, heicUrl);
+            // Valid 16-byte ISO BMFF `ftypheic` header recognized by `looksLikeHeif`.
+            return Uint8List.fromList(const [
+              0,
+              0,
+              0,
+              16,
+              0x66,
+              0x74,
+              0x79,
+              0x70,
+              0x68,
+              0x65,
+              0x69,
+              0x63,
+              0,
+              0,
+              0,
+              0,
+            ]);
+          },
+          heifDecoder: (bytes, width, height) async {
+            decoderCalls++;
+            decodedMaxW = width;
+            decodedMaxH = height;
+            return pngBytes;
+          },
+        ),
+      ),
+    );
+
+    expect(find.byType(CachedNetworkImage), findsNothing);
+    final image = tester.widget<Image>(find.byType(Image));
+    expect(image.image, isA<HeifIllustrationProvider>());
+
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 50)),
+    );
+    await tester.pump();
+    expect(loaderCalls, 1);
+    expect(decoderCalls, 1);
+    expect(decodedMaxW, 240);
+    expect(decodedMaxH, 480);
+    expect(find.byType(ShelfCoverFallback), findsNothing);
+    expect(tester.takeException(), isNull);
+
+    // Failure path falls back to placeholder without throwing.
+    await tester.pumpWidget(
+      _host(
+        ShelfCoverImage(
+          item: _item(cover: '$heicUrl&fail=1'),
+          width: 120,
+          height: 160,
+          useHeifBridge: true,
+          heifLoader: (_) async => throw StateError('decode failed'),
+        ),
+      ),
+    );
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 50)),
+    );
+    await tester.pump();
+    expect(find.byType(ShelfCoverFallback), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 }

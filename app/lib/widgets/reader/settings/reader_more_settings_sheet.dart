@@ -1,9 +1,12 @@
+import '../../../services/drama_feature_preferences.dart';
+import '../../../services/eink_refresh.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 
 import '../../../services/linux_platform.dart';
 import '../../../services/reader_preferences.dart';
 import '../../app_ui/app_ui_scope.dart';
+import '../../system_insets_scope.dart';
 import '../reader_tap_zone_sheet.dart';
 import '../reader_theme.dart';
 import 'reader_settings_state.dart';
@@ -38,13 +41,15 @@ Future<ReaderMoreSettingsResult?> showReaderMoreSettings({
     shape: const RoundedRectangleBorder(
       borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
     ),
-    builder: (context) => ReaderMoreSettingsSheet(
-      initialValue: initialValue,
-      onChanged: onChanged,
-      einkOverride: einkOverride,
-      oledOverride: oledOverride,
-      backgroundLocked: backgroundLocked,
-      showListeningSource: showListeningSource,
+    builder: (context) => RawSystemInsets(
+      child: ReaderMoreSettingsSheet(
+        initialValue: initialValue,
+        onChanged: onChanged,
+        einkOverride: einkOverride,
+        oledOverride: oledOverride,
+        backgroundLocked: backgroundLocked,
+        showListeningSource: showListeningSource,
+      ),
     ),
   );
 }
@@ -138,6 +143,8 @@ class _ReaderMoreSettingsSheetState
     }
   }
 
+  late final _einkCapabilities = EinkRefreshService.instance.capabilities;
+
   @override
   void didUpdateWidget(ReaderMoreSettingsSheet oldWidget) {
     super.didUpdateWidget(oldWidget);
@@ -193,7 +200,6 @@ class _ReaderMoreSettingsSheetState
           value: value.continuousReading,
           onChanged: (on) => _apply((p) => p.copyWith(continuousReading: on)),
         ),
-        _autoTurnSecondsRow(),
         ReaderSettingsSwitchRow(
           label: '无动画翻页',
           value: _noAnimation,
@@ -222,6 +228,7 @@ class _ReaderMoreSettingsSheetState
           onChanged: (on) =>
               _apply((p) => p.copyWith(showParagraphBubbles: on)),
         ),
+        _paragraphCommentImageModeRow(),
         ReaderSettingsSwitchRow(
           key: const ValueKey('reader-dialogue-highlight'),
           label: '正文对话高亮',
@@ -236,14 +243,26 @@ class _ReaderMoreSettingsSheetState
         ),
       ],
       if (_shows(ReaderBehaviorCategory.theme) &&
-          (widget.einkOverride || value.themePreset == ReaderThemePreset.eink))
+          (widget.einkOverride ||
+              value.themePreset == ReaderThemePreset.eink)) ...[
+        FutureBuilder<EinkCapabilities>(
+          future: _einkCapabilities,
+          initialData: EinkRefreshService.instance.cachedCapabilities,
+          builder: (context, snapshot) {
+            final caps = snapshot.data ?? EinkCapabilities.unsupported;
+            return caps.hasAnyCapability
+                ? _einkRefreshModeRow(caps)
+                : const SizedBox.shrink();
+          },
+        ),
         _einkRefreshRow(),
+      ],
       if (_shows(ReaderBehaviorCategory.listening)) ...[
         if (_compactForm) const ReaderSettingsDivider(),
         _listeningSection(),
       ],
       if (_shows(ReaderBehaviorCategory.operations)) ...[
-        if (!isLinuxDesktop) ...[
+        if (!isLinuxDesktop && DramaFeaturePreferences.visible) ...[
           const ReaderSettingsDivider(),
           ..._videoSettings(),
         ],
@@ -274,6 +293,27 @@ class _ReaderMoreSettingsSheetState
       ),
     );
   }
+
+  Widget _paragraphCommentImageModeRow() => ReaderSettingsRow(
+    label: '段评图片',
+    child: ReaderSettingsChipRow(
+      children: [
+        for (final mode in ReaderParagraphCommentImageMode.values)
+          ReaderSettingsChip(
+            key: ValueKey('reader-comment-image-mode-${mode.name}'),
+            label: switch (mode) {
+              ReaderParagraphCommentImageMode.automatic => '自动',
+              ReaderParagraphCommentImageMode.show => '显示',
+              ReaderParagraphCommentImageMode.hide => '隐藏',
+            },
+            selected: value.paragraphCommentImageMode == mode,
+            onTap: () => _apply(
+              (current) => current.copyWith(paragraphCommentImageMode: mode),
+            ),
+          ),
+      ],
+    ),
+  );
 
   Widget _dialogueStyleRow() => ReaderSettingsRow(
     label: '对话样式',
@@ -388,15 +428,18 @@ class _ReaderMoreSettingsSheetState
               borderRadius: BorderRadius.circular(8),
               border: Border.all(
                 color: active
-                    ? preset.textColor
-                    : preset.textColor.withValues(alpha: 0.25),
+                    ? preset.paletteOf(context).textColor
+                    : preset
+                          .paletteOf(context)
+                          .textColor
+                          .withValues(alpha: 0.25),
                 width: active ? 2 : 1,
               ),
             ),
             child: Text(
               label,
               style: TextStyle(
-                color: preset.textColor,
+                color: preset.paletteOf(context).textColor,
                 fontSize: 13,
                 fontWeight: active ? FontWeight.w600 : FontWeight.w400,
               ),
@@ -425,8 +468,8 @@ class _ReaderMoreSettingsSheetState
       final active = selected == argb;
       final color = argb == null
           ? Color.alphaBlend(
-              preset.textColor.withValues(alpha: 0.10),
-              preset.panelColor,
+              preset.paletteOf(context).textColor.withValues(alpha: 0.10),
+              preset.paletteOf(context).panelColor,
             )
           : Color(argb);
       final swatch = Container(
@@ -438,13 +481,17 @@ class _ReaderMoreSettingsSheetState
           shape: BoxShape.circle,
           border: Border.all(
             color: active
-                ? preset.textColor
-                : preset.textColor.withValues(alpha: 0.25),
+                ? preset.paletteOf(context).textColor
+                : preset.paletteOf(context).textColor.withValues(alpha: 0.25),
             width: active ? 2 : 1,
           ),
         ),
         child: argb == null
-            ? Icon(Icons.auto_awesome, size: 13, color: preset.textColor)
+            ? Icon(
+                Icons.auto_awesome,
+                size: 13,
+                color: preset.paletteOf(context).textColor,
+              )
             : null,
       );
       final target = InkWell(
@@ -482,22 +529,6 @@ class _ReaderMoreSettingsSheetState
       ],
     );
   }
-
-  Widget _autoTurnSecondsRow() => ReaderSettingsRow(
-    label: '自动翻页',
-    child: ReaderSettingsChipRow(
-      children: [
-        for (final seconds in const [3, 5, 10, 20, 30])
-          ReaderSettingsChip(
-            key: ValueKey('reader-auto-turn-$seconds'),
-            label: '$seconds秒',
-            selected: value.autoTurnSeconds == seconds,
-            onTap: () =>
-                _apply((current) => current.copyWith(autoTurnSeconds: seconds)),
-          ),
-      ],
-    ),
-  );
 
   Widget _columnModeRow() => ReaderSettingsRow(
     label: '页面分栏',
@@ -544,6 +575,27 @@ class _ReaderMoreSettingsSheetState
       ],
     ),
   );
+
+  Widget _einkRefreshModeRow(EinkCapabilities caps) {
+    final modes = caps.supportedModes;
+    final effective = caps.resolveEffectiveMode(value.einkRefreshMode);
+    return ReaderSettingsRow(
+      label: '刷新模式',
+      child: ReaderSettingsChipRow(
+        key: const ValueKey('einkRefreshMode'),
+        children: [
+          for (final mode in modes)
+            ReaderSettingsChip(
+              key: ValueKey('einkRefreshMode-${mode.name}'),
+              label: mode.label,
+              selected: effective == mode,
+              onTap: () =>
+                  _apply((current) => current.copyWith(einkRefreshMode: mode)),
+            ),
+        ],
+      ),
+    );
+  }
 
   Widget _einkRefreshRow() => ReaderSettingsRow(
     label: '整屏刷新',

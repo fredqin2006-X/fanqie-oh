@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:fqapp/models/chapter_media.dart';
 import 'package:fqapp/models/media_item.dart';
@@ -29,6 +30,7 @@ void main() {
   });
   tearDownAll(() => pageImage.dispose());
   setUp(() {
+    SharedPreferences.setMockInitialValues({});
     TestWidgetsFlutterBinding.instance.handleAppLifecycleStateChanged(
       AppLifecycleState.resumed,
     );
@@ -70,6 +72,64 @@ void main() {
     einkModeNotifier.value = false;
     await tester.pump();
     expect(tile().image, isA<MemoryImage>());
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('墨水屏下漫画页失败重试会驱逐缓存并只解析一次', (tester) async {
+    einkModeNotifier.value = true;
+    var loads = 0;
+    await tester.runAsync(
+      () => tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SizedBox(
+              width: 240,
+              height: 320,
+              child: ComicImageTile(
+                image: const ComicImage(url: 'memory://comic-eink-retry'),
+                pageNumber: 1,
+                providerFactory: (_) => _FlakyKeyedImageProvider(
+                  'comic-eink-retry',
+                  onLoad: () {
+                    loads++;
+                    if (loads == 1) {
+                      return Future<ui.Image>.error(StateError('transient'));
+                    }
+                    return Future<ui.Image>.value(pageImage);
+                  },
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    final watch = Stopwatch()..start();
+    while (find.text('重试图片').evaluate().isEmpty &&
+        watch.elapsed < const Duration(seconds: 5)) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 10)),
+      );
+      await tester.pump();
+    }
+    expect(find.text('重试图片'), findsOneWidget);
+    // _resolve() and Image share the same Size.infinite configuration key.
+    expect(loads, 1);
+
+    await tester.runAsync(() => tester.tap(find.text('重试图片')));
+    watch.reset();
+    while (!tester
+            .widgetList<RawImage>(find.byType(RawImage))
+            .any((raw) => raw.image != null) &&
+        watch.elapsed < const Duration(seconds: 5)) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 10)),
+      );
+      await tester.pump();
+    }
+    expect(loads, 2);
+    expect(find.text('重试图片'), findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
@@ -268,6 +328,36 @@ class _PendingImageProvider extends ImageProvider<_PendingImageProvider> {
   ) => OneFrameImageStreamCompleter(
     future.then((image) => ImageInfo(image: image.clone())),
   );
+}
+
+/// Value-equal provider mimicking [NetworkImage] so ImageCache deduplicates
+/// across rebuilds unless properly evicted with matching ImageConfiguration.
+@immutable
+class _FlakyKeyedImageProvider extends ImageProvider<_FlakyKeyedImageProvider> {
+  const _FlakyKeyedImageProvider(this.id, {required this.onLoad});
+
+  final String id;
+  final Future<ui.Image> Function() onLoad;
+
+  @override
+  Future<_FlakyKeyedImageProvider> obtainKey(
+    ImageConfiguration configuration,
+  ) => SynchronousFuture(this);
+
+  @override
+  ImageStreamCompleter loadImage(
+    _FlakyKeyedImageProvider key,
+    ImageDecoderCallback decode,
+  ) => OneFrameImageStreamCompleter(
+    onLoad().then((image) => ImageInfo(image: image.clone())),
+  );
+
+  @override
+  bool operator ==(Object other) =>
+      other is _FlakyKeyedImageProvider && other.id == id;
+
+  @override
+  int get hashCode => id.hashCode;
 }
 
 /// A valid 1x1 transparent PNG.

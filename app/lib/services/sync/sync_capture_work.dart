@@ -32,17 +32,25 @@ Future<LocalSyncCapture> prepareLocalSyncCapture(
 Future<LocalSyncCapture> diffLocalSyncCapture(
   SyncSnapshot current,
   SyncSnapshot baseline,
-  Map<String, dynamic>? pending,
-) => Isolate.run(() => _diffLocalSyncCapture(current, baseline, pending));
+  Map<String, dynamic>? pending, {
+  Set<String> skippedPrefixes = const {},
+}) => Isolate.run(
+  () => _diffLocalSyncCapture(current, baseline, pending, skippedPrefixes),
+);
 
 LocalSyncCapture _diffLocalSyncCapture(
   SyncSnapshot current,
   SyncSnapshot baseline,
-  Map<String, dynamic>? pending,
-) {
+  Map<String, dynamic>? pending, [
+  Set<String> skippedPrefixes = const {},
+]) {
+  bool isSkipped(String key) =>
+      skippedPrefixes.isNotEmpty && skippedPrefixes.any(key.startsWith);
+
   final previous = Map<String, Map<String, dynamic>>.of(baseline.values);
   if (pending != null) {
     for (final key in {...previous.keys, ...pending.keys}) {
+      if (isSkipped(key)) continue;
       if (syncJson(current.values[key]) == syncJson(pending[key])) {
         final value = pending[key];
         if (value == null) {
@@ -53,12 +61,22 @@ LocalSyncCapture _diffLocalSyncCapture(
       }
     }
   }
+  final effectiveCurrent = Map<String, Map<String, dynamic>>.of(current.values);
+  if (skippedPrefixes.isNotEmpty) {
+    effectiveCurrent.removeWhere((key, _) => isSkipped(key));
+    for (final entry in previous.entries) {
+      if (isSkipped(entry.key)) {
+        effectiveCurrent[entry.key] = entry.value;
+      }
+    }
+  }
   return (
-    current: current,
+    current: SyncSnapshot(effectiveCurrent),
     changes: <String, Map<String, dynamic>?>{
-      for (final key in {...current.values.keys, ...previous.keys})
-        if (syncJson(current.values[key]) != syncJson(previous[key]))
-          key: current.values[key],
+      for (final key in {...effectiveCurrent.keys, ...previous.keys})
+        if (!isSkipped(key) &&
+            syncJson(effectiveCurrent[key]) != syncJson(previous[key]))
+          key: effectiveCurrent[key],
     },
   );
 }

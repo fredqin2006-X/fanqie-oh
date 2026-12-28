@@ -286,7 +286,8 @@ void main() {
           child: MaterialApp(home: HomePage(scrollController: controller)),
         ),
       );
-      await tester.pumpAndSettle();
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 2));
 
       Map<Key, HomeEntrance> cards() => entrances(tester);
       final before = cards();
@@ -294,7 +295,7 @@ void main() {
 
       // Page 2 hangs on the completer, so the `isLoadMore: true` frame — the
       // state flip this test protects — is observable on its own.
-      unawaited(container.read(homeProvider.notifier).loadMore());
+      final page2 = container.read(homeProvider.notifier).loadMore();
       await tester.pump();
 
       final during = cards();
@@ -309,11 +310,12 @@ void main() {
       }
 
       releasePage2.complete();
-      await tester.pumpAndSettle();
+      await page2;
+      await tester.pump();
       // The append is a new cells instance, so the stream must grow: jumping to
       // the bottom lays the second page's cards in and scrolls them on screen.
       controller.jumpTo(controller.position.maxScrollExtent);
-      await tester.pumpAndSettle();
+      await tester.pump();
       // 第二页第一张是主视觉（页面顶部已滚出视口），网格里能确认的
       // 是它的第二张。
       expect(find.text('p2-1'), findsOneWidget);

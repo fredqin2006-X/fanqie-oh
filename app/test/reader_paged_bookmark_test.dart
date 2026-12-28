@@ -1,3 +1,9 @@
+import 'dart:async';
+import 'dart:io';
+import 'dart:typed_data';
+import 'dart:ui' as ui;
+
+import 'package:flutter/rendering.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -11,6 +17,10 @@ import 'package:fqapp/widgets/reader/reader_paged_view.dart';
 const _savedKey = ValueKey('reader-bookmark-saved-ribbon');
 const _oldColor = Colors.orange;
 const _newColor = Colors.blue;
+const _turnCaptureKey = ValueKey('reader-turn-capture');
+const _turnViewport = Rect.fromLTWH(80, 80, 240, 260);
+const _outsideColor = Color(0xffd6edac);
+const _pageColor = Color(0xffe5f6ff);
 
 void main() {
   for (final style in [ReaderPageTurnStyle.slide, ReaderPageTurnStyle.cover]) {
@@ -35,10 +45,9 @@ void main() {
             tester.getTopLeft(ribbon).dx,
             closeTo(pageLeft + viewport.width - 14, 0.1),
           );
-          // Forward cover keeps the old sheet pinned while the new sheet
-          // covers it. Slide and backward cover move this sheet itself.
+          // Backward cover brings back the previous sheet over the pinned page.
           final expectedShift =
-              style == ReaderPageTurnStyle.cover && direction > 0
+              style == ReaderPageTurnStyle.cover && direction < 0
               ? 0.0
               : -direction * 120.0;
           expect(
@@ -170,11 +179,10 @@ void main() {
             } else {
               expect(oldMark, findsOneWidget);
               final x = tester.getTopLeft(oldMark).dx;
-              if (style == ReaderPageTurnStyle.slide) {
-                expect(x, lessThan(viewport.right - 6));
-              } else {
-                expect(x, closeTo(viewport.right - 6, 0.1));
-              }
+              expect(
+                x,
+                closeTo(viewport.right - 6 - viewport.width * 70 / 300, .1),
+              );
             }
           } else {
             expect(oldMark, findsNothing);
@@ -229,6 +237,98 @@ void main() {
       },
     );
   }
+
+  for (final style in [
+    ReaderPageTurnStyle.slide,
+    ReaderPageTurnStyle.cover,
+    ReaderPageTurnStyle.curl,
+  ]) {
+    for (final direction in [1, -1]) {
+      for (final imageBackground in [false, true]) {
+        final label =
+            '${style.name}-${direction > 0 ? 'forward' : 'backward'}-'
+            '${imageBackground ? 'image' : 'color'}';
+        testWidgets(
+          'chapter frame matches an in-chapter turn with a short last page ($label)',
+          (tester) async {
+            final layout = _shortLastPageLayout();
+            expect(layout.pages, hasLength(2));
+            expect(
+              layout.pages.last.height,
+              lessThan(layout.spec.pageHeight * .65),
+            );
+            final withinChapter = await _captureTurnFrame(
+              tester,
+              layout: layout,
+              style: style,
+              direction: direction,
+              imageBackground: imageBackground,
+              crossingChapter: false,
+              label: 'within-$label',
+            );
+            final acrossChapter = await _captureTurnFrame(
+              tester,
+              layout: layout,
+              style: style,
+              direction: direction,
+              imageBackground: imageBackground,
+              crossingChapter: true,
+              label: 'chapter-$label',
+            );
+
+            _expectViewportClipped(acrossChapter, label);
+            // This area belongs to the short page throughout this frame. Its
+            // blank paper must mask the long page beneath it, independently of
+            // the reference comparison (cover/curl used to leak there too).
+            _expectShortPageMasksText(withinChapter, 'within-$label');
+            _expectShortPageMasksText(acrossChapter, 'chapter-$label');
+            _expectSamePagePixels(withinChapter, acrossChapter, label);
+            expect(tester.takeException(), isNull);
+          },
+        );
+      }
+    }
+  }
+
+  testWidgets(
+    'backward chapter cover slides the previous page over the pinned current page',
+    (tester) async {
+      final layout = _shortLastPageLayout();
+      await _pumpTurnPager(
+        tester,
+        layout: layout,
+        style: ReaderPageTurnStyle.cover,
+        direction: -1,
+        imageBackground: true,
+        crossingChapter: true,
+        bookmarks: true,
+      );
+      final oldMark = find.byWidgetPredicate(
+        (widget) => widget is ReaderBookmarkRibbon && widget.color == _oldColor,
+      );
+      final newMarks = find.byWidgetPredicate(
+        (widget) => widget is ReaderBookmarkRibbon && widget.color == _newColor,
+      );
+      expect(oldMark, findsOneWidget);
+      // The destination remains mounted underneath its animated copy.
+      expect(newMarks, findsNWidgets(2));
+      final oldOrigin = tester.getTopLeft(oldMark).dx;
+      await tester.pump(const Duration(milliseconds: 100));
+      final distance = _turnViewport.width * (1 / 3);
+      expect(tester.getTopLeft(oldMark).dx, closeTo(oldOrigin, .1));
+      final positions = newMarks.evaluate().map((mark) {
+        final box = mark.findRenderObject()! as RenderBox;
+        return box.localToGlobal(Offset.zero).dx;
+      }).toList()..sort();
+      expect(
+        positions.first,
+        closeTo(oldOrigin - _turnViewport.width + distance, .1),
+      );
+      expect(positions.last, closeTo(oldOrigin, .1));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   testWidgets('pager without bookmarked pages adds no decorations', (
     tester,
@@ -291,4 +391,252 @@ ReaderChapterLayout _layout(String title, {double horizontalPadding = 20}) {
   );
   assert(layout.pages.length > 2);
   return layout;
+}
+
+ReaderChapterLayout _shortLastPageLayout() => ReaderChapterLayout(
+  title: '',
+  content: ChapterContent(
+    blocks: [ChapterParagraph(List.filled(132, 'M').join(), paraIndex: 0)],
+  ),
+  spec: ReaderLayoutSpec(
+    viewport: _turnViewport.size,
+    textScaler: TextScaler.noScaling,
+    preferences: const ReaderPreferences(
+      fontSize: 20,
+      horizontalPadding: 16,
+      verticalPadding: 16,
+      firstLineIndent: false,
+      justifyText: false,
+      columnMode: ReaderColumnMode.single,
+    ),
+    fontFamily: 'Ahem',
+  ),
+);
+
+Widget _pageBackground(BuildContext context) => const Stack(
+  fit: StackFit.expand,
+  children: [
+    ColoredBox(color: _pageColor),
+    Positioned(
+      left: 0,
+      right: 0,
+      top: 110,
+      height: 40,
+      child: ColoredBox(color: Color(0xff84dbe9)),
+    ),
+    Positioned(
+      left: 32,
+      top: 35,
+      width: 48,
+      height: 65,
+      child: ColoredBox(color: Color(0xffc6a1ed)),
+    ),
+  ],
+);
+
+Future<ReaderPagedViewState> _pumpTurnPager(
+  WidgetTester tester, {
+  required ReaderChapterLayout layout,
+  required ReaderPageTurnStyle style,
+  required int direction,
+  required bool imageBackground,
+  required bool crossingChapter,
+  bool bookmarks = false,
+}) async {
+  await tester.binding.setSurfaceSize(const Size(400, 420));
+  addTearDown(() => tester.binding.setSurfaceSize(null));
+  // A fresh pager ensures both animations start at the same timestamp.
+  await tester.pumpWidget(const SizedBox.shrink());
+  final from = direction > 0 ? 0 : 1;
+  final to = 1 - from;
+  final key = GlobalKey<ReaderPagedViewState>();
+  await tester.pumpWidget(
+    MaterialApp(
+      home: RepaintBoundary(
+        key: _turnCaptureKey,
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            const ColoredBox(color: _outsideColor),
+            Positioned.fromRect(
+              rect: _turnViewport,
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  if (imageBackground)
+                    Builder(builder: _pageBackground)
+                  else
+                    const ColoredBox(color: _pageColor),
+                  ReaderPagedView(
+                    key: key,
+                    layout: layout,
+                    pageIndex: crossingChapter ? to : from,
+                    hasPreviousChapter: true,
+                    hasNextChapter: true,
+                    onPageChanged: (_) {},
+                    onBoundary: (_) async {},
+                    onDragStart: () {},
+                    turnStyle: style,
+                    backgroundColor: imageBackground
+                        ? Colors.transparent
+                        : _pageColor,
+                    pageBackgroundBuilder: imageBackground
+                        ? _pageBackground
+                        : null,
+                    bookmarkedPages: bookmarks ? {to} : const {},
+                    bookmarkColor: _newColor,
+                    chapterTurn: crossingChapter
+                        ? ReaderChapterTurn(
+                            direction: direction,
+                            page: layout.pages[from],
+                            spec: layout.spec,
+                            bookmarked: bookmarks,
+                            bookmarkColor: _oldColor,
+                          )
+                        : null,
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
+  return key.currentState!;
+}
+
+Future<Uint8List> _captureTurnFrame(
+  WidgetTester tester, {
+  required ReaderChapterLayout layout,
+  required ReaderPageTurnStyle style,
+  required int direction,
+  required bool imageBackground,
+  required bool crossingChapter,
+  required String label,
+}) async {
+  final pager = await _pumpTurnPager(
+    tester,
+    layout: layout,
+    style: style,
+    direction: direction,
+    imageBackground: imageBackground,
+    crossingChapter: crossingChapter,
+  );
+  if (!crossingChapter) {
+    unawaited(pager.turnPage(direction));
+    await tester.pump();
+  }
+  await tester.pump(const Duration(milliseconds: 100));
+  if (style == ReaderPageTurnStyle.curl) {
+    expect(
+      tester.widget<ReaderPageCurl>(find.byType(ReaderPageCurl)).progress,
+      closeTo(1 / 3, .001),
+    );
+  } else if (!crossingChapter) {
+    final from = direction > 0 ? 0 : 1;
+    final expected = from + direction * (1 / 3);
+    expect(
+      tester.widget<PageView>(find.byType(PageView)).controller!.page,
+      closeTo(expected, .001),
+    );
+  }
+  final boundary = tester.renderObject<RenderRepaintBoundary>(
+    find.byKey(_turnCaptureKey),
+  );
+  final pixels = (await tester.runAsync(() async {
+    final image = await boundary.toImage();
+    try {
+      expect(image.width, 400);
+      expect(image.height, 420);
+      const captureDirectory = String.fromEnvironment(
+        'READER_TURN_CAPTURE_DIR',
+      );
+      if (captureDirectory.isNotEmpty) {
+        await Directory(captureDirectory).create(recursive: true);
+        final png = (await image.toByteData(format: ui.ImageByteFormat.png))!;
+        await File('$captureDirectory/$label.png').writeAsBytes(
+          png.buffer.asUint8List(png.offsetInBytes, png.lengthInBytes),
+        );
+      }
+      final data = (await image.toByteData(
+        format: ui.ImageByteFormat.rawRgba,
+      ))!;
+      return Uint8List.fromList(
+        data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes),
+      );
+    } finally {
+      image.dispose();
+    }
+  }))!;
+  await tester.pumpAndSettle();
+  return pixels;
+}
+
+void _expectViewportClipped(Uint8List pixels, String label) {
+  var leakedPixels = 0;
+  for (var y = 0; y < 420; y++) {
+    for (var x = 0; x < 400; x++) {
+      if (_turnViewport.contains(Offset(x.toDouble(), y.toDouble()))) continue;
+      final offset = (y * 400 + x) * 4;
+      if (pixels[offset] != 214 ||
+          pixels[offset + 1] != 237 ||
+          pixels[offset + 2] != 172 ||
+          pixels[offset + 3] != 255) {
+        leakedPixels++;
+      }
+    }
+  }
+  expect(
+    leakedPixels,
+    0,
+    reason: '$label must clip paint to the reader viewport',
+  );
+}
+
+void _expectSamePagePixels(Uint8List expected, Uint8List actual, String label) {
+  var differentPixels = 0;
+  for (var y = _turnViewport.top.toInt(); y < _turnViewport.bottom; y++) {
+    for (var x = _turnViewport.left.toInt(); x < _turnViewport.right; x++) {
+      final offset = (y * 400 + x) * 4;
+      for (var channel = 0; channel < 4; channel++) {
+        if ((expected[offset + channel] - actual[offset + channel]).abs() >
+            12) {
+          differentPixels++;
+          break;
+        }
+      }
+    }
+  }
+  // PageView and Transform can round an edge to adjacent subpixels. Permit
+  // those edge pixels while rejecting visible duplicate text or missing paper.
+  expect(
+    differentPixels / (_turnViewport.width * _turnViewport.height),
+    lessThan(.01),
+    reason: '$label must paint the same two sheets as the in-chapter turn',
+  );
+}
+
+void _expectShortPageMasksText(Uint8List pixels, String label) {
+  var coveredPixels = 0;
+  for (var y = 180; y < 210; y++) {
+    for (var x = 210; x < 220; x++) {
+      final offset =
+          ((y + _turnViewport.top.toInt()) * 400 +
+              x +
+              _turnViewport.left.toInt()) *
+          4;
+      if (pixels[offset] == 229 &&
+          pixels[offset + 1] == 246 &&
+          pixels[offset + 2] == 255 &&
+          pixels[offset + 3] == 255) {
+        coveredPixels++;
+      }
+    }
+  }
+  expect(
+    coveredPixels,
+    300,
+    reason: '$label must paint opaque paper below the short page text',
+  );
 }

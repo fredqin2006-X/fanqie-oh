@@ -4,15 +4,62 @@ import 'package:hive_ce/hive.dart';
 import '../models/media_item.dart';
 import '../models/shelf_identity.dart';
 import '../models/shuqi_book.dart';
-import 'encrypted_hive.dart';
+import 'cover_url_expiry.dart';
+import 'app_hive.dart';
 
 /// One 加入书架 record.
 class ShelfRecord {
+  static const editableFields = <String>{
+    'title',
+    'author',
+    'cover',
+    'intro',
+    'categories',
+    'note',
+  };
+
   final MediaItem item;
   final DateTime addedAt;
 
-  const ShelfRecord({required this.item, required this.addedAt});
+  /// Epoch milliseconds when the book was pinned to the top of the shelf.
+  /// Null (or <= 0) means unpinned.
+  final int? pinnedAt;
+
+  /// Optional user note attached to this bookshelf entry.
+  final String note;
+
+  /// Metadata fields explicitly edited by the user; prevents upstream syncs
+  /// (e.g. Fanqie enrichment) from silently overwriting custom edits.
+  final Set<String> editedFields;
+
+  const ShelfRecord({
+    required this.item,
+    required this.addedAt,
+    this.pinnedAt,
+    this.note = '',
+    this.editedFields = const <String>{},
+  });
+
+  bool get pinned => pinnedAt != null && pinnedAt! > 0;
+
+  ShelfRecord copyWith({
+    MediaItem? item,
+    DateTime? addedAt,
+    Object? pinnedAt = _shelfRecordSentinel,
+    String? note,
+    Set<String>? editedFields,
+  }) => ShelfRecord(
+    item: item ?? this.item,
+    addedAt: addedAt ?? this.addedAt,
+    pinnedAt: identical(pinnedAt, _shelfRecordSentinel)
+        ? this.pinnedAt
+        : pinnedAt as int?,
+    note: note ?? this.note,
+    editedFields: editedFields ?? this.editedFields,
+  );
 }
+
+const Object _shelfRecordSentinel = Object();
 
 /// The device-local 加入书架 collection.
 ///
@@ -65,10 +112,148 @@ class ShelfStore {
 
   Future<void> init() async {
     if (_openBox != null) return;
-    final box = await EncryptedHive.openBox<dynamic>(Hive, boxName);
+    final box = await AppHive.openBox<dynamic>(Hive, boxName);
     await _migrateShuqiReaderEntries(box);
+    await _migrateDottedPluginEntries(box);
     _box = box;
     _revision.value++;
+  }
+
+  Future<void> _migrateDottedPluginEntries(Box<dynamic> box) async {
+    final additions = <String, dynamic>{};
+    final oldKeys = <dynamic>[];
+    for (final key in box.keys.toList(growable: false)) {
+      final rawValue = box.get(key);
+      if (key is! String || rawValue is! Map) continue;
+      final raw = Map<dynamic, dynamic>.from(rawValue);
+      final source = raw['source'];
+      final kind = raw['kind'];
+      final id = raw['id'];
+      if (source is! String ||
+          !source.contains('.') ||
+          !ShelfIdentity.isValidSource(source) ||
+          kind is! String ||
+          !ShelfIdentity.kinds.contains(kind) ||
+          id is! String ||
+          id.isEmpty) {
+        continue;
+      }
+
+      final seriesId = raw['seriesId'];
+      final contentId = seriesId is String && seriesId.isNotEmpty
+          ? seriesId
+          : id;
+      // Before dotted plugin IDs were accepted, these records were physically
+      // stored as Fanqie keys. Move only records whose old key proves that exact
+      // normalization path; unrelated or malformed records stay untouched.
+      if (key != keyFor(kind, contentId)) continue;
+      final target = keyFor(kind, contentId, source: source);
+      if (target == key) continue;
+
+      if (box.containsKey(target)) {
+        final canonicalValue = box.get(target);
+        if (canonicalValue is! Map ||
+            !_sameShelfIdentity(
+              canonicalValue,
+              target,
+              source: source,
+              kind: kind,
+              contentId: contentId,
+            )) {
+          // A conflicting physical record is ambiguous. Keep both originals;
+          // never delete or merge data solely because a key collides.
+          continue;
+        }
+        additions[target] = _mergePluginShelfRecords(
+          raw,
+          Map<dynamic, dynamic>.from(canonicalValue),
+          source,
+        );
+      } else {
+        additions[target] = raw;
+      }
+      oldKeys.add(key);
+    }
+
+    if (oldKeys.isEmpty) return;
+    if (additions.isNotEmpty) await box.putAll(additions);
+    // Flush the source-qualified copy before deleting any old physical key.
+    await box.flush();
+    await box.deleteAll(oldKeys);
+    await box.flush();
+  }
+
+  bool _sameShelfIdentity(
+    Map<dynamic, dynamic> raw,
+    String storageKey, {
+    required String source,
+    required String kind,
+    required String contentId,
+  }) {
+    final item = _itemFrom(raw, storageKey: storageKey);
+    if (item == null) return false;
+    final itemContentId = item.seriesId?.isNotEmpty == true
+        ? item.seriesId!
+        : item.id;
+    return item.source == source &&
+        item.kind == kind &&
+        itemContentId == contentId;
+  }
+
+  Map<dynamic, dynamic> _mergePluginShelfRecords(
+    Map<dynamic, dynamic> legacy,
+    Map<dynamic, dynamic> canonical,
+    String source,
+  ) {
+    final merged = <dynamic, dynamic>{...legacy, ...canonical};
+    final legacyEdited = _editedFields(legacy);
+    final canonicalEdited = _editedFields(canonical);
+    final allEdited = <String>{...legacyEdited, ...canonicalEdited};
+    for (final field in legacyEdited.difference(canonicalEdited)) {
+      if (legacy.containsKey(field)) {
+        merged[field] = legacy[field];
+      } else {
+        merged.remove(field);
+      }
+    }
+
+    final oldNote = legacy['note'];
+    final newNote = canonical['note'];
+    if (!canonicalEdited.contains('note') &&
+        oldNote is String &&
+        oldNote.isNotEmpty) {
+      if (newNote is! String || newNote.isEmpty) {
+        merged['note'] = oldNote;
+      } else if (newNote != oldNote) {
+        merged['note'] = '$oldNote\n$newNote';
+      }
+    }
+
+    final legacyPin = _pinnedAt(legacy);
+    final canonicalPin = _pinnedAt(canonical);
+    final pins = [?legacyPin, ?canonicalPin];
+    if (pins.isEmpty) {
+      merged.remove('pinnedAt');
+    } else {
+      merged['pinnedAt'] = pins.reduce((a, b) => a < b ? a : b);
+    }
+
+    final addedAt = [
+      if (_addedAt(legacy).millisecondsSinceEpoch > 0)
+        _addedAt(legacy).millisecondsSinceEpoch,
+      if (_addedAt(canonical).millisecondsSinceEpoch > 0)
+        _addedAt(canonical).millisecondsSinceEpoch,
+    ];
+    if (addedAt.isNotEmpty) {
+      merged['addedAt'] = addedAt.reduce((a, b) => a < b ? a : b);
+    }
+    if (allEdited.isNotEmpty) {
+      merged['editedFields'] = allEdited.toList()..sort();
+    } else {
+      merged.remove('editedFields');
+    }
+    merged['source'] = source;
+    return merged;
   }
 
   Future<void> _migrateShuqiReaderEntries(Box<dynamic> box) async {
@@ -124,6 +309,14 @@ class ShelfStore {
 
   bool containsItem(MediaItem item) => _openBox?.get(keyOf(item)) is Map;
 
+  ShelfRecord? recordOfKey(String storageKey) {
+    final raw = _openBox?.get(storageKey);
+    if (raw is! Map) return null;
+    return _recordFrom(raw, storageKey: storageKey);
+  }
+
+  ShelfRecord? recordOf(MediaItem item) => recordOfKey(keyOf(item));
+
   /// Newest first. Callers that need the official ordering (置顶 → 最近阅读)
   /// sort further; this is only the storage order.
   List<ShelfRecord> records() {
@@ -133,15 +326,59 @@ class ShelfStore {
     for (final key in box.keys) {
       final raw = box.get(key);
       if (raw is! Map) continue;
-      // The storage key carries the source prefix for non-fanqie records;
-      // passing it through lets a legacy record that never wrote `source`
-      // heal its source instead of being read as a 番茄 book.
-      final item = _itemFrom(raw, storageKey: key.toString());
-      if (item == null) continue;
-      records.add(ShelfRecord(item: item, addedAt: _addedAt(raw)));
+      final record = _recordFrom(raw, storageKey: key.toString());
+      if (record == null) continue;
+      records.add(record);
     }
     records.sort((a, b) => b.addedAt.compareTo(a.addedAt));
     return records;
+  }
+
+  /// Toggles pin state for [item]. Returns `true` when pinned afterwards.
+  Future<bool> togglePin(MediaItem item) async {
+    final box = _openBox;
+    if (box == null) return false;
+    final key = keyOf(item);
+    final current = recordOfKey(key);
+    if (current == null) return false;
+    final nextPinnedAt = current.pinned
+        ? null
+        : DateTime.now().millisecondsSinceEpoch;
+    final updated = current.copyWith(pinnedAt: nextPinnedAt);
+    await box.put(key, _recordOfRecord(updated));
+    _revision.value++;
+    return updated.pinned;
+  }
+
+  /// Sets pin state for all matching shelf [storageKeys] in one batch.
+  Future<void> setPinnedKeys(
+    Iterable<String> storageKeys, {
+    required bool pinned,
+  }) async {
+    final box = _openBox;
+    if (box == null) return;
+    final base = DateTime.now().millisecondsSinceEpoch;
+    final writes = <String, dynamic>{};
+    var offset = 0;
+    for (final key in storageKeys) {
+      final current = recordOfKey(key);
+      if (current == null) continue;
+      if (current.pinned == pinned) continue;
+      final next = current.copyWith(pinnedAt: pinned ? base + offset++ : null);
+      writes[key] = _recordOfRecord(next);
+    }
+    if (writes.isEmpty) return;
+    await box.putAll(writes);
+    _revision.value++;
+  }
+
+  /// Persists edits to an existing shelf record while keeping its identity key.
+  Future<void> updateRecord(ShelfRecord record) async {
+    final box = _openBox;
+    if (box == null) throw StateError('书架尚未初始化');
+    final key = keyOf(record.item);
+    await box.put(key, _recordOfRecord(record));
+    _revision.value++;
   }
 
   /// Adds the item, or removes it when it is already on the shelf.
@@ -186,7 +423,7 @@ class ShelfStore {
     if (box == null) return;
     var wrote = false;
     for (final record in records) {
-      await box.put(keyOf(record.item), _recordOf(record.item, record.addedAt));
+      await box.put(keyOf(record.item), _recordOfRecord(record));
       wrote = true;
     }
     if (wrote) _revision.value++;
@@ -199,6 +436,19 @@ class ShelfStore {
     _revision.value++;
   }
 
+  /// Replaces the entire local shelf box atomically (used for snapshot rollback).
+  Future<void> replaceAllForRollback(Iterable<ShelfRecord> records) async {
+    final box = _openBox;
+    if (box == null) throw StateError('书架尚未初始化');
+    await box.clear();
+    final writes = {
+      for (final record in records) keyOf(record.item): _recordOfRecord(record),
+    };
+    if (writes.isNotEmpty) await box.putAll(writes);
+    await box.flush();
+    _revision.value++;
+  }
+
   /// The check and putAll are synchronous up to the first await, so another
   /// shelf action cannot slip between the check and Hive's in-memory update.
   Future<int> mergeBackup(Iterable<ShelfRecord> records) async {
@@ -207,7 +457,7 @@ class ShelfStore {
     final missing = {
       for (final record in records)
         if (box.get(keyOf(record.item)) is! Map)
-          keyOf(record.item): _recordOf(record.item, record.addedAt),
+          keyOf(record.item): _recordOfRecord(record),
     };
     if (missing.isEmpty) {
       // A retry after a failed flush must still retry durable persistence.
@@ -229,28 +479,113 @@ class ShelfStore {
   Future<int> mergeFanqie(Iterable<ShelfRecord> records) async {
     final box = _openBox;
     if (box == null) throw StateError('书架尚未初始化');
-    var changed = 0;
-    try {
-      for (final record in records) {
-        final key = keyOf(record.item);
-        final old = box.get(key);
-        final next = _recordOf(record.item, record.addedAt);
-        if (old is Map) {
-          next['addedAt'] = old['addedAt'];
-          for (final field in ['title', 'cover', 'author', 'badge', 'ep']) {
-            if (next[field] == '' && old[field] is String) {
+    final writes = <String, dynamic>{};
+    for (final record in records) {
+      final key = keyOf(record.item);
+      final old = writes[key] ?? box.get(key);
+      final next = _recordOfRecord(record);
+      if (old is Map) {
+        next['addedAt'] = old['addedAt'];
+        if (old['pinnedAt'] != null) next['pinnedAt'] = old['pinnedAt'];
+        if (old['note'] is String && (old['note'] as String).isNotEmpty) {
+          next['note'] = old['note'];
+        }
+        final edited = _editedFields(old);
+        if (edited.isNotEmpty) {
+          next['editedFields'] = edited.toList()..sort();
+          for (final field in edited) {
+            if (old.containsKey(field)) {
               next[field] = old[field];
+            } else {
+              next.remove(field);
             }
           }
         }
-        await box.put(key, next);
-        changed++;
+        for (final field in ['title', 'cover', 'author', 'badge', 'ep']) {
+          if (edited.contains(field)) continue;
+          final nextVal = next[field];
+          final oldVal = old[field];
+          final nextMissing =
+              nextVal == '' || (field == 'title' && nextVal == '未知作品');
+          final oldUsable =
+              oldVal is String &&
+              oldVal.isNotEmpty &&
+              (field != 'title' || oldVal != '未知作品');
+          if (nextMissing && oldUsable) {
+            next[field] = oldVal;
+          }
+        }
       }
+      writes[key] = next;
+    }
+    if (writes.isEmpty) return 0;
+    try {
+      await box.putAll(writes);
       await box.flush();
     } finally {
       _revision.value++;
     }
-    return changed;
+    return writes.length;
+  }
+
+  /// Backfills missing title/cover/author on an existing shelf record (for
+  /// example, books imported without detail metadata) without overwriting
+  /// user-edited fields or already-populated real values.
+  ///
+  /// For `cover`, an expired/expiring signed CDN URL (`x-expires`) is refreshed
+  /// automatically; when [refreshCover] is `true` (fresh metadata from detail
+  /// or update probes), a non-user-edited remote cover is also updated when the
+  /// upstream asset URL changes.
+  Future<bool> backfillMetadata(
+    MediaItem item, {
+    String? title,
+    String? cover,
+    String? author,
+    String? ep,
+    bool refreshCover = false,
+    DateTime? now,
+  }) async {
+    final box = _openBox;
+    if (box == null) return false;
+    final key = keyOf(item);
+    final old = box.get(key);
+    if (old is! Map) return false;
+    final edited = _editedFields(old);
+    final next = Map<String, dynamic>.from(old);
+    var changed = false;
+
+    void maybeFill(String field, String? incoming) {
+      if (edited.contains(field)) return;
+      final value = incoming?.trim() ?? '';
+      if (value.isEmpty || (field == 'title' && value == '未知作品')) return;
+      final current = next[field]?.toString().trim() ?? '';
+      final missing =
+          current.isEmpty || (field == 'title' && current == '未知作品');
+      if (!missing) return;
+      next[field] = value;
+      changed = true;
+    }
+
+    maybeFill('title', title);
+    if (!edited.contains('cover')) {
+      final incomingCover = cover?.trim() ?? '';
+      final currentCover = next['cover']?.toString().trim() ?? '';
+      if (shouldReplaceShelfCover(
+        currentCover,
+        incomingCover,
+        allowReplaceValid: refreshCover,
+        now: now,
+      )) {
+        next['cover'] = incomingCover;
+        changed = true;
+      }
+    }
+    maybeFill('author', author);
+    maybeFill('ep', ep);
+    if (!changed) return false;
+    await box.put(key, next);
+    _revision.value++;
+    return true;
   }
 
   /// One in-memory Hive batch: a user toggle after this starts wins naturally.
@@ -266,7 +601,7 @@ class ShelfStore {
     final writes = <String, dynamic>{
       for (final record in incoming)
         if (record.item.source == ShelfIdentity.fanqie)
-          keyOf(record.item): _recordOf(record.item, record.addedAt),
+          keyOf(record.item): _recordOfRecord(record),
     };
     for (final record in current) {
       if (record.item.source != ShelfIdentity.fanqie ||
@@ -281,24 +616,87 @@ class ShelfStore {
     return true;
   }
 
-  static Map<String, dynamic> _recordOf(MediaItem item, DateTime addedAt) => {
-    'id': item.id,
-    'kind': item.kind,
-    'title': item.title,
-    'cover': item.cover,
-    'author': item.author,
-    'badge': item.badge,
-    'ep': item.ep,
-    // 番茄是默认来源，省略字段让旧记录形状保持不变。
-    if (item.source != 'fanqie') 'source': item.source,
-    if (item.intro.isNotEmpty) 'intro': item.intro,
-    if (item.categories.isNotEmpty) 'categories': item.categories,
-    if (item.creationStatus >= 0) 'creationStatus': item.creationStatus,
-    if (item.wordNumber > 0) 'wordNumber': item.wordNumber,
-    'seriesId': item.seriesId,
-    'episodeId': item.episodeId,
-    'addedAt': addedAt.millisecondsSinceEpoch,
-  };
+  static Map<String, dynamic> _recordOfRecord(ShelfRecord record) => _recordOf(
+    record.item,
+    record.addedAt,
+    pinnedAt: record.pinnedAt,
+    note: record.note,
+    editedFields: record.editedFields,
+  );
+
+  static Map<String, dynamic> _recordOf(
+    MediaItem item,
+    DateTime addedAt, {
+    int? pinnedAt,
+    String note = '',
+    Set<String> editedFields = const <String>{},
+  }) {
+    final normalizedEdited = [
+      for (final field in editedFields)
+        if (ShelfRecord.editableFields.contains(field)) field,
+    ]..sort();
+    return {
+      'id': item.id,
+      'kind': item.kind,
+      'title': item.title,
+      'cover': item.cover,
+      'author': item.author,
+      'badge': item.badge,
+      'ep': item.ep,
+      // 番茄是默认来源，省略字段让旧记录形状保持不变。
+      if (item.source != 'fanqie') 'source': item.source,
+      if (item.intro.isNotEmpty) 'intro': item.intro,
+      if (item.categories.isNotEmpty) 'categories': item.categories,
+      if (item.creationStatus >= 0) 'creationStatus': item.creationStatus,
+      if (item.wordNumber > 0) 'wordNumber': item.wordNumber,
+      'seriesId': item.seriesId,
+      'episodeId': item.episodeId,
+      'addedAt': addedAt.millisecondsSinceEpoch,
+      if (pinnedAt != null && pinnedAt > 0) 'pinnedAt': pinnedAt,
+      if (note.isNotEmpty) 'note': note,
+      if (normalizedEdited.isNotEmpty) 'editedFields': normalizedEdited,
+    };
+  }
+
+  static ShelfRecord? _recordFrom(
+    Map<dynamic, dynamic> raw, {
+    String? storageKey,
+  }) {
+    // The storage key carries the source prefix for non-fanqie records;
+    // passing it through lets a legacy record that never wrote `source`
+    // heal its source instead of being read as a 番茄 book.
+    final item = _itemFrom(raw, storageKey: storageKey);
+    if (item == null) return null;
+    return ShelfRecord(
+      item: item,
+      addedAt: _addedAt(raw),
+      pinnedAt: _pinnedAt(raw),
+      note: raw['note'] is String ? raw['note'] as String : '',
+      editedFields: _editedFields(raw),
+    );
+  }
+
+  static int? _pinnedAt(Map<dynamic, dynamic> raw) {
+    final value = raw['pinnedAt'];
+    const maxMilliseconds = 8640000000000000;
+    return value is num &&
+            value.isFinite &&
+            value > 0 &&
+            value <= maxMilliseconds
+        ? value.toInt()
+        : null;
+  }
+
+  static Set<String> _editedFields(Map<dynamic, dynamic> raw) {
+    final value = raw['editedFields'];
+    if (value is! List) return const <String>{};
+    final result = <String>{
+      for (final entry in value)
+        if (entry is String && ShelfRecord.editableFields.contains(entry))
+          entry,
+    };
+    return result.isEmpty ? const <String>{} : Set.unmodifiable(result);
+  }
 
   static DateTime _addedAt(Map<dynamic, dynamic> raw) {
     final value = raw['addedAt'];

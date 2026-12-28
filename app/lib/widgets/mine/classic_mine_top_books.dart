@@ -4,16 +4,20 @@ import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 
-import '../../models/media_item.dart';
 import '../../models/reading_stats.dart';
 import '../../services/poster_cache.dart';
 import '../home/home_cell_blocks.dart';
 import '../home/home_design.dart';
-import '../home/home_media_card.dart';
 import '../home/home_shelf.dart';
 import '../home/home_sheet.dart';
+import 'mine_top_books.dart' show formatMineTopBookMeta;
+import 'reading_rank_controls.dart';
 
 typedef ClassicMineOpenEntry = void Function(Map<String, dynamic> entry);
+
+void _ignoreRankQuery(String _) {}
+
+void _ignoreRankSort(ReadingRankSort _) {}
 
 /// 读得最多：按时长排列的条目，超过 `previewCount` 条时右上角「全部」打开
 /// 完整列表。取代旧统计页的 最近阅读 / 最近封面 / 阅读排行 三块。
@@ -23,6 +27,11 @@ class ClassicMineTopBooks extends StatelessWidget {
 
   final List<ReadingRankItem> rank;
   final ClassicMineOpenEntry onOpen;
+  final String query;
+  final ReadingRankSort sort;
+  final ValueChanged<String>? onQueryChanged;
+  final ValueChanged<ReadingRankSort>? onSortChanged;
+  final bool showControls;
 
   /// 预览行数;超过本值时才出现「全部」入口。
   final int previewCount;
@@ -31,12 +40,18 @@ class ClassicMineTopBooks extends StatelessWidget {
     super.key,
     required this.rank,
     required this.onOpen,
+    this.query = '',
+    this.sort = ReadingRankSort.duration,
+    this.onQueryChanged,
+    this.onSortChanged,
+    this.showControls = false,
     this.previewCount = defaultPreviewCount,
   });
 
   @override
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
+    final visible = filterAndSortReadingRank(rank, query: query, sort: sort);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -45,10 +60,31 @@ class ClassicMineTopBooks extends StatelessWidget {
           action: rank.length > previewCount
               ? HomeBlockMore(
                   label: '全部',
-                  onTap: () => showClassicMineRankSheet(context, rank, onOpen),
+                  onTap: () => showClassicMineRankSheet(
+                    context,
+                    rank,
+                    onOpen,
+                    query: query,
+                    sort: sort,
+                    onQueryChanged: onQueryChanged,
+                    onSortChanged: onSortChanged,
+                    showControls: showControls,
+                  ),
                 )
               : null,
         ),
+        if (showControls)
+          ReadingRankControls(
+            query: query,
+            sort: sort,
+            resultCount: visible.length,
+            onQueryChanged: onQueryChanged ?? _ignoreRankQuery,
+            onSortChanged: onSortChanged ?? _ignoreRankSort,
+            padding: const EdgeInsets.symmetric(
+              horizontal: homeGutter,
+              vertical: 10,
+            ),
+          ),
         if (rank.isEmpty)
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: homeGutter),
@@ -57,12 +93,21 @@ class ClassicMineTopBooks extends StatelessWidget {
               style: TextStyle(fontSize: 13, height: 1.4, color: palette.muted),
             ),
           )
+        else if (visible.isEmpty)
+          Padding(
+            key: const ValueKey('reading-rank-no-match'),
+            padding: const EdgeInsets.fromLTRB(homeGutter, 2, homeGutter, 12),
+            child: Text(
+              '没有匹配的阅读记录',
+              style: TextStyle(fontSize: 13, height: 1.4, color: palette.muted),
+            ),
+          )
         else
-          for (var i = 0; i < rank.length && i < previewCount; i++)
+          for (var i = 0; i < visible.length && i < previewCount; i++)
             ClassicMineRankRow(
               rank: i + 1,
-              item: rank[i],
-              onTap: () => onOpen(rank[i].entry),
+              item: visible[i],
+              onTap: () => onOpen(visible[i].entry),
             ),
       ],
     );
@@ -73,22 +118,34 @@ class ClassicMineTopBooks extends StatelessWidget {
 Future<void> showClassicMineRankSheet(
   BuildContext context,
   List<ReadingRankItem> rank,
-  ClassicMineOpenEntry onOpen,
-) async {
+  ClassicMineOpenEntry onOpen, {
+  String query = '',
+  ReadingRankSort sort = ReadingRankSort.duration,
+  ValueChanged<String>? onQueryChanged,
+  ValueChanged<ReadingRankSort>? onSortChanged,
+  bool showControls = false,
+}) async {
   await showHomeSheet<void>(
     context: context,
     title: '全部 ${rank.length} 本',
     contentPadding: EdgeInsets.zero,
     children: [
-      for (var i = 0; i < rank.length; i++)
-        ClassicMineRankRow(
-          rank: i + 1,
-          item: rank[i],
+      ReadingRankBrowser(
+        rank: rank,
+        query: query,
+        sort: sort,
+        onQueryChanged: onQueryChanged,
+        onSortChanged: onSortChanged,
+        showControls: showControls,
+        rowBuilder: (context, index, item) => ClassicMineRankRow(
+          rank: index,
+          item: item,
           onTap: () {
             Navigator.pop(context);
-            onOpen(rank[i].entry);
+            onOpen(item.entry);
           },
         ),
+      ),
     ],
   );
 }
@@ -150,7 +207,7 @@ class ClassicMineRankRow extends StatelessWidget {
                   ),
                   const SizedBox(height: 3),
                   Text(
-                    _meta(item.entry),
+                    formatMineTopBookMeta(item.entry),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
@@ -177,20 +234,6 @@ class ClassicMineRankRow extends StatelessWidget {
       ),
     );
   }
-}
-
-/// 类型 · 读到第几章 · 最近打开日期；缺的项直接省略。
-String _meta(Map<String, dynamic> entry) {
-  final kind = entry['kind']?.toString() ?? 'book';
-  final episode = (entry['episode'] as num?)?.toInt();
-  final time = (entry['time'] as num?)?.toInt() ?? 0;
-  final opened = DateTime.fromMillisecondsSinceEpoch(time);
-  return [
-    homeKindLabel(kind),
-    if (episode != null)
-      isVideoKind(kind) ? '看到第${episode + 1}集' : '读到第${episode + 1}章',
-    if (time > 0) '最近 ${opened.month}月${opened.day}日',
-  ].join(' · ');
 }
 
 class _Cover extends StatelessWidget {

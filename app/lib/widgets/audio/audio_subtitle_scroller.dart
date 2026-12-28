@@ -60,6 +60,8 @@ class _AudioSubtitleScrollerState extends State<AudioSubtitleScroller>
     with SingleTickerProviderStateMixin {
   late final AnimationController _scroll;
   Object? _layoutKey;
+  Record? _rowsKey;
+  Widget? _rows;
   SubtitleTrack _lines = SubtitleTrack.empty;
   List<double> _heights = const [];
   List<double> _offsets = const [];
@@ -104,7 +106,7 @@ class _AudioSubtitleScrollerState extends State<AudioSubtitleScroller>
       direction,
       locale,
       widget.realBook,
-      widget.duration,
+      widget.realBook ? widget.duration : Duration.zero,
     );
     final changed = _layoutKey != key;
     _syncing = true;
@@ -224,6 +226,16 @@ class _AudioSubtitleScrollerState extends State<AudioSubtitleScroller>
         }
         _syncLayout(constraints.maxWidth, style, scaler, direction, locale);
         if (_lines.isEmpty) return _statusLine(style);
+        final key = (
+          _layoutKey,
+          _shownIndex,
+          _offset,
+          widget.viewportHeight,
+          widget.startLine,
+          widget.currentLineKey,
+        );
+        if (_rowsKey == key && _rows != null) return _rows!;
+        _rowsKey = key;
         final rows = <Widget>[];
         for (var i = _firstRow(); i < _lines.cues.length; i++) {
           if (_topOf(i) >= widget.viewportHeight) break;
@@ -238,7 +250,7 @@ class _AudioSubtitleScrollerState extends State<AudioSubtitleScroller>
             ),
           );
         }
-        return ClipRect(
+        return _rows = ClipRect(
           child: ExcludeSemantics(child: Stack(children: rows)),
         );
       },

@@ -500,6 +500,9 @@ class _AiUsagePageState extends State<AiUsagePage> {
         AiRunKind.trial => '提示词试验',
         AiRunKind.promptOptimize => '提示词优化',
         AiRunKind.probe => '连接测试',
+        AiRunKind.readerCharacters => '人物卡提取',
+        AiRunKind.readerScene => '场景插图',
+        AiRunKind.readerReadAloud => 'AI 朗读',
         AiRunKind.recovered => '崩溃恢复',
       };
     }

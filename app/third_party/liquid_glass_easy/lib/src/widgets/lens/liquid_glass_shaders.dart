@@ -78,23 +78,11 @@ class LiquidGlassShaders {
       !debugDisableUnlitSpecialization &&
       _unlitMainProgram != null;
 
-  // The merged-surface entry, used by LiquidGlassBlender and nothing else.
-  // [ensureLoaded] compiles it with the rest; the lens itself waits only on
-  // its own two, through [ensureLensLoaded].
-  static final Map<bool, ui.FragmentProgram> _metaballPrograms = {};
-  static final Map<bool, Future<ui.FragmentProgram>> _metaballLoading = {};
-  static const Map<bool, String> _metaballAsset = {
-    true: 'lib/assets/shaders/metaball_glass.frag',
-    false: 'lib/assets/shaders/metaball_glass_skia.frag',
-  };
-
   // Impeller on desktop GLES (Windows through ANGLE, Linux on the system
   // driver). ANGLE's shader compiler takes minutes on the default entries;
   // these build lighter code for it, with the analytic gradient.
   static const String _mainDesktopAsset =
       'lib/assets/shaders/liquid_glass_desktop.frag';
-  static const String _metaballDesktopAsset =
-      'lib/assets/shaders/metaball_glass_desktop.frag';
 
   static bool _desktopEntries(bool impeller) =>
       impeller &&
@@ -104,10 +92,6 @@ class LiquidGlassShaders {
 
   static String _mainAssetFor(bool impeller) =>
       _desktopEntries(impeller) ? _mainDesktopAsset : _mainAsset[impeller]!;
-
-  static String _metaballAssetFor(bool impeller) => _desktopEntries(impeller)
-      ? _metaballDesktopAsset
-      : _metaballAsset[impeller]!;
 
   /// The engine's native backend — Impeller exposes the shader image filter.
   static bool get _defaultImpeller => ui.ImageFilter.isShaderFilterSupported;
@@ -124,25 +108,8 @@ class LiquidGlassShaders {
   /// that don't track the backend explicitly.
   static bool get isLoaded => isLoadedFor(_defaultImpeller);
 
-  /// Loads and compiles every fragment program the package draws with, for
-  /// [impeller] (defaults to the engine's native backend): the lens's main
-  /// and border programs, and the merged-surface program `LiquidGlassBlender`
-  /// and `LiquidGlassMorph` draw with. One `await` in `main()` and the first
-  /// lens and the first blender are both glass on their first frame.
-  ///
-  /// Safe to call repeatedly and from multiple call sites — concurrent
-  /// callers for the same backend share the in-flight futures, and once
-  /// loaded it completes synchronously.
-  static Future<void> ensureLoaded([bool? impeller]) {
-    final bool backend = impeller ?? _defaultImpeller;
-    if (isLoadedFor(backend) && isBlenderLoadedFor(backend)) {
-      return Future.value();
-    }
-    return Future.wait<Object?>(<Future<Object?>>[
-      ensureLensLoaded(backend),
-      ensureBlenderLoaded(backend),
-    ]).then((_) {});
-  }
+  static Future<void> ensureLoaded([bool? impeller]) =>
+      ensureLensLoaded(impeller);
 
   /// The lens's programs only, for [impeller]: what a lens needs to
   /// paint, without waiting on the blender's larger entry.
@@ -170,36 +137,6 @@ class LiquidGlassShaders {
       // Reset so a failed load (e.g. asset missing in a broken build) can be
       // retried instead of caching the failure forever.
       _loading.remove(impeller);
-    }
-  }
-
-  /// Whether the merged-surface program for [impeller] is compiled.
-  @internal
-  static bool isBlenderLoadedFor(bool impeller) =>
-      _metaballPrograms.containsKey(impeller);
-
-  /// Loads and compiles the merged-surface program `LiquidGlassBlender` and
-  /// `LiquidGlassGroup` draw with, once per backend, and hands it back.
-  ///
-  /// The blender loads through this because it needs the program itself;
-  /// apps call [ensureLoaded], which covers it. A blender with no program yet
-  /// paints **nothing**, where a single lens would show its frosted fallback
-  /// — which is why the one public call compiles this one too.
-  @internal
-  static Future<ui.FragmentProgram> ensureBlenderLoaded([bool? impeller]) {
-    final bool backend = impeller ?? _defaultImpeller;
-    final ui.FragmentProgram? cached = _metaballPrograms[backend];
-    if (cached != null) return Future.value(cached);
-    return _metaballLoading[backend] ??= _loadMetaball(backend);
-  }
-
-  static Future<ui.FragmentProgram> _loadMetaball(bool impeller) async {
-    try {
-      return _metaballPrograms[impeller] =
-          await _loadProgram(_metaballAssetFor(impeller));
-    } finally {
-      // Reset so a failed load can be retried instead of cached forever.
-      _metaballLoading.remove(impeller);
     }
   }
 

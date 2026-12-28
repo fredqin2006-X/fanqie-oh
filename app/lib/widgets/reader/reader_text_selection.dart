@@ -2,6 +2,7 @@ import 'dart:math' as math;
 import 'dart:ui' show BoxHeightStyle, TextBox;
 
 import 'package:flutter/foundation.dart' show listEquals;
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 
 import '../../services/reader_underline_store.dart';
@@ -134,7 +135,12 @@ int snapToCharacter(String text, int offset) {
   required int textOffset,
   required bool isStart,
   required double columnWidth,
+  ReaderLayoutSpec? spec,
 }) {
+  if (spec?.isVertical == true) {
+    final rect = readerVerticalGlyphRect(block, spec!, textOffset);
+    return (x: rect.center.dx, top: rect.top, bottom: rect.bottom);
+  }
   final line = lineForOffset(block, textOffset);
   var x = isStart ? 0.0 : columnWidth;
   final leading = block.isTitle ? 0 : 1;
@@ -159,6 +165,7 @@ Offset selectionAnchor({
   required int textOffset,
   required bool isStart,
   required double columnWidth,
+  ReaderLayoutSpec? spec,
 }) {
   final caret = selectionCaret(
     block: block,
@@ -166,6 +173,7 @@ Offset selectionAnchor({
     textOffset: textOffset,
     isStart: isStart,
     columnWidth: columnWidth,
+    spec: spec,
   );
   return Offset(caret.x, isStart ? caret.top : caret.bottom);
 }
@@ -185,6 +193,7 @@ class ReaderSelectionEntry {
   /// two fragments resolves to the page actually showing it.
   final double windowTop;
   final double windowBottom;
+  final ReaderLayoutSpec spec;
 
   const ReaderSelectionEntry({
     required this.blockIndex,
@@ -193,11 +202,20 @@ class ReaderSelectionEntry {
     required this._getPainter,
     required this.windowTop,
     required this.windowBottom,
+    required this.spec,
   });
 
   double distanceTo(double y) {
     if (y < windowTop) return windowTop - y;
     if (y > windowBottom) return y - windowBottom;
+    return 0;
+  }
+
+  double distanceToFlow(double x) {
+    final start = block.height - windowBottom;
+    final end = block.height - windowTop;
+    if (x < start) return start - x;
+    if (x > end) return x - end;
     return 0;
   }
 }
@@ -251,7 +269,9 @@ class ReaderSelectionGeometry {
       final horizontal = local.dx < 0
           ? -local.dx
           : (width > 0 && local.dx > width ? local.dx - width : 0.0);
-      final vertical = entry.distanceTo(local.dy);
+      final vertical = entry.spec.isVertical
+          ? entry.distanceToFlow(local.dx)
+          : entry.distanceTo(local.dy);
       if (horizontal < bestHorizontal - 0.5 ||
           ((horizontal - bestHorizontal).abs() <= 0.5 &&
               vertical < bestVertical)) {
@@ -269,6 +289,39 @@ class ReaderSelectionGeometry {
     final entry = _entryAt(global);
     if (entry == null) return null;
     final local = entry.box.globalToLocal(global);
+    if (entry.spec.isVertical) {
+      final block = entry.block;
+      ReaderTextLine? nearest;
+      var distance = double.infinity;
+      for (final line in block.lines) {
+        final left = block.height - line.bottom;
+        final right = block.height - line.top;
+        final current = local.dx < left
+            ? left - local.dx
+            : local.dx > right
+            ? local.dx - right
+            : 0.0;
+        if (current < distance) {
+          nearest = line;
+          distance = current;
+        }
+      }
+      if (nearest == null) return null;
+      final characters = block.text
+          .substring(nearest.start, nearest.end)
+          .characters;
+      if (characters.isEmpty) return null;
+      final cell = entry.spec.verticalCellExtent;
+      final row = ((local.dy - entry.spec.paddingTop) / cell).floor().clamp(
+        0,
+        characters.length - 1,
+      );
+      var offset = nearest.start;
+      for (final character in characters.take(row)) {
+        offset += character.length;
+      }
+      return block.start + snapToCharacter(block.text, offset);
+    }
     final y = local.dy
         .clamp(0.0, math.max(0.0, entry.block.height - .01))
         .toDouble();
@@ -279,6 +332,42 @@ class ReaderSelectionGeometry {
       entry.block.text.length,
     );
     return entry.block.start + snapToCharacter(entry.block.text, textOffset);
+  }
+
+  /// Global rect one block occupies on screen, or null when it is not mounted.
+  ///
+  /// Whole paragraph in scroll mode; in paged mode the rect is narrowed to the
+  /// lines this page actually shows ([ReaderSelectionEntry.windowTop] /
+  /// [ReaderSelectionEntry.windowBottom]). The official client gets the same
+  /// box from its layout engine and uses it to park the paragraph-comment
+  /// bubble as an overlay in the paragraph container — see
+  /// `E:\aaa\fq\段评_反编译\7_排版引擎对接.md`.
+  Rect? blockRect(int blockIndex) {
+    final entry = entryFor(blockIndex);
+    return entry == null ? null : _rectOf(entry);
+  }
+
+  /// Global rect of the block under [global]; see [blockRect].
+  Rect? blockRectAt(Offset global) {
+    final entry = _entryAt(global);
+    return entry == null ? null : _rectOf(entry);
+  }
+
+  Rect? _rectOf(ReaderSelectionEntry entry) {
+    if (!entry.box.attached || !entry.box.hasSize) return null;
+    final origin = entry.box.localToGlobal(Offset.zero);
+    if (entry.spec.isVertical) {
+      return origin & entry.box.size;
+    }
+    final top = origin.dy + entry.windowTop;
+    final bottom = origin.dy + entry.windowBottom;
+    if (bottom <= top) return null;
+    return Rect.fromLTRB(
+      origin.dx,
+      top,
+      origin.dx + entry.box.size.width,
+      bottom,
+    );
   }
 }
 
@@ -298,6 +387,9 @@ class ReaderSelectionScope {
   final bool dialogueUnderline;
 
   final void Function(ReaderRangeUnderline underline)? onMarkTap;
+  final ValueChanged<ReaderTextSelection>? onMouseRange;
+  final void Function(int hit, ReaderTextSelection word, Offset global)?
+  onMouseContext;
   bool consumeMarkTap = false;
 
   ReaderSelectionScope({
@@ -311,6 +403,8 @@ class ReaderSelectionScope {
     this.dialogueColor = Colors.transparent,
     this.dialogueUnderline = false,
     this.onMarkTap,
+    this.onMouseRange,
+    this.onMouseContext,
   });
 }
 
@@ -358,6 +452,23 @@ class ReaderBlockMarkLayer extends StatefulWidget {
   State<ReaderBlockMarkLayer> createState() => _ReaderBlockMarkLayerState();
 }
 
+// Match the parent page-turn recognizer's mouse threshold. A regular pan
+// waits longer, so slow horizontal drags can otherwise turn the page.
+class _ReaderMouseDrag extends PanGestureRecognizer {
+  _ReaderMouseDrag() : super(supportedDevices: const {PointerDeviceKind.mouse});
+  late bool Function(Offset) canStart;
+
+  @override
+  bool isPointerAllowed(PointerEvent event) =>
+      super.isPointerAllowed(event) && canStart(event.position);
+
+  @override
+  bool hasSufficientGlobalDistanceToAccept(
+    PointerDeviceKind kind,
+    double? slop,
+  ) => globalDistanceMoved.abs() > computeHitSlop(kind, gestureSettings);
+}
+
 class _ReaderBlockMarkLayerState extends State<ReaderBlockMarkLayer> {
   TextPainter? _painter;
   (ReaderSelectionGeometry, ReaderSelectionEntry)? _registration;
@@ -376,7 +487,7 @@ class _ReaderBlockMarkLayerState extends State<ReaderBlockMarkLayer> {
     super.didUpdateWidget(oldWidget);
     final textChanged =
         !identical(oldWidget.block, widget.block) ||
-        oldWidget.spec != widget.spec;
+        oldWidget.spec.differsForRender(widget.spec);
     if (textChanged) {
       _painter?.dispose();
       _painter = null;
@@ -418,6 +529,7 @@ class _ReaderBlockMarkLayerState extends State<ReaderBlockMarkLayer> {
         block: widget.block,
         box: box,
         getPainter: () => _lazyPainter,
+        spec: widget.spec,
         windowTop: widget.windowTop,
         windowBottom: widget.windowBottom.isInfinite
             ? widget.block.height
@@ -427,6 +539,104 @@ class _ReaderBlockMarkLayerState extends State<ReaderBlockMarkLayer> {
       _registration = (geometry, entry);
     });
   }
+
+  int? _dragAnchor;
+
+  // A paragraph's render box spans the column. Only start a mouse selection
+  // on real glyphs, excluding the leading indent and trailing comment bubble.
+  int? _glyphAt(Offset global) {
+    final entry = _registration?.$2;
+    if (entry == null || !entry.box.attached) return null;
+    final local = entry.box.globalToLocal(global);
+    final block = widget.block;
+    if (widget.spec.isVertical) {
+      final offset = widget.scope.geometry.chapterOffsetAt(global);
+      if (offset == null || offset < block.start || offset >= block.end) {
+        return null;
+      }
+      return readerVerticalGlyphRect(
+            block,
+            widget.spec,
+            offset - block.start,
+          ).contains(local)
+          ? offset
+          : null;
+    }
+    final glyph = _lazyPainter.getClosestGlyphForOffset(local);
+    if (glyph == null || !glyph.graphemeClusterLayoutBounds.contains(local)) {
+      return null;
+    }
+    final index = glyph.graphemeClusterCodeUnitRange.start - 1;
+    return index >= 0 && index < block.text.length ? block.start + index : null;
+  }
+
+  void _updateMouseDrag(DragUpdateDetails details) {
+    final start = _dragAnchor;
+    final end = widget.scope.geometry.chapterOffsetAt(details.globalPosition);
+    if (start == null || end == null) return;
+    widget.scope.onMouseRange?.call(
+      ReaderTextSelection(
+        start: math.min(start, end),
+        end: math.max(start, end),
+      ),
+    );
+  }
+
+  void _contextMenu(TapUpDetails details) {
+    final hit = _glyphAt(details.globalPosition);
+    if (hit == null) return;
+    final block = widget.block;
+    final local = hit - block.start;
+    final word = _lazyPainter.getWordBoundary(TextPosition(offset: local + 1));
+    final start = snapToCharacter(block.text, word.start - 1);
+    final end = snapToCharacter(block.text, word.end - 1);
+    final selection = ReaderTextSelection(
+      start: block.start + start,
+      end: block.start + end,
+    );
+    if (selection.isValid) {
+      widget.scope.onMouseContext?.call(hit, selection, details.globalPosition);
+    }
+  }
+
+  Widget _mouseRegion(Widget child) => MouseRegion(
+    cursor: SystemMouseCursors.text,
+    child: RawGestureDetector(
+      behavior: HitTestBehavior.translucent,
+      excludeFromSemantics: true,
+      gestures: {
+        _ReaderMouseDrag:
+            GestureRecognizerFactoryWithHandlers<_ReaderMouseDrag>(
+              _ReaderMouseDrag.new,
+              (drag) {
+                drag
+                  ..canStart = ((point) => _glyphAt(point) != null)
+                  ..dragStartBehavior = DragStartBehavior.down
+                  ..onStart = (d) {
+                    _dragAnchor = widget.scope.geometry.chapterOffsetAt(
+                      d.globalPosition,
+                    );
+                    if (_pendingMark != null) {
+                      _pendingMark = null;
+                      widget.scope.consumeMarkTap = false;
+                    }
+                  }
+                  ..onUpdate = _updateMouseDrag
+                  ..onCancel = (() => _dragAnchor = null)
+                  ..onEnd = (_) => _dragAnchor = null;
+              },
+            ),
+        TapGestureRecognizer:
+            GestureRecognizerFactoryWithHandlers<TapGestureRecognizer>(
+              () => TapGestureRecognizer(
+                supportedDevices: const {PointerDeviceKind.mouse},
+              ),
+              (tap) => tap.onSecondaryTapUp = _contextMenu,
+            ),
+      },
+      child: child,
+    ),
+  );
 
   List<Rect> _markRects(ReaderRangeUnderline underline) {
     if (underline.deletion) {
@@ -459,6 +669,16 @@ class _ReaderBlockMarkLayerState extends State<ReaderBlockMarkLayer> {
       underline.end,
     );
     if (range == null) return const [];
+    if (widget.spec.isVertical) {
+      final rects = <Rect>[];
+      var cursor = range.$1;
+      for (final grapheme
+          in widget.block.text.substring(range.$1, range.$2).characters) {
+        rects.add(readerVerticalGlyphRect(widget.block, widget.spec, cursor));
+        cursor += grapheme.length;
+      }
+      return rects;
+    }
     final leading = widget.block.isTitle ? 0 : 1;
     final rects = <Rect>[];
     for (final line in widget.block.lines) {
@@ -513,6 +733,7 @@ class _ReaderBlockMarkLayerState extends State<ReaderBlockMarkLayer> {
               painter: ReaderBlockMarkPainter(
                 block: widget.block,
                 painter: _lazyPainter,
+                spec: widget.spec,
                 selectionRange: range,
                 rangeUnderlines: underlines,
                 washColor: widget.scope.washColor,
@@ -529,56 +750,61 @@ class _ReaderBlockMarkLayerState extends State<ReaderBlockMarkLayer> {
         widget.child,
       ],
     );
+    // Keep the drag recognizer mounted when a visible adjacent chapter
+    // becomes active and gains its mark-tap listener during the drag.
     final onMarkTap = widget.scope.onMarkTap;
-    if (onMarkTap == null) return content;
-    return Listener(
-      behavior: HitTestBehavior.translucent,
-      onPointerDown: (event) {
-        _pendingMark = null;
-        _markDownPosition = event.localPosition;
-        _markMoved = false;
-        for (final underline in underlines) {
-          if (underline.payload == null) continue;
-          for (final rect in _markRects(underline)) {
-            if (!rect.inflate(28).contains(event.localPosition)) continue;
-            _pendingMark = underline;
-            // Mark this before the page-level tap recognizer runs, otherwise
-            // the same tap opens the detail sheet and turns the page.
-            widget.scope.consumeMarkTap = true;
-            return;
-          }
-        }
-      },
-      onPointerMove: (event) {
-        if (_pendingMark == null || _markMoved) return;
-        final down = _markDownPosition;
-        if (down != null && (event.localPosition - down).distance > 8) {
-          _markMoved = true;
-          _pendingMark = null;
-          widget.scope.consumeMarkTap = false;
-        }
-      },
-      onPointerUp: (event) {
-        final pending = _pendingMark;
-        final down = _markDownPosition;
-        _pendingMark = null;
-        _markDownPosition = null;
-        if (pending == null) return;
-        if (_markMoved ||
-            (down != null && (event.localPosition - down).distance > 8)) {
-          widget.scope.consumeMarkTap = false;
-          return;
-        }
-        onMarkTap(pending);
-      },
-      onPointerCancel: (_) {
-        _pendingMark = null;
-        _markDownPosition = null;
-        _markMoved = false;
-        widget.scope.consumeMarkTap = false;
-      },
-      child: content,
-    );
+    final marked = onMarkTap == null
+        ? content
+        : Listener(
+            behavior: HitTestBehavior.translucent,
+            onPointerDown: (event) {
+              if (event.buttons != kPrimaryButton) return;
+              _pendingMark = null;
+              _markDownPosition = event.localPosition;
+              _markMoved = false;
+              for (final underline in underlines) {
+                if (underline.payload == null) continue;
+                for (final rect in _markRects(underline)) {
+                  if (!rect.inflate(28).contains(event.localPosition)) continue;
+                  _pendingMark = underline;
+                  // Mark this before the page-level tap recognizer runs, otherwise
+                  // the same tap opens the detail sheet and turns the page.
+                  widget.scope.consumeMarkTap = true;
+                  return;
+                }
+              }
+            },
+            onPointerMove: (event) {
+              if (_pendingMark == null || _markMoved) return;
+              final down = _markDownPosition;
+              if (down != null && (event.localPosition - down).distance > 8) {
+                _markMoved = true;
+                _pendingMark = null;
+                widget.scope.consumeMarkTap = false;
+              }
+            },
+            onPointerUp: (event) {
+              final pending = _pendingMark;
+              final down = _markDownPosition;
+              _pendingMark = null;
+              _markDownPosition = null;
+              if (pending == null) return;
+              if (_markMoved ||
+                  (down != null && (event.localPosition - down).distance > 8)) {
+                widget.scope.consumeMarkTap = false;
+                return;
+              }
+              onMarkTap(pending);
+            },
+            onPointerCancel: (_) {
+              _pendingMark = null;
+              _markDownPosition = null;
+              _markMoved = false;
+              widget.scope.consumeMarkTap = false;
+            },
+            child: content,
+          );
+    return widget.scope.onMouseRange == null ? marked : _mouseRegion(marked);
   }
 }
 
@@ -687,6 +913,7 @@ class _CaretPainter extends CustomPainter {
 class ReaderBlockMarkPainter extends CustomPainter {
   final ReaderContentBlock block;
   final TextPainter painter;
+  final ReaderLayoutSpec spec;
   final (int, int)? selectionRange;
   final List<ReaderRangeUnderline> rangeUnderlines;
   final Color washColor;
@@ -701,6 +928,7 @@ class ReaderBlockMarkPainter extends CustomPainter {
   const ReaderBlockMarkPainter({
     required this.block,
     required this.painter,
+    required this.spec,
     required this.selectionRange,
     required this.rangeUnderlines,
     required this.washColor,
@@ -717,6 +945,28 @@ class ReaderBlockMarkPainter extends CustomPainter {
   /// measured line, the horizontal span of the glyphs.
   List<Rect> _lineRects(int from, int to) {
     if (to <= from) return const [];
+    if (spec.isVertical) {
+      final rects = <Rect>[];
+      for (final line in block.lines) {
+        var cursor = block.start + line.start;
+        for (final character
+            in block.text.substring(line.start, line.end).characters) {
+          final characterOffset = cursor;
+          cursor += character.length;
+          if (characterOffset >= block.start + from &&
+              characterOffset < block.start + to) {
+            rects.add(
+              readerVerticalGlyphRect(
+                block,
+                spec,
+                characterOffset - block.start,
+              ),
+            );
+          }
+        }
+      }
+      return rects;
+    }
     final leading = block.isTitle ? 0 : 1;
     final rects = <Rect>[];
     for (final line in block.lines) {
@@ -790,20 +1040,23 @@ class ReaderBlockMarkPainter extends CustomPainter {
         );
       }
     }
-    final line = Paint()
-      ..color = underlineColor
-      ..strokeWidth = 1.6;
-    final dashed = Paint()
-      ..color = underlineColor
-      ..strokeWidth = 1.4
-      ..strokeCap = StrokeCap.round;
     for (final underline in rangeUnderlines) {
+      final color = underline.payload == null && underline.color != null
+          ? Color(underline.color!)
+          : underlineColor;
       if (underline.deletion) {
-        _paintDeletionCaret(canvas, underline);
+        _paintDeletionCaret(canvas, underline, color);
         continue;
       }
       final range = blockSelectionRange(block, underline.start, underline.end);
       if (range == null) continue;
+      final line = Paint()
+        ..color = color
+        ..strokeWidth = 1.6;
+      final dashed = Paint()
+        ..color = color
+        ..strokeWidth = 1.4
+        ..strokeCap = StrokeCap.round;
       for (final rect in _lineRects(range.$1, range.$2)) {
         if (underline.dashed) {
           _strokeDashedRow(canvas, rect, dashed);
@@ -814,8 +1067,25 @@ class ReaderBlockMarkPainter extends CustomPainter {
     }
   }
 
-  void _paintDeletionCaret(Canvas canvas, ReaderRangeUnderline underline) {
+  void _paintDeletionCaret(
+    Canvas canvas,
+    ReaderRangeUnderline underline,
+    Color color,
+  ) {
     final local = (underline.start - block.start).clamp(0, block.text.length);
+    if (spec.isVertical) {
+      final rect = readerVerticalGlyphRect(block, spec, local);
+      final paint = Paint()
+        ..color = underlineColor
+        ..strokeWidth = underline.dashed ? 1.4 : 1.8
+        ..strokeCap = StrokeCap.round;
+      canvas.drawLine(
+        Offset(rect.left - 2, rect.top),
+        Offset(rect.left - 2, rect.bottom),
+        paint,
+      );
+      return;
+    }
     final line = lineForOffset(block, local);
     final leading = block.isTitle ? 0 : 1;
     final caret = painter.getOffsetForCaret(
@@ -835,6 +1105,11 @@ class ReaderBlockMarkPainter extends CustomPainter {
 
   /// 描一条贴着字形底边的横线（选区下划线与朗读句下划线共用）。
   void _strokeRow(Canvas canvas, Rect rect, Paint line) {
+    if (spec.isVertical) {
+      final x = rect.left - .5;
+      canvas.drawLine(Offset(x, rect.top), Offset(x, rect.bottom), line);
+      return;
+    }
     // Sit the stroke just under the glyphs, inside the line box.
     final y = rect.bottom - .5;
     canvas.drawLine(Offset(rect.left, y), Offset(rect.right, y), line);
@@ -842,6 +1117,21 @@ class ReaderBlockMarkPainter extends CustomPainter {
 
   /// Low-contrast dotted mark used for AI edits; user underlines stay solid.
   void _strokeDashedRow(Canvas canvas, Rect rect, Paint line) {
+    if (spec.isVertical) {
+      const dash = 2.2;
+      const gap = 3.0;
+      var y = rect.top;
+      while (y < rect.bottom) {
+        final end = math.min(y + dash, rect.bottom);
+        canvas.drawLine(
+          Offset(rect.left - .5, y),
+          Offset(rect.left - .5, end),
+          line,
+        );
+        y += dash + gap;
+      }
+      return;
+    }
     final y = rect.bottom - .5;
     const dash = 2.2;
     const gap = 3.0;
@@ -856,6 +1146,7 @@ class ReaderBlockMarkPainter extends CustomPainter {
   @override
   bool shouldRepaint(ReaderBlockMarkPainter old) =>
       !identical(old.block, block) ||
+      old.spec.differsForRender(spec) ||
       !identical(old.painter, painter) ||
       !listEquals(old.dialogueRanges, dialogueRanges) ||
       old.dialogueColor != dialogueColor ||

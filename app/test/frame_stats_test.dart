@@ -1,6 +1,7 @@
 import 'dart:ui' show FrameTiming;
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/services/frame_stats.dart';
 
@@ -122,5 +123,96 @@ void main() {
     FrameStats.resetForTest();
     FrameStats.mark('should-not-print');
     expect(countOf('should-not-print'), 0);
+  });
+
+  test('budgetForRefreshRate 按刷新率换算单帧预算', () {
+    expect(FrameStats.budgetForRefreshRate(60), closeTo(16.67, 0.01));
+    expect(FrameStats.budgetForRefreshRate(120), closeTo(8.33, 0.01));
+    expect(FrameStats.budgetForRefreshRate(90), closeTo(11.11, 0.01));
+  });
+
+  test('budgetForRefreshRate 对无效刷新率退回 60Hz', () {
+    const fallback = 1000 / 60;
+    expect(FrameStats.budgetForRefreshRate(0), closeTo(fallback, 1e-9));
+    expect(FrameStats.budgetForRefreshRate(-1), closeTo(fallback, 1e-9));
+    expect(
+      FrameStats.budgetForRefreshRate(double.nan),
+      closeTo(fallback, 1e-9),
+    );
+    expect(
+      FrameStats.budgetForRefreshRate(double.infinity),
+      closeTo(fallback, 1e-9),
+    );
+    expect(
+      FrameStats.budgetForRefreshRate(double.negativeInfinity),
+      closeTo(fallback, 1e-9),
+    );
+    expect(FrameStats.budgetForRefreshRate(29.9), closeTo(fallback, 1e-9));
+  });
+
+  testWidgets('budgetMs 读取原生刷新率并随 refreshRateChanged 更新', (tester) async {
+    const channel = MethodChannel(FrameStats.refreshRateChannelName);
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'getRefreshRate') return 120.0;
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+    try {
+      FrameStats.install();
+      await tester.pump();
+      expect(FrameStats.budgetMs, closeTo(1000 / 120, 1e-9));
+
+      await messenger.handlePlatformMessage(
+        FrameStats.refreshRateChannelName,
+        const StandardMethodCodec().encodeMethodCall(
+          const MethodCall('refreshRateChanged', 60.0),
+        ),
+        (_) {},
+      );
+      expect(FrameStats.budgetMs, closeTo(1000 / 60, 1e-9));
+
+      // 无效值清掉原生覆盖，退回视图 Display 的刷新率。
+      await messenger.handlePlatformMessage(
+        FrameStats.refreshRateChannelName,
+        const StandardMethodCodec().encodeMethodCall(
+          const MethodCall('refreshRateChanged', 0.0),
+        ),
+        (_) {},
+      );
+      expect(FrameStats.budgetMs, closeTo(1000 / 60, 1e-9));
+    } finally {
+      debugPrint = originalDebugPrint;
+    }
+  });
+
+  testWidgets('无原生刷新率时 budgetMs 跟随视图 Display 并动态更新', (tester) async {
+    addTearDown(tester.view.display.resetRefreshRate);
+    try {
+      tester.view.display.refreshRate = 120;
+      FrameStats.install();
+      await tester.pump();
+      expect(FrameStats.budgetMs, closeTo(1000 / 120, 1e-9));
+
+      tester.view.display.refreshRate = 60;
+      // 每批帧开始时重算：切到 60Hz 后 10ms 的 UI 耗时不判 jank。
+      FrameStats.debugIngest(const []);
+      expect(FrameStats.budgetMs, closeTo(1000 / 60, 1e-9));
+
+      final before = lines.length;
+      FrameStats.debugIngest([_frame(0, uiMs: 10)]);
+      FrameStats.debugFlush();
+      expect(lines.skip(before).where((l) => l.contains('jank=')), isEmpty);
+
+      tester.view.display.refreshRate = 120;
+      FrameStats.debugIngest(const []);
+      expect(FrameStats.budgetMs, closeTo(1000 / 120, 1e-9));
+      FrameStats.debugIngest([_frame(0, uiMs: 10)]);
+      FrameStats.debugFlush();
+      expect(lines.where((l) => l.contains('jank=1')), hasLength(1));
+    } finally {
+      debugPrint = originalDebugPrint;
+    }
   });
 }

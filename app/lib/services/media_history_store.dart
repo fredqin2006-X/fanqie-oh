@@ -1,4 +1,4 @@
-import '../models/shuqi_book.dart';
+import '../models/shelf_identity.dart';
 import 'library_store.dart';
 
 final _scopedStores = Expando<Map<String, ReaderStore>>('media history stores');
@@ -22,9 +22,7 @@ String historyStatisticsId(Map<String, dynamic> entry) {
   final contentId = historyContentId(entry);
   final kind = entry['kind']?.toString() ?? 'book';
   final source = historySource(entry);
-  if (kind == 'audio' ||
-      kind == 'manga' ||
-      (source == shuqiSourceId && kind == 'book')) {
+  if (source != ShelfIdentity.fanqie || kind == 'audio' || kind == 'manga') {
     return historyStorageKeyFor(contentId, kind, source: source);
   }
   return (entry['contentId'] != null

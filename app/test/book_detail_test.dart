@@ -110,6 +110,130 @@ void main() {
     expect(detail.author.id, isEmpty);
   });
 
+  test('author_info 有昵称但缺 user_id 时回退到有效的顶层 author_id', () {
+    final detail = BookDetail.fromPayload(
+      payload(
+        overrides: {
+          'author': '顶层作者名',
+          'author_id': '2_123',
+          'author_info': {
+            'user_name': '写书人',
+            'user_avatar': 'https://example.test/writer.jpg',
+            'can_follow': true,
+            'user_title_infos': [
+              {'title': 'author_level_5', 'title_text': '作家Lv.5'},
+            ],
+          },
+        },
+      ),
+    );
+    expect(detail.author.name, '写书人');
+    expect(detail.author.id, '2_123');
+    expect(detail.author.avatar, 'https://example.test/writer.jpg');
+    expect(detail.author.title, '作家Lv.5');
+    expect(detail.author.canFollow, isTrue);
+  });
+
+  test('author_info.user_id 有效时优先于顶层 author_id', () {
+    final detail = BookDetail.fromPayload(
+      payload(
+        overrides: {
+          'author_id': '2_999',
+          'author_info': {
+            'user_id': '2_123',
+            'user_name': '写书人',
+            'user_avatar': 'https://example.test/writer.jpg',
+            'can_follow': true,
+            'user_title_infos': [
+              {'title': 'author_level_5', 'title_text': '作家Lv.5'},
+            ],
+          },
+        },
+      ),
+    );
+    expect(detail.author.id, '2_123');
+    expect(detail.author.name, '写书人');
+  });
+
+  test('author_info.user_id 缺失或无效时才用顶层 author_id 补全', () {
+    for (final invalid in [
+      null,
+      '',
+      '0',
+      '-1',
+      'null',
+      '2_',
+      '2_0',
+      '1_321',
+      '#_masked',
+    ]) {
+      final detail = BookDetail.fromPayload(
+        payload(
+          overrides: {
+            'author_id': '2_123',
+            'author_info': {
+              'user_id': ?invalid,
+              'user_name': '写书人',
+              'user_avatar': 'https://example.test/writer.jpg',
+              'can_follow': true,
+            },
+          },
+        ),
+      );
+      expect(detail.author.id, '2_123', reason: 'invalid user_id: $invalid');
+      expect(detail.author.name, '写书人');
+      expect(detail.author.avatar, 'https://example.test/writer.jpg');
+      expect(detail.author.canFollow, isTrue);
+    }
+  });
+
+  test('1_ 漫画与漫剧命名空间在 author_info 和顶层 author_id 中都不会被当作作者账号', () {
+    final fromInfo = BookDetail.fromPayload(
+      payload(
+        overrides: {
+          'author_id': '1_123',
+          'author_info': {'user_id': '1_123', 'user_name': '漫画作者'},
+        },
+      ),
+    );
+    expect(fromInfo.author.name, '漫画作者');
+    expect(fromInfo.author.id, isEmpty);
+
+    final fallbackToValidTopLevel = BookDetail.fromPayload(
+      payload(
+        overrides: {
+          'author_id': '2_123',
+          'author_info': {'user_id': '1_999', 'user_name': '漫画作者'},
+        },
+      ),
+    );
+    expect(fallbackToValidTopLevel.author.id, '2_123');
+  });
+
+  test('author_info 缺昵称时仍保留头像等级关注并补齐名称和账号', () {
+    final detail = BookDetail.fromPayload(
+      payload(
+        overrides: {
+          'author': '顶层作者名',
+          'author_id': '2_123',
+          'author_info': {
+            'user_id': '2_456',
+            'user_avatar': 'https://example.test/writer.jpg',
+            'can_follow': true,
+            'user_title_infos': [
+              {'title': 'author_level_5', 'title_text': '作家Lv.5'},
+            ],
+          },
+        },
+      ),
+    );
+    expect(detail.author.name, '顶层作者名');
+    expect(detail.author.id, '2_456');
+    expect(detail.author.avatar, 'https://example.test/writer.jpg');
+    expect(detail.author.title, '作家Lv.5');
+    expect(detail.author.canFollow, isTrue);
+  });
+
   test('treats a serializing book as unfinished', () {
     final detail = BookDetail.fromPayload(
       payload(overrides: {'creation_status': '1'}),

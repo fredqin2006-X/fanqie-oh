@@ -1,25 +1,29 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:fqapp/models/audio_extra.dart';
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/models/playlet_comment.dart';
 import 'package:fqapp/services/episode_source_cache.dart';
+import 'package:fqapp/services/player_layout_preferences.dart';
 import 'package:fqapp/services/player_preferences.dart';
 import 'package:fqapp/services/player_style_config.dart';
+import 'package:fqapp/services/pip_service.dart';
 import 'package:fqapp/services/short_series_font_scale.dart';
 import 'package:fqapp/widgets/player/playlet_danmaku_settings.dart';
 import 'package:fqapp/widgets/player/player_cover.dart';
+import 'package:fqapp/widgets/player/player_toast.dart';
 import 'package:fqapp/widgets/player/story_seek_bar.dart';
 import 'package:fqapp/widgets/video_player_chrome.dart';
 
-import 'support/fakes.dart';
 import 'support/controlled_player.dart';
+import 'support/fakes.dart';
+import 'support/flutter_test_compat.dart';
 
 void main() {
   final binding = TestWidgetsFlutterBinding.ensureInitialized();
@@ -40,11 +44,51 @@ void main() {
     );
   });
   tearDown(() {
+    debugDefaultTargetPlatformOverride = null;
     PlayerStyleConfig.instance = PlayerStyleConfig.defaults;
     final view = binding.platformDispatcher.views.first;
     view.resetPhysicalSize();
     view.resetDevicePixelRatio();
   });
+
+  testWidgets('Windows Hongguo desktop preserves a landscape source aspect', (
+    tester,
+  ) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    await tester.binding.setSurfaceSize(const Size(1280, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final player = FakeNativePlayer(width: 1280, height: 720);
+    await tester.pumpWidget(_app(player, shortSeries: true));
+    await tester.pumpAndSettle();
+
+    final surface = tester.getRect(find.byKey(const Key('player-frame')));
+    expect(surface.width / surface.height, closeTo(16 / 9, .02));
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    debugDefaultTargetPlatformOverride = null;
+    await player.dispose();
+  });
+
+  testWidgets(
+    'Windows Hongguo desktop uses landscape episode metadata as fallback',
+    (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      await tester.binding.setSurfaceSize(const Size(1280, 800));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final player = FakeNativePlayer(width: 0, height: 0);
+      await tester.pumpWidget(
+        _app(player, shortSeries: true, currentEpisodeVertical: false),
+      );
+      await tester.pumpAndSettle();
+
+      final surface = tester.getRect(find.byKey(const Key('player-frame')));
+      expect(surface.width / surface.height, closeTo(16 / 9, .02));
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      debugDefaultTargetPlatformOverride = null;
+      await player.dispose();
+    },
+  );
 
   testWidgets('paused scrubbing stays paused, seek clamps and speed is saved', (
     tester,
@@ -944,37 +988,242 @@ void main() {
     await player.dispose();
   });
 
-  testWidgets(
-    'shortSeries portrait double tap has no like or playback action',
-    (tester) async {
-      // 用户移除了点赞；保留双击吞单击，避免一次双击被当成两次暂停。
-      final player = FakeNativePlayer()..isPlaying = true;
-      await tester.pumpWidget(_app(player, shortSeries: true));
-      await tester.pumpAndSettle();
-      final surface = tester.getCenter(
-        find.byKey(const ValueKey('video-surface')),
+  for (final configuration in [
+    (name: 'shortSeries', shortSeries: true, split: false),
+    (name: 'embedded shortSeries', shortSeries: true, split: true),
+    (name: 'generic details', shortSeries: false, split: false),
+  ]) {
+    for (final zone in [-1, 0, 1]) {
+      testWidgets('portrait ${configuration.name} double tap zone $zone', (
+        tester,
+      ) async {
+        final player = FakeNativePlayer()
+          ..isPlaying = true
+          ..currentPosition = const Duration(seconds: 30);
+        final seeked = <Duration>[];
+        await tester.pumpWidget(
+          _app(
+            player,
+            shortSeries: configuration.shortSeries,
+            layoutMode: configuration.split
+                ? PlayerLayoutMode.split
+                : PlayerLayoutMode.immersive,
+            splitPanel: configuration.split ? const SizedBox.expand() : null,
+            danmaku: const [
+              PlayletComment(id: 'gesture', text: '弹幕', offsetMs: 30000),
+            ],
+            onSeeked: seeked.add,
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.pump(const Duration(seconds: 4));
+        final surface = tester.getRect(
+          find.byKey(const ValueKey('video-surface')),
+        );
+        final point = Offset(
+          surface.left + surface.width * (zone + 1.5) / 3,
+          surface.center.dy,
+        );
+        player.calls.clear();
+        await _doubleTapAt(tester, point);
+        expect(
+          find.byKey(const ValueKey('player-like-animation')),
+          findsNothing,
+        );
+        expect(find.byKey(const ValueKey('player-toast')), findsNothing);
+        if (zone == 0 || !configuration.shortSeries) {
+          expect(player.calls, ['pause']);
+          expect(player.isPlaying, isFalse);
+          expect(seeked, isEmpty);
+          final pauseOverlay = find.byWidgetPredicate(
+            (widget) => widget is Icon && widget.size == 86,
+          );
+          expect(pauseOverlay, findsOneWidget);
+          await _doubleTapAt(tester, point);
+          expect(player.calls, ['pause', 'play']);
+          expect(player.isPlaying, isTrue);
+          expect(pauseOverlay, findsNothing);
+        } else if (configuration.split) {
+          final target = Duration(seconds: 30 + zone * 10);
+          expect(player.calls, ['seek:${target.inSeconds}']);
+          expect(player.currentPosition, target);
+          expect(player.isPlaying, isTrue);
+          expect(seeked, [target]);
+          expect(
+            tester
+                .widget<StorySeekBar>(
+                  find.byKey(
+                    ValueKey(
+                      configuration.split ? 'compact-seek' : 'video-seek',
+                    ),
+                  ),
+                )
+                .value,
+            closeTo(
+              target.inMilliseconds / player.duration.inMilliseconds,
+              .001,
+            ),
+          );
+        } else {
+          await tester.pump(const Duration(milliseconds: 301));
+          expect(player.calls, isEmpty);
+          expect(player.currentPosition, const Duration(seconds: 30));
+          expect(player.isPlaying, isTrue);
+          expect(seeked, isEmpty);
+          expect(
+            tester
+                .widget<StorySeekBar>(find.byKey(const ValueKey('video-seek')))
+                .value,
+            closeTo(.25, .001),
+          );
+          expect(
+            find.byWidgetPredicate(
+              (widget) => widget is Icon && widget.size == 86,
+            ),
+            findsNothing,
+          );
+        }
+        await tester.pumpWidget(const SizedBox.shrink());
+        await player.dispose();
+      });
+    }
+
+    if (configuration.split || !configuration.shortSeries) {
+      testWidgets(
+        'portrait ${configuration.name} single tap only toggles controls',
+        (tester) async {
+          final player = FakeNativePlayer()..isPlaying = true;
+          await tester.pumpWidget(
+            _app(
+              player,
+              shortSeries: configuration.shortSeries,
+              layoutMode: configuration.split
+                  ? PlayerLayoutMode.split
+                  : PlayerLayoutMode.immersive,
+              splitPanel: configuration.split ? const SizedBox.expand() : null,
+            ),
+          );
+          await tester.pumpAndSettle();
+          final controls = find.byKey(
+            ValueKey(configuration.split ? 'compact-play' : 'video-controls'),
+          );
+          final center = tester.getCenter(
+            find.byKey(const ValueKey('video-surface')),
+          );
+          expect(controls, findsOneWidget);
+          await tester.tapAt(center);
+          await tester.pump(const Duration(milliseconds: 301));
+          expect(controls, findsNothing);
+          await tester.tapAt(center);
+          await tester.pump(const Duration(milliseconds: 301));
+          expect(controls, findsOneWidget);
+          expect(
+            player.calls.where(
+              (call) =>
+                  call == 'pause' || call == 'play' || call.startsWith('seek:'),
+            ),
+            isEmpty,
+          );
+
+          // A single tap after the recognizer window must not wait for an 800ms guard.
+          await _doubleTapAt(tester, center);
+          await tester.pump(const Duration(milliseconds: 301));
+          player.calls.clear();
+          await tester.tapAt(center);
+          await tester.pump(const Duration(milliseconds: 301));
+          expect(controls, findsNothing);
+          expect(player.calls, isEmpty);
+          await tester.pumpWidget(const SizedBox.shrink());
+          await player.dispose();
+        },
       );
-      await tester.tapAt(surface);
-      await tester.pump(const Duration(milliseconds: 80));
-      await tester.tapAt(surface);
-      await tester.pump(const Duration(milliseconds: 80));
-      expect(find.byKey(const ValueKey('player-like-animation')), findsNothing);
-      expect(player.calls.where((call) => call == 'pause'), isEmpty);
-      expect(player.calls.where((call) => call == 'play'), isEmpty);
-      // 连续双击同样不出现动画或切换播放。
-      await tester.tapAt(surface);
-      await tester.pump(const Duration(milliseconds: 80));
-      await tester.tapAt(surface);
-      await tester.pump(const Duration(milliseconds: 80));
-      expect(find.byKey(const ValueKey('player-like-animation')), findsNothing);
-      expect(player.calls.where((call) => call == 'pause'), isEmpty);
-      expect(player.calls.where((call) => call == 'play'), isEmpty);
+    }
+
+    testWidgets(
+      'portrait ${configuration.name} surface drag seeks relatively',
+      (tester) async {
+        final player = FakeNativePlayer()
+          ..isPlaying = true
+          ..currentPosition = const Duration(seconds: 30);
+        final seeked = <Duration>[];
+        await tester.pumpWidget(
+          _app(
+            player,
+            shortSeries: configuration.shortSeries,
+            layoutMode: configuration.split
+                ? PlayerLayoutMode.split
+                : PlayerLayoutMode.immersive,
+            splitPanel: configuration.split ? const SizedBox.expand() : null,
+            onSeeked: seeked.add,
+          ),
+        );
+        await tester.pumpAndSettle();
+        final surface = tester.getRect(
+          find.byKey(const ValueKey('video-surface')),
+        );
+        final gesture = await tester.startGesture(surface.center);
+        await tester.pump();
+        expect(player.currentPosition, const Duration(seconds: 30));
+        await gesture.moveBy(const Offset(20, 0));
+        await tester.pump();
+        await gesture.moveBy(const Offset(60, 0));
+        await tester.pump();
+        final expectedMs = (30000 + 80 / surface.width * 120000).round();
+        expect(player.calls.where((call) => call.startsWith('seek:')), isEmpty);
+        expect(seeked, isEmpty);
+        expect(
+          tester
+              .widget<StorySeekBar>(
+                find.byKey(
+                  ValueKey(configuration.split ? 'compact-seek' : 'video-seek'),
+                ),
+              )
+              .value,
+          closeTo(expectedMs / 120000, .001),
+        );
+        await gesture.up();
+        await tester.pumpAndSettle();
+        expect(player.calls.where((call) => call.startsWith('seek:')), [
+          'seek:${expectedMs ~/ 1000}',
+        ]);
+        expect(seeked, [Duration(milliseconds: expectedMs)]);
+        expect(player.isPlaying, isTrue);
+        expect(
+          player.calls.where((call) => call == 'pause' || call == 'play'),
+          isEmpty,
+        );
+        await tester.pumpWidget(const SizedBox.shrink());
+        await player.dispose();
+      },
+    );
+  }
+
+  testWidgets(
+    'portrait shortSeries vertical swipe still selects the next episode',
+    (tester) async {
+      final selected = <int>[];
+      final player = FakeNativePlayer()..isPlaying = true;
+      await tester.pumpWidget(
+        _app(player, shortSeries: true, selected: selected),
+      );
+      await tester.pumpAndSettle();
+      await tester.drag(
+        find.byKey(const ValueKey('video-surface')),
+        const Offset(0, -600),
+      );
+      await tester.pumpAndSettle();
+      expect(selected, [1]);
+      expect(player.calls.where((call) => call.startsWith('seek:')), isEmpty);
+      expect(
+        player.calls.where((call) => call == 'pause' || call == 'play'),
+        isEmpty,
+      );
       await tester.pumpWidget(const SizedBox.shrink());
       await player.dispose();
     },
   );
 
-  testWidgets('generic player keeps double tap as playback toggle', (
+  testWidgets('generic player keeps center double tap as playback toggle', (
     tester,
   ) async {
     // 详情页的电影/电视剧走通用播放器（\`shortSeries: false\`），没有点赞
@@ -1085,31 +1334,71 @@ void main() {
     },
   );
 
-  testWidgets('a horizontal drag seeks the episode and consumes the hint', (
-    tester,
-  ) async {
-    // 官方播放页手势层：横滑 = 调进度（映射整集时间轴，拖动中实时 seek）。
-    final player = FakeNativePlayer()..isPlaying = true;
-    var hintConsumed = 0;
-    await tester.pumpWidget(
-      _app(
-        player,
-        showSeekHint: true,
-        onSeekHintConsumed: () => hintConsumed++,
-      ),
-    );
-    await tester.pumpAndSettle();
-    expect(find.text('左右滑动可调整进度'), findsOneWidget);
-    await tester.drag(
-      find.byKey(const ValueKey('video-surface')),
-      const Offset(120, 0),
-    );
-    await tester.pumpAndSettle();
-    expect(player.calls.where((call) => call.startsWith('seek:')), isNotEmpty);
-    expect(hintConsumed, greaterThan(0));
-    await tester.pumpWidget(const SizedBox.shrink());
-    await player.dispose();
-  });
+  testWidgets(
+    'horizontal surface drag previews relative seek then commits once',
+    (tester) async {
+      final player = FakeNativePlayer()
+        ..isPlaying = true
+        ..currentPosition = const Duration(seconds: 30);
+      var hintConsumed = 0;
+      await tester.pumpWidget(
+        _app(
+          player,
+          shortSeries: true,
+          showSeekHint: true,
+          onSeekHintConsumed: () => hintConsumed++,
+        ),
+      );
+      await tester.pumpAndSettle();
+      player.positions.add(const Duration(seconds: 30));
+      await tester.pump();
+      expect(find.text('左右滑动可调整进度'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('player-fullscreen-pill')));
+      await tester.pump();
+      await _rotateToLandscape(tester);
+
+      final surface = tester.getRect(
+        find.byKey(const ValueKey('video-surface')),
+      );
+      final totalMs = player.duration.inMilliseconds;
+      const base = Duration(seconds: 30);
+      const deltaX = 80.0;
+      final expectedMs =
+          (base.inMilliseconds + deltaX / surface.width * totalMs).round();
+      final seekBar = find.byKey(const ValueKey('landscape-seek'));
+      expect(find.text('00:00:30'), findsOneWidget);
+      expect(tester.widget<StorySeekBar>(seekBar).value, closeTo(.25, .001));
+
+      final gesture = await tester.startGesture(surface.center);
+      await tester.pump();
+      // 落指本身不把中间 x 当成时间轴位置。
+      expect(find.text('00:00:30'), findsOneWidget);
+      expect(tester.widget<StorySeekBar>(seekBar).value, closeTo(.25, .001));
+      expect(player.calls.where((call) => call.startsWith('seek:')), isEmpty);
+
+      await gesture.moveBy(const Offset(20, 0));
+      await tester.pump();
+      await gesture.moveBy(const Offset(deltaX - 20, 0));
+      await tester.pump();
+      expect(player.calls.where((call) => call.startsWith('seek:')), isEmpty);
+      expect(
+        tester.widget<StorySeekBar>(seekBar).value,
+        closeTo(expectedMs / totalMs, .001),
+      );
+      expect(find.text('00:00:42'), findsOneWidget);
+      expect(hintConsumed, greaterThan(0));
+
+      await gesture.up();
+      await tester.pumpAndSettle();
+      final seeks = player.calls
+          .where((call) => call.startsWith('seek:'))
+          .toList();
+      expect(seeks, ['seek:${(expectedMs / 1000).round()}']);
+      expect(hintConsumed, greaterThan(0));
+      await tester.pumpWidget(const SizedBox.shrink());
+      await player.dispose();
+    },
+  );
 
   testWidgets(
     'controls hide, long press restores speed, episode selection works',
@@ -1490,6 +1779,133 @@ void main() {
     await player.dispose();
   });
 
+  testWidgets('PiP keeps video and hides player overlays and controls', (
+    tester,
+  ) async {
+    const pipChannel = MethodChannel('app/pip-widget-test');
+    const codec = StandardMethodCodec();
+    final pipService = PipService.forTesting(pipChannel, isAndroid: () => true);
+    final player = FakeNativePlayer()..isPlaying = true;
+
+    void expectTopRightPip() {
+      final top = tester.getRect(find.byKey(const ValueKey('player-top-bar')));
+      final pip = tester.getRect(
+        find.byKey(const ValueKey('player-pip-button')),
+      );
+      final more = tester.getRect(
+        find.byKey(const ValueKey('player-more-button')),
+      );
+      expect(pip.center.dx, greaterThan(top.center.dx));
+      expect(pip.center.dy, more.center.dy);
+      expect(more.right, top.right);
+      expect(more.left - pip.right, greaterThanOrEqualTo(8));
+      for (final rect in [pip, more]) {
+        expect(rect.width, greaterThanOrEqualTo(44));
+        expect(rect.height, greaterThanOrEqualTo(44));
+      }
+    }
+
+    Future<void> sendChanged(bool value) async {
+      ByteData? reply;
+      await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+        pipChannel.name,
+        codec.encodeMethodCall(MethodCall('changed', value)),
+        (response) => reply = response,
+      );
+      expect(reply, isNotNull);
+      expect(codec.decodeEnvelope(reply!), isNull);
+    }
+
+    try {
+      await tester.pumpWidget(
+        _app(
+          player,
+          shortSeries: true,
+          pictureInPictureMode: pipService.inPictureInPicture,
+          showPictureInPictureButton: true,
+          danmaku: const [PlayletComment(id: 'pip-danmaku', text: '弹幕')],
+          layoutMode: PlayerLayoutMode.split,
+          splitPanel: const ColoredBox(
+            key: ValueKey('pip-test-split-panel'),
+            color: Colors.blue,
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 250));
+
+      expect(
+        find.byKey(const ValueKey('pip-test-split-panel')),
+        findsOneWidget,
+      );
+      expect(find.byKey(const ValueKey('player-top-bar')), findsOneWidget);
+      expect(find.byKey(const ValueKey('player-pip-button')), findsOneWidget);
+      expectTopRightPip();
+      expect(
+        find.byKey(const ValueKey('player-danmaku-layer')),
+        findsOneWidget,
+      );
+      PlayerToast.show(
+        tester.element(find.byKey(const ValueKey('video-frame'))),
+        '进入画中画前的提示',
+      );
+      await tester.pump();
+      expect(find.text('进入画中画前的提示'), findsOneWidget);
+
+      await sendChanged(true);
+      await tester.pump();
+
+      expect(find.byKey(const ValueKey('video-frame')), findsOneWidget);
+      expect(find.byKey(const ValueKey('player-top-bar')), findsNothing);
+      expect(find.byKey(const ValueKey('player-pip-button')), findsNothing);
+      expect(find.byKey(const ValueKey('player-more-button')), findsNothing);
+      expect(find.byKey(const ValueKey('player-danmaku-layer')), findsNothing);
+      expect(find.byKey(const ValueKey('pip-test-split-panel')), findsNothing);
+      expect(find.text('进入画中画前的提示'), findsNothing);
+      expect(tester.takeException(), isNull);
+
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      expect(player.calls.where((call) => call == 'pause'), isEmpty);
+
+      await sendChanged(false);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pump();
+      expect(find.byKey(const ValueKey('player-top-bar')), findsOneWidget);
+      expect(find.byKey(const ValueKey('player-pip-button')), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('player-danmaku-layer')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('pip-test-split-panel')),
+        findsOneWidget,
+      );
+      await tester.tap(find.byKey(const ValueKey('compact-fullscreen')));
+      await tester.pump();
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      for (final size in [const Size(400, 888), const Size(800, 600)]) {
+        await tester.binding.setSurfaceSize(size);
+        await tester.pump();
+        expectTopRightPip();
+
+        await tester.pump(const Duration(seconds: 4));
+        expect(find.byKey(const ValueKey('player-top-bar')), findsNothing);
+        expect(find.byKey(const ValueKey('player-pip-button')), findsNothing);
+        expect(find.byKey(const ValueKey('player-more-button')), findsNothing);
+
+        await tester.tap(find.byKey(const ValueKey('video-surface')));
+        await tester.pump(const Duration(milliseconds: 350));
+        expectTopRightPip();
+      }
+    } finally {
+      PlayerToast.hide();
+      await tester.pumpWidget(const SizedBox.shrink());
+      pipService.disposeForTesting();
+      await player.dispose();
+    }
+  });
+
   testWidgets('replacing the player disconnects its old position updates', (
     tester,
   ) async {
@@ -1586,6 +2002,8 @@ void main() {
   });
 
   testWidgets('横屏上下滑调亮度/音量并出 HUD', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.ohos;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
     final calls = <MethodCall>[];
     const channel = MethodChannel('fqapp/display');
     tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, (
@@ -2194,6 +2612,52 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     await player.dispose();
   });
+
+  testWidgets(
+    'landscape controls auto-hide after horizontal drag seek and cancelled drag',
+    (tester) async {
+      final player = FakeNativePlayer()
+        ..isPlaying = true
+        ..currentPosition = const Duration(seconds: 30);
+      await tester.pumpWidget(_app(player, shortSeries: true));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('player-fullscreen-pill')));
+      await tester.pump();
+      await _rotateToLandscape(tester);
+      expect(find.byKey(const ValueKey('landscape-play')), findsOneWidget);
+
+      // Horizontal drag seek cancels the active auto-hide timer on start and
+      // must reschedule auto-hide on release.
+      final surface = tester.getRect(
+        find.byKey(const ValueKey('video-surface')),
+      );
+      final drag = await tester.startGesture(surface.center);
+      await drag.moveBy(const Offset(60, 0));
+      await tester.pump();
+      await drag.up();
+      await tester.pump();
+      expect(find.byKey(const ValueKey('landscape-play')), findsOneWidget);
+      await tester.pump(const Duration(seconds: 3, milliseconds: 100));
+      expect(find.byKey(const ValueKey('landscape-play')), findsNothing);
+
+      // Reopen controls, then cancel a horizontal drag mid-gesture: controls
+      // must still auto-hide after 3 seconds instead of staying stuck.
+      await tester.tapAt(surface.center);
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(find.byKey(const ValueKey('landscape-play')), findsOneWidget);
+      final cancelled = await tester.startGesture(surface.center);
+      await cancelled.moveBy(const Offset(40, 0));
+      await tester.pump();
+      await cancelled.cancel();
+      await tester.pump();
+      expect(find.byKey(const ValueKey('landscape-play')), findsOneWidget);
+      await tester.pump(const Duration(seconds: 3, milliseconds: 100));
+      expect(find.byKey(const ValueKey('landscape-play')), findsNothing);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await player.dispose();
+    },
+  );
 }
 
 class _RateAcknowledgementPlayer extends FakeNativePlayer {
@@ -2226,8 +2690,10 @@ Widget _app(
   String title = '',
   VoidCallback? onComments,
   List<PlayletComment> hotComments = const [],
+  List<PlayletComment> danmaku = const [],
   bool showSeekHint = false,
   VoidCallback? onSeekHintConsumed,
+  ValueChanged<Duration>? onSeeked,
   int currentIndex = 0,
   String? seriesStatus,
   RelatedWork? originalBook,
@@ -2244,6 +2710,10 @@ Widget _app(
   VoidCallback? onToggleDanmaku,
   ValueChanged<DanmakuSettings>? onDanmakuSettingsChanged,
   Future<bool> Function()? onBackgroundPlaybackRequested,
+  ValueListenable<bool>? pictureInPictureMode,
+  bool showPictureInPictureButton = false,
+  PlayerLayoutMode layoutMode = PlayerLayoutMode.immersive,
+  Widget? splitPanel,
 }) => MaterialApp(
   builder: (context, child) => MediaQuery(
     data: MediaQuery.of(
@@ -2259,6 +2729,7 @@ Widget _app(
       title: title,
       onComments: onComments,
       hotComments: hotComments,
+      danmaku: danmaku,
       episodes:
           episodes ??
           [
@@ -2277,6 +2748,7 @@ Widget _app(
       shortSeries: shortSeries,
       showSeekHint: showSeekHint,
       onSeekHintConsumed: onSeekHintConsumed,
+      onSeeked: onSeeked,
       seriesStatus: seriesStatus,
       originalBook: originalBook,
       onOpenOriginalBook: onOpenOriginalBook,
@@ -2285,13 +2757,24 @@ Widget _app(
       padNewBottomStyle: padNewBottomStyle,
       reverseClearScreen: reverseClearScreen,
       landscapeLockEnabled: landscapeLockEnabled,
+      pictureInPictureMode: pictureInPictureMode,
+      showPictureInPictureButton: showPictureInPictureButton,
+      layoutMode: layoutMode,
+      splitPanel: splitPanel,
       onOpenOfflineCache: onOpenOfflineCache,
       qualityVariants: qualityVariants,
       currentQualityUrl: currentQualityUrl,
       onQualitySelected: qualitySelections?.add,
       onToggleDanmaku: onToggleDanmaku,
       onDanmakuSettingsChanged: onDanmakuSettingsChanged,
-      child: const ColoredBox(color: Colors.black),
+      child: const ColoredBox(key: Key('player-frame'), color: Colors.black),
     ),
   ),
 );
+
+Future<void> _doubleTapAt(WidgetTester tester, Offset point) async {
+  await tester.tapAt(point);
+  await tester.pump(const Duration(milliseconds: 80));
+  await tester.tapAt(point);
+  await tester.pump(const Duration(milliseconds: 80));
+}

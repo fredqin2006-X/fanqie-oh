@@ -6,7 +6,6 @@ import 'render/impeller_liquid_glass_lens.dart';
 import 'render/skia_liquid_glass_lens.dart';
 import 'utils/liquid_glass_flex.dart';
 
-export '../controllers/liquid_glass_controller.dart' show LiquidGlassController;
 export 'liquid_glass_config.dart'
     show
         LiquidGlass,
@@ -84,90 +83,19 @@ class _LiquidGlassWidgetState extends State<LiquidGlassWidget>
   late final ValueNotifier<Offset> _touchNotifier;
   late AnimationController _animController;
 
-  /// Spring driver behind [LiquidGlassBehavior.touch]. Created on first
-  /// use, so a lens without a `touch` never allocates a ticker.
-  ///
-  /// Deliberately kept OUT of the position bookkeeping below: `_touchNotifier`
-  /// and every clamp in [didUpdateWidget] resolve against the **rest** config
-  /// only. The deformation is applied once, at the very end of [build], on
-  /// the way to the render path — never stored, never fed back.
-  LiquidGlassFlexDriver? _ownedFlexDriver;
   @override
   void initState() {
     super.initState();
     _animController = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 600),
-      value: widget.config.behavior.visibility ? 0 : 1, // initial value
+      value: widget.config.behavior.visibility ? 0 : 1,
     );
-    // only attach trigger if controller exists
-    // Attach controller if provided
-    widget.config.behavior.controller?.attach(
-        showLiquidGlass: _showLiquidGlass,
-        hideLiquidGlass: _hideLiquidGlass,
-        resetLiquidGlassPosition:
-            _resetLiquidGlassPosition); // Resolve initial position
     final initialPosition = widget.config.geometry.position.resolve(
       widget.parentSize,
       Size(widget.config.geometry.width, widget.config.geometry.height),
     );
     _touchNotifier = ValueNotifier<Offset>(initialPosition);
-  }
-
-  void setPosition() {
-    final initialPosition = widget.config.geometry.position.resolve(
-      widget.parentSize,
-      Size(widget.config.geometry.width, widget.config.geometry.height),
-    );
-    _touchNotifier.value = initialPosition;
-  }
-
-  void _hideLiquidGlass(
-      {int? animationTimeMillisecond, VoidCallback? onComplete}) {
-    final duration = Duration(milliseconds: animationTimeMillisecond ?? 600);
-
-    if (duration.inMilliseconds == 0) {
-      // Jump instantly
-      _animController.value = 1.0;
-      if (onComplete != null) onComplete();
-    } else {
-      _animController.value = 0.0;
-      _animController
-          .animateTo(
-        1,
-        duration: duration,
-        curve: Curves.easeInOut,
-      )
-          .whenComplete(() {
-        if (onComplete != null) onComplete();
-      });
-    }
-  }
-
-  void _showLiquidGlass(
-      {int? animationTimeMillisecond, VoidCallback? onComplete}) {
-    final duration = Duration(milliseconds: animationTimeMillisecond ?? 600);
-
-    if (duration.inMilliseconds == 0) {
-      // Jump instantly
-      _animController.value = 0.0;
-      if (onComplete != null) onComplete();
-    } else {
-      _animController.value = 1.0;
-      _animController
-          .animateTo(
-        0,
-        duration: duration,
-        curve: Curves.easeInOut,
-      )
-          .whenComplete(() {
-        if (onComplete != null) onComplete();
-      });
-    }
-  }
-
-  void _resetLiquidGlassPosition() {
-    setPosition();
   }
 
   @override
@@ -273,57 +201,20 @@ class _LiquidGlassWidgetState extends State<LiquidGlassWidget>
 
   @override
   void dispose() {
-    widget.config.behavior.controller?.detach();
-    // Only the driver this state created — an externally supplied one
-    // belongs to whoever handed it in.
-    _ownedFlexDriver?.dispose();
     _touchNotifier.dispose();
     _animController.dispose();
     super.dispose();
   }
 
-  LiquidGlassFlexDriver _ensureFlexDriver(LiquidGlassFlex spec) =>
-      (_ownedFlexDriver ??= LiquidGlassFlexDriver(vsync: this, spec: spec))
-        ..spec = spec
-        ..restSize = Size(
-          widget.config.geometry.width,
-          widget.config.geometry.height,
-        );
-
   @override
   Widget build(BuildContext context) {
     if (_animController.value >= 1) return const SizedBox.shrink();
-
-    final LiquidGlassFlex? flex = widget.config.behavior.touch?.flex;
-    if (flex == null) {
-      return _buildPath(widget.config, LiquidGlassFlexDeform.none, null);
-    }
-
-    // Deform last: the rest config drives every layout decision above, and
-    // only the copy handed to the render path carries the deformation.
-    final driver = _ensureFlexDriver(flex);
-    return ValueListenableBuilder<LiquidGlassFlexDeform>(
-      valueListenable: driver,
-      builder: (context, deform, _) => _buildPath(
-        liquidGlassFlexConfig(widget.config, flex, deform),
-        deform,
-        driver,
-      ),
-    );
+    return _buildPath(widget.config, LiquidGlassFlexDeform.none);
   }
 
-  /// Picks the render path. Each path widget owns its own rendering and
-  /// rebuild scope; this coordinator only owns the shared state
-  /// (animation + drag position + press springs) and passes it down by
-  /// reference.
-  ///
-  /// [config] is already deformed when a press is active; [deform] carries
-  /// the matching origin shift and content scale, which the render paths
-  /// apply to the lens position and the child respectively.
   Widget _buildPath(
     LiquidGlass config,
     LiquidGlassFlexDeform deform,
-    LiquidGlassFlexDriver? flexDriver,
   ) {
     final Size flexRestSize = Size(
       widget.config.geometry.width,
@@ -338,7 +229,6 @@ class _LiquidGlassWidgetState extends State<LiquidGlassWidget>
         touch: _touchNotifier,
         animation: _animController,
         flexDeform: deform,
-        flexDriver: flexDriver,
         flexRestSize: flexRestSize,
       );
     }
@@ -355,7 +245,6 @@ class _LiquidGlassWidgetState extends State<LiquidGlassWidget>
       imageRegion: widget.sharedImageRegion,
       honorBackdropAlpha: widget.honorBackdropAlpha,
       flexDeform: deform,
-      flexDriver: flexDriver,
       flexRestSize: flexRestSize,
     );
   }

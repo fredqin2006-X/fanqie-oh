@@ -14,6 +14,8 @@ import 'support/fakes.dart';
 
 /// 离线直读：官方从书架/下载列表点书直接进阅读器，这条路径必须不碰网络。
 void main() {
+  tearDownAll(disposeReaderPortTestConfiguration);
+
   group('openRecentBook', () {
     final item = MediaItem(
       id: 'recent',
@@ -214,6 +216,7 @@ void main() {
 
   testWidgets('有缓存章节时直接进阅读器', (tester) async {
     SharedPreferences.setMockInitialValues({});
+    await prepareReaderPortTestConfiguration(tester);
     final cache = MemoryChapterCache();
     await cache.saveBook(
       CachedBook(
@@ -248,7 +251,7 @@ void main() {
       ),
     );
     await tester.tap(find.text('打开'));
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     expect(find.byType(ReaderPage, skipOffstage: false), findsOneWidget);
     // openCachedBook 等的是这次导航的生命周期：阅读器关掉它才返回 true。
     Navigator.of(tester.element(find.byType(ReaderPage))).pop();

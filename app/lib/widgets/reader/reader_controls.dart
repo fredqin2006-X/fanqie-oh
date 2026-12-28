@@ -1,11 +1,13 @@
 // Ported from Wenku8_Flutter@ebcd7f1, lib/pages.dart:_readerBottomControls /
-// _readerAction and lib/reader_chrome.dart. Six reader actions and an optional
-// AI action use the upstream dock; progress scrubs within the current chapter.
+// _readerAction and lib/reader_chrome.dart. The dock uses the reader's common
+// four-column tools; progress scrubs within the current chapter.
 // fqapp's listening/video controls remain separate, above this dock.
 import 'package:flutter/cupertino.dart';
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 
 import '../../services/reader_preferences.dart';
+import '../../services/reader_menu_settings.dart';
 import '../wenku/wenku_ui.dart';
 import 'reader_chapter_progress.dart';
 import 'reader_chrome.dart';
@@ -33,6 +35,17 @@ class ReaderControls extends StatelessWidget {
     required this.onNight,
     this.onAi,
     this.aiLabel = 'AI 校对',
+    this.onSearch,
+    this.onAutoTurn,
+    this.onReplace,
+    this.onListen,
+    this.onSettings,
+    this.autoTurnActive = false,
+    this.menuSettings = const ReaderMenuSettings(),
+    this.onToolSelected,
+    this.fractionListenable,
+    this.fractionOf,
+    this.fractionEnabled,
   });
 
   final ReaderPreferences preferences;
@@ -54,6 +67,73 @@ class ReaderControls extends StatelessWidget {
   final VoidCallback onNight;
   final VoidCallback? onAi;
   final String aiLabel;
+  final VoidCallback? onSearch, onAutoTurn, onReplace, onListen, onSettings;
+  final bool autoTurnActive;
+  final ReaderMenuSettings menuSettings;
+  final ValueChanged<ReaderBottomTool>? onToolSelected;
+  final Listenable? fractionListenable;
+  final double? Function()? fractionOf;
+  final ValueListenable<bool>? fractionEnabled;
+
+  VoidCallback? _toolCallback(ReaderBottomTool tool) {
+    if (tool == ReaderBottomTool.readAloud && onListen == null) return null;
+    if (onToolSelected case final dispatch?) return () => dispatch(tool);
+    return switch (tool) {
+      ReaderBottomTool.catalog => onDirectory,
+      ReaderBottomTool.readAloud => onListen,
+      ReaderBottomTool.interfaceSettings ||
+      ReaderBottomTool.pageTurning => onAppearance,
+      ReaderBottomTool.more ||
+      ReaderBottomTool.floating => onSettings ?? onOperations,
+      ReaderBottomTool.content => onReplace,
+      ReaderBottomTool.scroll => onAutoTurn,
+      ReaderBottomTool.ai => onAi,
+      ReaderBottomTool.characters => null,
+    };
+  }
+
+  (String, IconData) _toolPresentation(ReaderBottomTool tool) => switch (tool) {
+    ReaderBottomTool.catalog => (
+      'reader-catalogue-entry',
+      CupertinoIcons.list_bullet,
+    ),
+    ReaderBottomTool.readAloud => (
+      'reader-dock-listen-entry',
+      CupertinoIcons.headphones,
+    ),
+    ReaderBottomTool.interfaceSettings => (
+      'reader-settings',
+      CupertinoIcons.textformat,
+    ),
+    ReaderBottomTool.more => (
+      'reader-more-settings-entry',
+      CupertinoIcons.settings,
+    ),
+    ReaderBottomTool.pageTurning => (
+      'reader-page-turning-entry',
+      CupertinoIcons.book,
+    ),
+    ReaderBottomTool.content => (
+      'reader-content-entry',
+      CupertinoIcons.doc_text,
+    ),
+    ReaderBottomTool.floating => (
+      'reader-floating-entry',
+      CupertinoIcons.square_stack_3d_up,
+    ),
+    ReaderBottomTool.characters => (
+      'reader-characters-entry',
+      CupertinoIcons.person_2,
+    ),
+    ReaderBottomTool.scroll => (
+      'reader-auto-turn-entry',
+      CupertinoIcons.play_circle,
+    ),
+    ReaderBottomTool.ai => (
+      'reader-ai-settings-entry',
+      CupertinoIcons.sparkles,
+    ),
+  };
 
   @override
   Widget build(BuildContext context) {
@@ -103,6 +183,9 @@ class ReaderControls extends StatelessWidget {
                         onPreviewChanged: onPreviewChanged,
                         onPrevious: onPrevious,
                         onNext: onNext,
+                        fractionListenable: fractionListenable,
+                        fractionOf: fractionOf,
+                        fractionEnabled: fractionEnabled,
                       ),
                     ),
                   ),
@@ -122,63 +205,87 @@ class ReaderControls extends StatelessWidget {
                       clip: false,
                       child: ConstrainedBox(
                         constraints: BoxConstraints(
-                          maxWidth: DockLayout.widthFor(onAi == null ? 6 : 7),
+                          maxWidth: DockLayout.widthFor(6),
                         ),
                         child: LiquidGlass(
                           key: const ValueKey('reader-liquid-dock'),
-                          radius: DockLayout.heightOf(context) / 2,
+                          radius: 24,
                           thickness: 16,
-                          tintColor: preset.panelColor,
+                          tintColor: preset.paletteOf(context).panelColor,
                           padding: const EdgeInsets.symmetric(
                             horizontal: DockLayout.horizontalInset,
                           ),
-                          child: Row(
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
                             children: [
-                              _DockAction(
-                                key: const ValueKey('reader-catalogue-entry'),
-                                icon: CupertinoIcons.list_bullet,
-                                label: '目录',
-                                onPressed: onDirectory,
+                              Row(
+                                key: const ValueKey('reader-dock-shortcuts'),
+                                children: [
+                                  _DockAction(
+                                    key: const ValueKey(
+                                      'reader-full-search-entry',
+                                    ),
+                                    icon: CupertinoIcons.search,
+                                    label: '搜索',
+                                    onPressed: onSearch ?? onFind,
+                                  ),
+                                  _DockAction(
+                                    key: const ValueKey(
+                                      'reader-classic-auto-entry',
+                                    ),
+                                    icon: autoTurnActive
+                                        ? CupertinoIcons.pause_circle
+                                        : CupertinoIcons.play_circle,
+                                    label: '自动',
+                                    onPressed: onAutoTurn,
+                                  ),
+                                  _DockAction(
+                                    key: const ValueKey('reader-replace-entry'),
+                                    icon: CupertinoIcons.arrow_2_squarepath,
+                                    label: '替换',
+                                    onPressed: onReplace,
+                                  ),
+                                  _DockAction(
+                                    key: const ValueKey('reader-ai'),
+                                    icon: CupertinoIcons.sparkles,
+                                    label: aiLabel,
+                                    onPressed: onAi,
+                                  ),
+                                ],
                               ),
-                              _DockAction(
-                                key: const ValueKey('reader-bookmarks-entry'),
-                                icon: CupertinoIcons.bookmark,
-                                label: '书签',
-                                onPressed: onBookmarks,
-                              ),
-                              _DockAction(
-                                key: const ValueKey('reader-settings'),
-                                icon: CupertinoIcons.textformat,
-                                label: '外观',
-                                onPressed: onAppearance,
-                              ),
-                              _DockAction(
-                                key: const ValueKey('reader-operations-entry'),
-                                icon: CupertinoIcons.slider_horizontal_3,
-                                label: '操作',
-                                onPressed: onOperations,
-                              ),
-                              _DockAction(
-                                key: const ValueKey('reader-find-entry'),
-                                icon: CupertinoIcons.search,
-                                label: '查找',
-                                onPressed: onFind,
-                              ),
-                              if (onAi != null)
-                                _DockAction(
-                                  key: const ValueKey('reader-ai'),
-                                  icon: CupertinoIcons.sparkles,
-                                  label: aiLabel,
-                                  onPressed: onAi,
+                              for (
+                                var start = 0;
+                                start < menuSettings.bottomTools.length;
+                                start += 4
+                              )
+                                Row(
+                                  key: ValueKey(
+                                    'reader-dock-tools-${start ~/ 4}',
+                                  ),
+                                  children: [
+                                    for (final tool
+                                        in menuSettings.bottomTools
+                                            .skip(start)
+                                            .take(4))
+                                      _DockAction(
+                                        key: ValueKey(
+                                          _toolPresentation(tool).$1,
+                                        ),
+                                        icon: _toolPresentation(tool).$2,
+                                        label: tool.label,
+                                        onPressed: _toolCallback(tool),
+                                      ),
+                                    for (
+                                      var empty = menuSettings.bottomTools
+                                          .skip(start)
+                                          .take(4)
+                                          .length;
+                                      empty < 4;
+                                      empty++
+                                    )
+                                      const Expanded(child: SizedBox.shrink()),
+                                  ],
                                 ),
-                              _DockAction(
-                                key: const ValueKey('reader-night-entry'),
-                                icon: preset.isDark
-                                    ? CupertinoIcons.sun_max
-                                    : CupertinoIcons.moon,
-                                label: preset.isDark ? '日间' : '夜读',
-                                onPressed: onNight,
-                              ),
                             ],
                           ),
                         ),
@@ -250,24 +357,5 @@ class _DockAction extends StatelessWidget {
         ),
       ),
     ),
-  );
-}
-
-class ReaderCacheButton extends StatelessWidget {
-  const ReaderCacheButton({
-    super.key,
-    required this.preset,
-    required this.onTap,
-  });
-  final ReaderThemePreset preset;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) => GlassIconButton(
-    key: const ValueKey('reader-cache'),
-    icon: CupertinoIcons.tray_arrow_down,
-    label: '缓存',
-    color: preset.textColor,
-    onPressed: onTap,
   );
 }

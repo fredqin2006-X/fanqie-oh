@@ -9,6 +9,7 @@ extension _ReaderPageSelectionOverlay on _ReaderPageState {
     ReaderThemePreset preset,
     ReaderChapterLayout layout, {
     bool active = true,
+    bool Function()? activateForMouse,
   }) {
     // 用户自定义高亮色优先，null 时跟随主题按背景派生。
     final custom = _preferences.narrationHighlightColor;
@@ -18,14 +19,19 @@ extension _ReaderPageSelectionOverlay on _ReaderPageState {
     // 这里改成显式色不透明化、自动时直接用正文色（墨水屏即黑线）。
     final narration = switch ((narrationUnderline, custom)) {
       (true, final int? c) =>
-        c == null ? preset.textColor : Color(c).withValues(alpha: 1),
+        c == null
+            ? (layout.spec.bodyStyle.color ??
+                  preset.paletteOf(context).textColor)
+            : Color(c).withValues(alpha: 1),
       (false, final int? c) =>
-        c == null ? preset.narrationHighlightColor : Color(c),
+        c == null
+            ? preset.paletteOf(context).narrationHighlightColor
+            : Color(c),
     };
     final dialogueUnderline = _preferences.dialogueUnderlineFor(preset);
     final dialogueColor = dialogueUnderline
-        ? preset.accentColor
-        : preset.dialogueHighlightColor;
+        ? preset.paletteOf(context).accentColor
+        : preset.paletteOf(context).dialogueHighlightColor;
     final dialogueRanges = _preferences.dialogueHighlight
         ? layout.dialogueRangesByBlock
         : const <int, List<(int, int)>>{};
@@ -39,17 +45,32 @@ extension _ReaderPageSelectionOverlay on _ReaderPageState {
         _marksScope!.dialogueUnderline == dialogueUnderline) {
       return _marksScope!;
     }
+    final mouse = isMediaDesktop && (active || activateForMouse != null);
     final scope = ReaderSelectionScope(
       geometry: ReaderSelectionGeometry(),
-      washColor: preset.selectionWashColor,
-      handleColor: preset.selectionHandleColor,
-      underlineColor: preset.selectionUnderlineColor,
+      washColor: preset.paletteOf(context).selectionWashColor,
+      handleColor: preset.paletteOf(context).selectionHandleColor,
+      underlineColor: preset.paletteOf(context).selectionUnderlineColor,
       narrationColor: narration,
       narrationUnderline: narrationUnderline,
       dialogueRangesByBlock: dialogueRanges,
       dialogueColor: dialogueColor,
       dialogueUnderline: dialogueUnderline,
       onMarkTap: active ? _onAiMarkTap : null,
+      onMouseRange: mouse
+          ? (selection) {
+              if (active || (selection.isValid && activateForMouse!())) {
+                _selectWithMouse(selection);
+              }
+            }
+          : null,
+      onMouseContext: mouse
+          ? (hit, word, point) {
+              if (active || activateForMouse!()) {
+                unawaited(_showMouseSelectionMenu(hit, word, point));
+              }
+            }
+          : null,
     );
     if (active) {
       _marksScope = scope;
@@ -68,6 +89,7 @@ extension _ReaderPageSelectionOverlay on _ReaderPageState {
   /// sat at the block edge (first line's top, last line's bottom, page foot).
   /// Positions resolve through the geometry registry after layout.
   List<Widget> _selectionHandles(ReaderSelectionScope scope) {
+    if (_mouseSelection) return const [];
     final selection = _selection;
     if (selection == null || !selection.isValid) return const [];
     final start = _handleCaretOverlay(isStart: true);
@@ -134,6 +156,7 @@ extension _ReaderPageSelectionOverlay on _ReaderPageState {
       textOffset: localOffset,
       isStart: isStart,
       columnWidth: layout.spec.width,
+      spec: layout.spec,
     );
     final overlayBox =
         _selectionOverlayKey.currentContext?.findRenderObject() as RenderBox?;
@@ -253,14 +276,17 @@ extension _ReaderPageSelectionOverlay on _ReaderPageState {
     final endBucket = _chapterEndParagraph();
     final commentCount = _ideas.total;
     return ColoredBox(
-      color: _effectiveBackgroundColor,
+      color: _contentBackgroundColor,
       child: Center(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
             Text(
               '本章完',
-              style: TextStyle(color: preset.mutedTextColor, fontSize: 13),
+              style: TextStyle(
+                color: preset.paletteOf(context).mutedTextColor,
+                fontSize: 13,
+              ),
             ),
             const SizedBox(height: 20),
             if (commentCount > 0 && endBucket != null)
@@ -282,7 +308,7 @@ extension _ReaderPageSelectionOverlay on _ReaderPageState {
       _ideas.paragraphs.isEmpty ? null : _ideas.paragraphs.last.paraIndex;
 
   void _hideControlsOnDrag() {
-    _stopAutoTurn();
+    _pauseAutoReadForGesture();
     _takeOverListening();
     if (_controlsVisible) _setControlsVisible(false);
   }

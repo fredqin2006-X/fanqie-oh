@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -9,7 +10,9 @@ import 'package:fqapp/pages/audio_page.dart';
 import 'package:fqapp/services/audio_floating_routes.dart';
 import 'package:fqapp/services/audio_preferences.dart';
 import 'package:fqapp/services/chapter_text_formatter.dart';
+import 'package:fqapp/services/legado_http_tts_rule.dart';
 import 'package:fqapp/services/listening_session.dart';
+import 'package:fqapp/services/native_player.dart';
 import 'package:fqapp/services/system_tts.dart';
 import 'package:fqapp/widgets/audio/audio_floating_glyphs.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -243,6 +246,113 @@ void main() {
     expect(app.players.last.isPlaying, isTrue);
     expect(app.players.last.position, const Duration(seconds: 12));
   });
+  testWidgets('HTTP TTS plays its own audio but yields to another player', (
+    tester,
+  ) async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    const native = MethodChannel('fqapp/native_player');
+    const events = MethodChannel('fqapp/native_player/events');
+    const tts = MethodChannel('fqapp/system_tts');
+    const paths = MethodChannel('plugins.flutter.io/path_provider');
+    final actions = <String>[];
+    messenger.setMockMethodCallHandler(
+      paths,
+      (_) async => Directory.systemTemp.path,
+    );
+    messenger.setMockMethodCallHandler(events, (_) async => null);
+    messenger.setMockMethodCallHandler(tts, (_) async => null);
+    messenger.setMockMethodCallHandler(native, (call) async {
+      if (call.method == 'create') {
+        await messenger.handlePlatformMessage(
+          events.name,
+          const StandardMethodCodec().encodeSuccessEnvelope({
+            'type': 'created',
+            'playerId': 850,
+            'value': -1,
+          }),
+          (_) {},
+        );
+        return {'playerId': 850};
+      }
+      if (call.method == 'play' || call.method == 'dispose') {
+        actions.add(call.method);
+      }
+      return null;
+    });
+    addTearDown(() {
+      for (final channel in [native, events, paths, tts]) {
+        messenger.setMockMethodCallHandler(channel, null);
+      }
+    });
+    final app = await _mount(tester);
+    // Advance Flutter's fake clock and let real socket/file I/O finish.
+    Future<void> pumpUntil(bool Function() done) async {
+      final elapsed = Stopwatch()..start();
+      while (!done() && elapsed.elapsed < const Duration(seconds: 5)) {
+        await tester.pump();
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+      }
+      expect(done(), isTrue, reason: 'Native actions: $actions');
+    }
+
+    final previous = HttpOverrides.current;
+    final server = (await tester.runAsync(() async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      server.listen((request) {
+        request.response.headers.set('content-type', 'audio/mpeg');
+        request.response.add([0x49, 0x44, 0x33, 0]);
+        unawaited(request.response.close());
+      });
+      return server;
+    }))!;
+    try {
+      HttpOverrides.global = null;
+      await AudioPlaybackScope.startSystemTts(
+        app.navigator.currentContext!,
+        SystemTtsBook(
+          bookId: 'local:http',
+          title: 'Local book',
+          chapters: [Chapter(itemId: 'c1', title: 'Chapter', volumeName: '')],
+          startIndex: 0,
+          localOnly: true,
+          initialContent: ChapterContent.fromPlainText('A sentence to speak.'),
+          historyStore: app.store,
+        ),
+        httpRule: LegadoHttpTtsRule(
+          id: 'local',
+          name: 'Local TTS',
+          urlRule: 'http://127.0.0.1:${server.port}/tts',
+          allowLocalTarget: true,
+        ),
+      );
+      await pumpUntil(() => actions.isNotEmpty);
+      expect(actions, ['play']);
+      expect(ListeningSession.instance.playing, isTrue);
+      final other = NativePlayer(audioOnly: true);
+      addTearDown(other.dispose);
+      var interrupted = false;
+      final pause = NativePlayer.beforePlay!(other).whenComplete(() {
+        interrupted = true;
+      });
+      await pumpUntil(() => interrupted);
+      await pause;
+      expect(actions, ['play', 'dispose']);
+      expect(ListeningSession.instance.playing, isFalse);
+      await AudioPlaybackScope.stopSystemTtsForBook(
+        app.navigator.currentContext!,
+        'local:http',
+      );
+      // NativePlayer retains retired IDs for 30 seconds to ignore late events.
+      await tester.pump(const Duration(seconds: 31));
+    } finally {
+      HttpOverrides.global = previous;
+      await tester.runAsync(() => server.close(force: true));
+    }
+  });
+
   testWidgets('system TTS plays through the same capsule', (tester) async {
     final messenger =
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;

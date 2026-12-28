@@ -23,7 +23,15 @@ enum ReaderTapZoneAction {
   nextChapter('下一章'),
 
   /// 打开目录。
-  toc('目录');
+  toc('目录'),
+  previousParagraph('朗读上一段'),
+  nextParagraph('朗读下一段'),
+  bookmark('添加书签'),
+  editContent('编辑内容'),
+  toggleReplacement('替换开关'),
+  search('搜索'),
+  syncProgress('同步进度'),
+  toggleNarration('朗读暂停/继续');
 
   const ReaderTapZoneAction(this.label);
 
@@ -31,16 +39,16 @@ enum ReaderTapZoneAction {
   final String label;
 }
 
-/// 默认九宫格：与历史行为一致——左列上一页、中列菜单、右列下一页。
+/// 默认九宫格遵循固定 legado 快照；已保存的九宫格保持原配置。
 const List<ReaderTapZoneAction> defaultReaderTapZones = [
   ReaderTapZoneAction.prevPage,
-  ReaderTapZoneAction.menu,
+  ReaderTapZoneAction.prevPage,
   ReaderTapZoneAction.nextPage,
   ReaderTapZoneAction.prevPage,
   ReaderTapZoneAction.menu,
   ReaderTapZoneAction.nextPage,
   ReaderTapZoneAction.prevPage,
-  ReaderTapZoneAction.menu,
+  ReaderTapZoneAction.nextPage,
   ReaderTapZoneAction.nextPage,
 ];
 

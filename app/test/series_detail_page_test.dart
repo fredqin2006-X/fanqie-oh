@@ -5,7 +5,6 @@ import 'dart:ui' as ui;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
-import 'package:flutter_test/flutter_test.dart';
 import 'package:hive_ce/hive.dart';
 
 import 'package:fqapp/models/media_item.dart';
@@ -13,12 +12,62 @@ import 'package:fqapp/models/playlet_comment.dart';
 import 'package:fqapp/models/series_detail.dart';
 import 'package:fqapp/pages/series_detail_page.dart';
 import 'package:fqapp/services/shelf_store.dart';
+import 'package:fqapp/services/video_catalogue.dart';
+import 'package:fqapp/services/player_history.dart';
 import 'package:fqapp/widgets/home/home_design.dart' show HomePalette;
 
 import 'support/fakes.dart';
+import 'support/flutter_test_compat.dart';
 import 'support/series_detail_fixtures.dart';
 
 void main() {
+  test(
+    'gapped video catalogue preserves every entry ID and resume position',
+    () async {
+      final raw = parseDirectory(gappedVideoDirectory()).single;
+      raw[16] = Chapter(
+        itemId: raw[16].itemId,
+        title: '${raw[16].title} 开工',
+        volumeName: '剧集',
+        version: 'v1',
+        trailer: true,
+        highlight: true,
+        disabled: true,
+        newlyUpdate: true,
+        vertical: true,
+      );
+      final episodes = await loadVideoCatalogue(
+        seriesId: '7711747072818416665',
+        tab: '漫剧',
+        loader: () async => [raw.sublist(0, 50), raw.sublist(50)],
+      );
+      for (var index = 0; index < raw.length; index++) {
+        expect(episodes[index].itemId, raw[index].itemId);
+        expect(
+          resumeEpisodeIndex({
+            'episodeId': raw[index].itemId,
+            'episode': 0,
+          }, episodes),
+          index,
+        );
+        expect(episodes[index].title, startsWith('第${index + 1}集'));
+      }
+      final changed = episodes[16];
+      expect(changed.title, '第17集 开工');
+      expect(changed.volumeName, '剧集');
+      expect(changed.version, 'v1');
+      expect(
+        changed.trailer &&
+            changed.highlight &&
+            changed.disabled &&
+            changed.newlyUpdate,
+        isTrue,
+      );
+      expect(changed.vertical, isTrue);
+      expect(episodes.first, same(raw.first));
+    },
+  );
+
   late Directory directory;
   setUpAll(() async {
     directory = await Directory.systemTemp.createTemp('series-detail-test-');
@@ -166,6 +215,24 @@ void main() {
     expect(find.text('选集'), findsWidgets);
   });
 
+  testWidgets('移动端完整目录的选集区显示批量下载入口', (tester) async {
+    final previousPlatform = debugDefaultTargetPlatformOverride;
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    addTearDown(() => debugDefaultTargetPlatformOverride = previousPlatform);
+    await pumpSeriesDetail(
+      tester,
+      detail: seriesDetailFixture(),
+      episodes: [for (var i = 0; i < 12; i++) chapterAt(i)],
+    );
+
+    await scrollToWidget(
+      tester,
+      find.byKey(const ValueKey('series-detail-batch-download')),
+    );
+    expect(find.text('批量下载'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('选集格子状态与点击：当前集强调色描边、已看灰字、点击回传下标', (tester) async {
     final played = <int>[];
     await pumpSeriesDetail(
@@ -262,6 +329,59 @@ void main() {
     await tester.runAsync(() async {
       await tester.tap(find.byKey(const ValueKey('series-detail-fav-button')));
       // Hive 的文件写入需要真实事件循环，不能依赖 fake async 的 pump。
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+    });
+    await tester.pumpAndSettle();
+    expect(ShelfStore.instance.contains('video', 'series-1'), isFalse);
+  });
+
+  testWidgets('漫剧收藏保留 kind=manju 且能兼容取消旧的 video 记录', (tester) async {
+    await pumpSeriesDetail(
+      tester,
+      kind: 'manju',
+      detail: seriesDetailFixture(),
+      episodes: [for (var i = 0; i < 12; i++) chapterAt(i)],
+    );
+    await tester.runAsync(() async {
+      await tester.tap(find.byKey(const ValueKey('series-detail-fav-button')));
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+    });
+    await tester.pump();
+    expect(ShelfStore.instance.contains('manju', 'series-1'), isTrue);
+    expect(ShelfStore.instance.contains('video', 'series-1'), isFalse);
+    expect(find.text('已收藏'), findsOneWidget);
+
+    await tester.runAsync(() async {
+      await tester.tap(find.byKey(const ValueKey('series-detail-fav-button')));
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+    });
+    await tester.pumpAndSettle();
+    expect(ShelfStore.instance.contains('manju', 'series-1'), isFalse);
+
+    // 存量移动端漫剧收藏曾误存为 kind='video'，打开漫剧详情应识别为已收藏且点击可取消。
+    await tester.runAsync(() async {
+      await ShelfStore.instance.add(
+        MediaItem(
+          id: 'series-1',
+          seriesId: 'series-1',
+          title: '旧版漫剧收藏',
+          cover: '',
+          author: '',
+          badge: '短剧',
+          ep: '全12集',
+          kind: 'video',
+        ),
+      );
+    });
+    await pumpSeriesDetail(
+      tester,
+      kind: 'manju',
+      detail: seriesDetailFixture(),
+      episodes: [for (var i = 0; i < 12; i++) chapterAt(i)],
+    );
+    expect(find.text('已收藏'), findsOneWidget);
+    await tester.runAsync(() async {
+      await tester.tap(find.byKey(const ValueKey('series-detail-fav-button')));
       await Future<void>.delayed(const Duration(milliseconds: 80));
     });
     await tester.pumpAndSettle();

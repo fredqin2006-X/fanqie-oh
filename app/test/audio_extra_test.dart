@@ -1,6 +1,8 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:fqapp/models/audio_extra.dart';
+import 'package:fqapp/services/audio_tone_catalog.dart';
 
 void main() {
   test('a chosen default voice comes before the usual fallback order', () {
@@ -24,6 +26,42 @@ void main() {
       ['96', '74', '64'],
     );
   });
+
+  test('a concrete default tone outside the legacy groups ranks first', () {
+    const tones = AudioToneSet(
+      ttsTones: [
+        AudioTone(id: '96', title: '多角色对话升级版', isMultiTone: true),
+        AudioTone(id: '1', title: '甜美少女音'),
+        AudioTone(id: '74', title: '成熟大叔音升级版'),
+        AudioTone(id: '5', title: '开朗青年音'),
+      ],
+    );
+    final ids = tones
+        .listeningTones(
+          const DefaultVoicePreference.tone(toneId: '1', title: '甜美少女音'),
+        )
+        .map((tone) => tone.id);
+    expect(ids, ['1', '96', '74']);
+  });
+
+  test(
+    'a missing concrete default tone falls back without inventing an id',
+    () {
+      const tones = AudioToneSet(
+        ttsTones: [
+          AudioTone(id: '96', title: '多角色对话升级版', isMultiTone: true),
+          AudioTone(id: '5', title: '开朗青年音'),
+          AudioTone(id: '74', title: '成熟大叔音升级版'),
+        ],
+      );
+      final ids = tones
+          .listeningTones(
+            const DefaultVoicePreference.tone(toneId: '6', title: '温柔淑女音'),
+          )
+          .map((tone) => tone.id);
+      expect(ids, ['96', '74']);
+    },
+  );
 
   test('ranked voices recognize short server labels and upgrade badges', () {
     const tones = AudioToneSet(
@@ -429,6 +467,86 @@ void main() {
         },
       });
       expect(works.single.cover, 'https://c.test');
+    });
+  });
+
+  group('AudioToneCatalog', () {
+    setUp(() {
+      SharedPreferences.setMockInitialValues({});
+      AudioToneCatalog.instance.resetForTest();
+    });
+
+    tearDown(() {
+      AudioToneCatalog.instance.resetForTest();
+    });
+
+    test('fresh catalog exposes the known voice family offline', () async {
+      final catalog = AudioToneCatalog.instance;
+      await catalog.load();
+      expect(
+        catalog.tones.value.map((tone) => tone.id),
+        containsAll(['96', '74', '64', '1', '5', '2', '6']),
+      );
+      final sweet = catalog.tones.value.singleWhere((tone) => tone.id == '1');
+      expect(sweet.title, '甜美少女音');
+      expect(sweet.description, '感染力');
+      expect(catalog.tones.value.any((tone) => tone.id == '0'), isFalse);
+    });
+
+    test('recorded book tones refresh metadata and persist locally', () async {
+      final catalog = AudioToneCatalog.instance;
+      await catalog.recordTones(const [
+        AudioTone(
+          id: '96',
+          title: '升级版',
+          description: '自然流畅',
+          badge: '升级',
+          isMultiTone: true,
+        ),
+        AudioTone(id: '1', title: '甜美少女音'),
+        AudioTone(id: '999', title: '新音色'),
+        AudioTone(id: '0', title: '默认音色'),
+        AudioTone(id: '', title: '无效音色'),
+      ]);
+      expect(catalog.tones.value.take(4).map((tone) => tone.id), [
+        '96',
+        '1',
+        '999',
+        '85',
+      ]);
+      expect(catalog.tones.value.first.title, '升级版');
+      expect(catalog.tones.value.first.badge, '升级');
+      expect(catalog.tones.value.first.isMultiTone, isTrue);
+      expect(catalog.tones.value.any((tone) => tone.id == '0'), isFalse);
+      expect(catalog.tones.value.any((tone) => tone.id.isEmpty), isFalse);
+
+      final storage = await SharedPreferences.getInstance();
+      expect(storage.getString(AudioToneCatalog.storageKey), isNotNull);
+
+      catalog.resetForTest();
+      expect(catalog.tones.value.first.id, '85');
+      await catalog.load();
+      expect(catalog.tones.value.take(3).map((tone) => tone.id), [
+        '96',
+        '1',
+        '999',
+      ]);
+      expect(catalog.tones.value.first.title, '升级版');
+      expect(
+        catalog.tones.value.singleWhere((tone) => tone.id == '74').title,
+        '成熟大叔音升级版',
+      );
+    });
+
+    test('corrupt cache keeps the built-in offline catalog usable', () async {
+      SharedPreferences.setMockInitialValues({
+        AudioToneCatalog.storageKey: '{not-json',
+      });
+      final catalog = AudioToneCatalog.instance;
+      await catalog.load();
+      expect(catalog.tones.value.any((tone) => tone.id == '1'), isTrue);
+      expect(catalog.tones.value, hasLength(12));
+      expect(catalog.tones.value.first.id, '85');
     });
   });
 }

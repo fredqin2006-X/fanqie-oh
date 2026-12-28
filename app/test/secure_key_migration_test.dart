@@ -39,8 +39,7 @@ void main() {
   });
 
   test('a transient primary failure is rethrown, not read as absent', () async {
-    // Returning null here would make SecureKeyProvider mint a new key and
-    // quarantine the boxes encrypted under the real one.
+    // Returning null here would make SecureKeyProvider mint a different device-pool key.
     final storage = MigratingSecureKeyStorage(
       primary: _ThrowingStorage(),
       legacy: _FakeStorage(),
@@ -82,6 +81,29 @@ void main() {
     expect(await storage.read('k'), 'fresh');
   });
 
+  test('a failed legacy delete does not block ordinary key deletion', () async {
+    final primary = _FakeStorage({'k': 'native-key'});
+    final storage = MigratingSecureKeyStorage(
+      primary: primary,
+      legacy: _ThrowingStorage(),
+    );
+    await storage.delete('k');
+    expect(primary.values, isEmpty);
+  });
+
+  test('legacy Hive read never imports or replaces either backend', () async {
+    final primary = _FakeStorage();
+    final legacy = _FakeStorage({SecureKeyProvider.hiveBoxKeyName: _key32});
+    final provider = SecureKeyProvider(
+      storage: MigratingSecureKeyStorage(primary: primary, legacy: legacy),
+    );
+    expect(await provider.readHiveKey(), base64Decode(_key32));
+    expect(primary.values, isEmpty);
+    expect(primary.writes, 0);
+    expect(legacy.writes, 0);
+    expect(legacy.values[SecureKeyProvider.hiveBoxKeyName], _key32);
+  });
+
   test('SecureKeyProvider round-trips through the migrating store', () async {
     final primary = _FakeStorage({'fqapp_hive_encryption_key_v1': _key32});
     final provider = SecureKeyProvider(
@@ -90,7 +112,7 @@ void main() {
         legacy: _FakeStorage(),
       ),
     );
-    expect(await provider.getOrCreateKey(), isNotNull);
+    expect(await provider.readHiveKey(), isNotNull);
     expect(primary.writes, 0);
   });
 }

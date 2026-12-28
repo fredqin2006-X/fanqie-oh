@@ -2,11 +2,13 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
+import '../../services/poster_cache.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:lottie/lottie.dart';
 
 import '../../models/media_item.dart';
 import '../home/home_design.dart';
+import '../theme_backdrop.dart';
 import 'player_toast.dart';
 
 /// 官方选集格子（`bbw.xml` + `hj3/r0.java` + colors.xml）：
@@ -333,6 +335,10 @@ class _StoryPlayerPanelState extends State<StoryPlayerPanel> {
           ClipRRect(
             borderRadius: BorderRadius.circular(6),
             child: CachedNetworkImage(
+              cacheManager: PosterCache.instance,
+              memCacheWidth: 192,
+              fadeInDuration: Duration.zero,
+              fadeOutDuration: Duration.zero,
               imageUrl: widget.seriesCover,
               width: 64,
               height: 86,
@@ -705,6 +711,10 @@ class _StoryPlayerPanelState extends State<StoryPlayerPanel> {
   Widget _relateCover(String cover) {
     if (cover.isEmpty) return const _HeaderCoverFallback();
     return CachedNetworkImage(
+      cacheManager: PosterCache.instance,
+      memCacheWidth: 108,
+      fadeInDuration: Duration.zero,
+      fadeOutDuration: Duration.zero,
       imageUrl: cover,
       width: 36,
       height: 44,
@@ -944,142 +954,151 @@ class _StoryEpisodeDrawerState extends State<StoryEpisodeDrawer> {
   @override
   Widget build(BuildContext context) {
     final playingIndex = widget.playingIndex ?? widget.currentIndex;
-    return Material(
-      key: const ValueKey('story-episode-drawer'),
-      color: const Color(0xFF141414),
-      // 抽屉贴在右缘：横向只该让开**右侧**的安全区（右挖孔机型），左边
-      // 那条是另一侧屏幕边缘的挖孔，套进来会把标题和格子整体推右。
-      child: SafeArea(
-        left: false,
-        child: Column(
-          children: [
-            SizedBox(
-              height: 64,
-              child: Stack(
-                children: [
-                  Align(
-                    alignment: Alignment.centerLeft,
-                    child: IconButton(
-                      key: const ValueKey('story-drawer-close'),
-                      tooltip: '关闭',
-                      onPressed: widget.onClose,
-                      icon: const Icon(Icons.close, color: Colors.white),
-                    ),
-                  ),
-                  const Align(
-                    alignment: Alignment.center,
-                    child: Text(
-                      '选集',
-                      style: TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.bold,
-                        color: Colors.white,
-                      ),
-                    ),
-                  ),
-                  if (widget.onOpenRelatedSeries != null)
+    final drawerCustomized =
+        ThemeContainerSurface.activeSpecOf(context, 'drawer') != null;
+    return ThemeContainerSurface(
+      slot: 'drawer',
+      surfaceColor: const Color(0xFF141414),
+      child: Material(
+        key: const ValueKey('story-episode-drawer'),
+        color: drawerCustomized ? Colors.transparent : const Color(0xFF141414),
+        // 抽屉贴在右缘：横向只该让开**右侧**的安全区（右挖孔机型），左边
+        // 那条是另一侧屏幕边缘的挖孔，套进来会把标题和格子整体推右。
+        child: SafeArea(
+          left: false,
+          child: Column(
+            children: [
+              SizedBox(
+                height: 64,
+                child: Stack(
+                  children: [
                     Align(
-                      alignment: Alignment.centerRight,
-                      child: TextButton(
-                        key: const ValueKey('story-drawer-related-series'),
-                        onPressed: widget.onOpenRelatedSeries,
-                        style: TextButton.styleFrom(
-                          foregroundColor: Colors.white,
-                        ),
-                        child: const Text('同系列'),
+                      alignment: Alignment.centerLeft,
+                      child: IconButton(
+                        key: const ValueKey('story-drawer-close'),
+                        tooltip: '关闭',
+                        onPressed: widget.onClose,
+                        icon: const Icon(Icons.close, color: Colors.white),
                       ),
                     ),
-                ],
-              ),
-            ),
-            Expanded(
-              child: LayoutBuilder(
-                builder: (context, constraints) {
-                  // 4 列方格：宽 =（抽屉宽 − 左右 24 − 列距 3×8）/ 4。
-                  _tile = (constraints.maxWidth - 24 - 24) / 4;
-                  return GridView.builder(
-                    controller: _scroll,
-                    padding: const EdgeInsets.fromLTRB(12, 4, 12, 16),
-                    gridDelegate:
-                        const SliverGridDelegateWithFixedCrossAxisCount(
-                          crossAxisCount: 4,
-                          mainAxisSpacing: 8,
-                          crossAxisSpacing: 8,
-                          childAspectRatio: 1,
+                    const Align(
+                      alignment: Alignment.center,
+                      child: Text(
+                        '选集',
+                        style: TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.bold,
+                          color: Colors.white,
                         ),
-                    itemCount: widget.episodes.length,
-                    itemBuilder: (context, index) {
-                      final episode = widget.episodes[index];
-                      final active = index == playingIndex;
-                      final watched = !active && widget.watched.contains(index);
-                      return Semantics(
-                        key: ValueKey('story-episode-$index'),
-                        label: episode.hasKnownIndex
-                            ? '第 ${index + 1} 集'
-                            : '当前视频',
-                        value: active
-                            ? (widget.playing ? '正在播放' : '当前剧集')
-                            : null,
-                        button: true,
-                        selected: active,
-                        excludeSemantics: true,
-                        onTap: () => widget.onSelectEpisode(index),
-                        child: Material(
-                          color: active
-                              ? const Color(0xB3FA6725)
-                              : const Color(0x26FFFFFF),
-                          shape: const RoundedRectangleBorder(
-                            borderRadius: BorderRadius.all(Radius.circular(8)),
+                      ),
+                    ),
+                    if (widget.onOpenRelatedSeries != null)
+                      Align(
+                        alignment: Alignment.centerRight,
+                        child: TextButton(
+                          key: const ValueKey('story-drawer-related-series'),
+                          onPressed: widget.onOpenRelatedSeries,
+                          style: TextButton.styleFrom(
+                            foregroundColor: Colors.white,
                           ),
-                          clipBehavior: Clip.antiAlias,
-                          child: InkWell(
-                            onTap: () => widget.onSelectEpisode(index),
-                            child: Stack(
-                              children: [
-                                Center(
-                                  child: Text(
-                                    episode.hasKnownIndex
-                                        ? '${index + 1}'
-                                        : '当前',
-                                    style: TextStyle(
-                                      fontSize: 14,
-                                      fontWeight: active
-                                          ? FontWeight.bold
-                                          : FontWeight.normal,
-                                      color: active
-                                          ? _currentText
-                                          : watched
-                                          ? const Color(0x66FFFFFF)
-                                          : Colors.white,
-                                    ),
-                                  ),
-                                ),
-                                if (active)
-                                  Positioned(
-                                    top: 4,
-                                    right: 4,
-                                    child: SizedBox(
-                                      width: 12,
-                                      height: 12,
-                                      child: Lottie.asset(
-                                        'assets/lottie/video_playing_orange.json',
-                                        animate: widget.playing,
-                                        repeat: true,
-                                        fit: BoxFit.contain,
+                          child: const Text('同系列'),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+              Expanded(
+                child: LayoutBuilder(
+                  builder: (context, constraints) {
+                    // 4 列方格：宽 =（抽屉宽 − 左右 24 − 列距 3×8）/ 4。
+                    _tile = (constraints.maxWidth - 24 - 24) / 4;
+                    return GridView.builder(
+                      controller: _scroll,
+                      padding: const EdgeInsets.fromLTRB(12, 4, 12, 16),
+                      gridDelegate:
+                          const SliverGridDelegateWithFixedCrossAxisCount(
+                            crossAxisCount: 4,
+                            mainAxisSpacing: 8,
+                            crossAxisSpacing: 8,
+                            childAspectRatio: 1,
+                          ),
+                      itemCount: widget.episodes.length,
+                      itemBuilder: (context, index) {
+                        final episode = widget.episodes[index];
+                        final active = index == playingIndex;
+                        final watched =
+                            !active && widget.watched.contains(index);
+                        return Semantics(
+                          key: ValueKey('story-episode-$index'),
+                          label: episode.hasKnownIndex
+                              ? '第 ${index + 1} 集'
+                              : '当前视频',
+                          value: active
+                              ? (widget.playing ? '正在播放' : '当前剧集')
+                              : null,
+                          button: true,
+                          selected: active,
+                          excludeSemantics: true,
+                          onTap: () => widget.onSelectEpisode(index),
+                          child: Material(
+                            color: active
+                                ? const Color(0xB3FA6725)
+                                : const Color(0x26FFFFFF),
+                            shape: const RoundedRectangleBorder(
+                              borderRadius: BorderRadius.all(
+                                Radius.circular(8),
+                              ),
+                            ),
+                            clipBehavior: Clip.antiAlias,
+                            child: InkWell(
+                              onTap: () => widget.onSelectEpisode(index),
+                              child: Stack(
+                                children: [
+                                  Center(
+                                    child: Text(
+                                      episode.hasKnownIndex
+                                          ? '${index + 1}'
+                                          : '当前',
+                                      style: TextStyle(
+                                        fontSize: 14,
+                                        fontWeight: active
+                                            ? FontWeight.bold
+                                            : FontWeight.normal,
+                                        color: active
+                                            ? _currentText
+                                            : watched
+                                            ? const Color(0x66FFFFFF)
+                                            : Colors.white,
                                       ),
                                     ),
                                   ),
-                              ],
+                                  if (active)
+                                    Positioned(
+                                      top: 4,
+                                      right: 4,
+                                      child: SizedBox(
+                                        width: 12,
+                                        height: 12,
+                                        child: Lottie.asset(
+                                          'assets/lottie/video_playing_orange.json',
+                                          animate: widget.playing,
+                                          repeat: true,
+                                          fit: BoxFit.contain,
+                                        ),
+                                      ),
+                                    ),
+                                ],
+                              ),
                             ),
                           ),
-                        ),
-                      );
-                    },
-                  );
-                },
+                        );
+                      },
+                    );
+                  },
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );

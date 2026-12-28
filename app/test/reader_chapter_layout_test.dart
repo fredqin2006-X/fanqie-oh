@@ -37,6 +37,30 @@ void main() {
     expect(second.offset, snapshot.paragraphStarts[1] + 1);
   });
 
+  test('paragraph underline color reaches the measured text decoration', () {
+    final layout = _layout(
+      content: ChapterContent(blocks: const [ChapterParagraph('正文段落')]),
+      underlinedParagraphs: const {-1},
+      paragraphUnderlineColors: const {-1: Colors.blue},
+      defaultParagraphUnderlineColor: Colors.orange,
+    );
+    final paragraph = layout.blocks.singleWhere((block) => block.textId == -1);
+
+    expect(paragraph.underlined, isTrue);
+    expect(paragraph.underlineColor, Colors.blue);
+    expect(paragraph.span.style?.decorationColor, Colors.blue);
+
+    final legacy = _layout(
+      content: ChapterContent(blocks: const [ChapterParagraph('旧版划线')]),
+      underlinedParagraphs: const {-1},
+      defaultParagraphUnderlineColor: Colors.orange,
+    );
+    expect(
+      legacy.blocks.singleWhere((block) => block.textId == -1).underlineColor,
+      Colors.orange,
+    );
+  });
+
   test('display selection maps past an image without a title offset leak', () {
     final content = ChapterContent(
       blocks: const [
@@ -428,7 +452,7 @@ void main() {
             'kind': 'book',
             'chapterId': 'chapter',
             'positionVersion': 1,
-            'textOffset': anchor,
+            'textOffset': original.legacyOffsetForText(anchor),
             'position': 0,
           },
           chapterId: 'chapter',
@@ -441,6 +465,38 @@ void main() {
         expect(target.end, greaterThanOrEqualTo(anchor));
         final restoredLine = changed.textOffsetAtScroll(restored.scroll);
         expect(restoredLine, lessThanOrEqualTo(anchor));
+        final anchored = changed.withPageStartAt(restored.textOffset);
+        final anchoredPage = anchored.pages[anchored.pageForOffset(anchor)];
+        expect(anchoredPage.start, restoredLine);
+        expect(anchoredPage.fragments.first.top, 0);
+        expect(anchoredPage.fragments.first.column, 0);
+        expect(identical(anchored.blocks, changed.blocks), isTrue);
+        expect(
+          anchored.pages
+              .expand((page) => page.fragments)
+              .expand(
+                (fragment) => [
+                  for (
+                    var line = fragment.firstLine;
+                    line <= fragment.lastLine;
+                    line++
+                  )
+                    (fragment.block.index, line),
+                ],
+              ),
+          changed.pages
+              .expand((page) => page.fragments)
+              .expand(
+                (fragment) => [
+                  for (
+                    var line = fragment.firstLine;
+                    line <= fragment.lastLine;
+                    line++
+                  )
+                    (fragment.block.index, line),
+                ],
+              ),
+        );
       }
     },
   );
@@ -577,6 +633,9 @@ ReaderChapterLayout _layout({
   ),
   ChapterContent? content,
   TextReplacementResult? replacement,
+  Set<int> underlinedParagraphs = const {},
+  Map<int, Color> paragraphUnderlineColors = const {},
+  Color? defaultParagraphUnderlineColor,
 }) => ReaderChapterLayout(
   title: title,
   content:
@@ -596,6 +655,9 @@ ReaderChapterLayout _layout({
         ].map(ChapterParagraph.new).toList(),
       ),
   replacement: replacement,
+  underlinedParagraphs: underlinedParagraphs,
+  paragraphUnderlineColors: paragraphUnderlineColors,
+  defaultParagraphUnderlineColor: defaultParagraphUnderlineColor,
   spec: ReaderLayoutSpec(
     viewport: size,
     textScaler: TextScaler.linear(scale),

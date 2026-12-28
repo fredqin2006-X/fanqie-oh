@@ -2,12 +2,20 @@ part of '../reader_page.dart';
 
 /// Reader preferences, device/brightness control and the settings sheets.
 extension _ReaderPagePreferences on _ReaderPageState {
-  bool get _paged => _preferences.pageMode == ReaderPageMode.paged;
+  ReaderPageMode get _effectivePageMode => _autoRead.isActive
+      ? (_preferences.autoReadPageMode == ReaderAutoReadPageMode.cover
+            ? ReaderPageMode.paged
+            : ReaderPageMode.scroll)
+      : _preferences.pageMode;
+
+  bool get _paged => _effectivePageMode == ReaderPageMode.paged;
 
   bool get _ownsDesktopShell =>
       isWindowsDesktop &&
       mounted &&
-      widget.chapters.isNotEmpty &&
+      !_poppingRoute &&
+      !_leavingForChildRoute &&
+      _chapters.isNotEmpty &&
       (_routeCurrent || _ideasSheetOpen || _readerPanelOpen);
 
   void _setDesktopSidebarOpen(bool open) {
@@ -51,12 +59,34 @@ extension _ReaderPagePreferences on _ReaderPageState {
   /// 原预设。
   ReaderThemePreset get _effectivePreset {
     if (einkModeNotifier.value) return ReaderThemePreset.eink;
+    if (ThemeColors.of(context) != null) {
+      return Theme.of(context).brightness == Brightness.dark
+          ? ReaderThemePreset.dark
+          : ReaderThemePreset.light;
+    }
     if (oledActive()) return ReaderThemePreset.dark;
     return _preferences.themePreset;
   }
 
-  Color get _effectiveBackgroundColor =>
-      _displayPreferences.effectiveBackgroundColor;
+  Color get _effectiveBackgroundColor => einkModeNotifier.value
+      ? Colors.white
+      : ThemeColors.of(context)?.background ??
+            _displayPreferences.effectiveBackgroundColor;
+
+  /// The full reader background owns the image; foreground surfaces must let
+  /// it show through. Keep the opaque palette color for chrome and page backs.
+  Color get _contentBackgroundColor {
+    final theme = Theme.of(context);
+    final image = theme
+        .extension<ThemePresentation>()
+        ?.background(theme.brightness)
+        .path;
+    return !_effectivePreset.isEink &&
+            ThemeColors.of(context) != null &&
+            image != null
+        ? Colors.transparent
+        : _effectiveBackgroundColor;
+  }
 
   /// 排版用的偏好：墨水屏模式下把预设换成 eink，正文/标题才是 #000000。
   ///
@@ -69,6 +99,7 @@ extension _ReaderPagePreferences on _ReaderPageState {
     if (einkModeNotifier.value) {
       return _preferences.copyWith(
         themePreset: ReaderThemePreset.eink,
+        useCustomImage: false,
         // 墨水屏最低 500 字重：Flutter 没有关亚像素抗锯齿的 API，
         // 加粗是唯一能用的笔画加深手段。
         fontWeight: einkEffectiveFontWeight(
@@ -79,49 +110,139 @@ extension _ReaderPagePreferences on _ReaderPageState {
     }
     // OLED：正文 / 标题颜色同样要走夜间，否则排版层会继续用保存预设的浅色
     // 纸面正文色，在纯黑底上既刺眼又和背景对不上。
-    if (oledActive()) {
-      return _preferences.copyWith(themePreset: ReaderThemePreset.dark);
+    final colors = ThemeColors.of(context);
+    if (colors == null && oledActive()) {
+      return _preferences.copyWith(
+        themePreset: ReaderThemePreset.dark,
+        useCustomImage: false,
+      );
     }
-    return _preferences;
+    if (colors == null) return _preferences;
+    // A global custom theme owns the reader's five phase-one color tokens too.
+    // Keep the saved reader paper untouched, so leaving the custom theme
+    // restores the user's reader preset and any later reader-only settings.
+    final values = <String, Object?>{
+      'bgType': 0,
+      'bgStr': colors.background.toARGB32(),
+      'bgTypeNight': 0,
+      'bgStrNight': colors.background.toARGB32(),
+      if (_preferences.explicitTextColorFor('') == null)
+        'textColor': colors.text.toARGB32(),
+      if (_preferences.explicitTextColorFor('Night') == null)
+        'textColorNight': colors.text.toARGB32(),
+      'textAccentColor': colors.accent.toARGB32(),
+      'textAccentColorNight': colors.accent.toARGB32(),
+      if (_preferences.explicitTextColorFor('') == null)
+        'titleColor': colors.text.toARGB32(),
+      if (_preferences.explicitTextColorFor('Night') == null)
+        'titleColorNight': colors.text.toARGB32(),
+    };
+    return _preferences.copyWith(
+      themePreset: _effectivePreset,
+      style: _preferences.style.update(values),
+      customBackgroundColor: colors.background.toARGB32(),
+      useCustomImage: false,
+    );
   }
 
-  /// 原生层（MainActivity.dispatchKeyEvent）拦截到音量键后回调：仅在阅读页
-  /// 当前路由、未显示控制栏、已开启音量键翻页、且为分页模式时翻页。
+  /// 原生层（MainActivity.dispatchKeyEvent）拦截到音量键或自定义翻页键后回调：
+  /// 仅在阅读页当前路由、未显示控制栏、已开启音量键或自定义键码翻页时触发；
+  /// 分页模式与滚动模式均支持。
   void _onVolumeKey(int direction) {
     if (!mounted ||
         !_routeCurrent ||
         _controlsVisible ||
-        !_preferences.volumeKeyTurn ||
-        !_paged) {
+        !(_preferences.volumeKeyTurn ||
+            _menuSettings.strings('prevKeyCodes').isNotEmpty ||
+            _menuSettings.strings('nextKeyCodes').isNotEmpty)) {
       return;
     }
+    _closeSelectionBar(clearSelection: true);
+    _clearLocationHighlight();
     _takeOverListening();
-    _stopAutoTurn();
-    unawaited(_turnPage(direction));
+    _pauseAutoTurn();
+    unawaited(_turnPage(direction, fromKey: true));
   }
 
-  /// 根据当前状态同步原生是否拦截音量键：仅当阅读页是当前路由、未显示控制栏、
-  /// 已开启音量键翻页、且为分页模式时启用。其余情况放行系统音量。
+  /// 根据当前状态同步原生是否拦截音量键：当阅读页是当前路由、未显示控制栏、
+  /// 且开启音量键或自定义键码翻页时启用（分页与滚动模式均生效）。
+  /// 其余情况放行系统音量。
   void _syncVolumeKeyEnabled() {
     unawaited(
       VolumeKeyService.instance.setEnabled(
         _routeCurrent &&
-            _preferences.volumeKeyTurn &&
-            !_controlsVisible &&
-            _paged,
+            (_preferences.volumeKeyTurn ||
+                _menuSettings.strings('prevKeyCodes').isNotEmpty ||
+                _menuSettings.strings('nextKeyCodes').isNotEmpty) &&
+            !_controlsVisible,
+        volumeKeys: _preferences.volumeKeyTurn,
+        longPress: _menuSettings.flag('keyPageOnLongPress'),
+        previousKeys: _menuSettings
+            .strings('prevKeyCodes')
+            .map(int.tryParse)
+            .whereType<int>()
+            .toList(),
+        nextKeys: _menuSettings
+            .strings('nextKeyCodes')
+            .map(int.tryParse)
+            .whereType<int>()
+            .toList(),
       ),
     );
   }
 
-  void _syncSystemBars() {
+  void _releaseReaderPanelIfCurrent() {
+    if (!mounted || !_readerPanelOpen) return;
+    if (_routeCurrent) {
+      _readerPanelOpen = false;
+      _syncDesktopShell();
+      _syncSystemBars();
+    }
+  }
+
+  void _releaseSystemBarsForChildRoute() {
+    _readerPanelOpen = false;
+    _leavingForChildRoute = true;
+    _syncDesktopShell();
+    _syncSystemBars();
+  }
+
+  void _finishChildRouteNavigation() {
+    if (!mounted || !_leavingForChildRoute) return;
+    if (_routeCurrent) {
+      _leavingForChildRoute = false;
+      _syncDesktopShell();
+      _syncSystemBars();
+    }
+  }
+
+  void _syncSystemBars({bool force = false}) {
     if (!_preferencesReady) return;
+    final request = (
+      enabled:
+          !_poppingRoute &&
+          !_leavingForChildRoute &&
+          _deviceActive &&
+          (_routeCurrent || _ideasSheetOpen || _readerPanelOpen) &&
+          _chapters.isNotEmpty,
+      showStatusBar:
+          _preferences.showSystemStatusBar &&
+          !(readerHasConfiguredTips(_preferences.style) &&
+              _preferences.style.integer('headerMode', 2) == 1),
+      showNavigationBar: _preferences.showSystemNavigationBar,
+    );
+    if (!force && request == _lastSystemBarsRequest) return;
+    _lastSystemBarsRequest = request;
+    debugPrint(
+      '[reader-system-bars] apply enabled=${request.enabled} '
+      'status=${request.showStatusBar} navigation=${request.showNavigationBar} '
+      'afterBackground=$force',
+    );
     unawaited(
       _device.setImmersive(
-        _appActive &&
-            (_routeCurrent || _ideasSheetOpen || _readerPanelOpen) &&
-            widget.chapters.isNotEmpty,
-        showStatusBar: _preferences.showSystemStatusBar,
-        showNavigationBar: _preferences.showSystemNavigationBar,
+        request.enabled,
+        showStatusBar: request.showStatusBar,
+        showNavigationBar: request.showNavigationBar,
       ),
     );
   }
@@ -129,9 +250,33 @@ extension _ReaderPagePreferences on _ReaderPageState {
   Future<void> _loadPreferences() async {
     ReaderPreferences preferences;
     try {
-      preferences = await ReaderPreferences.load();
+      preferences = await _loadReaderConfiguration(
+        await ReaderPreferences.load(),
+      );
     } catch (_) {
       preferences = const ReaderPreferences();
+    }
+    if (preferences.useCustomImage) {
+      var imageExists = false;
+      try {
+        imageExists = await ReaderBackgroundStore.instance.exists(
+          preferences.customImagePath,
+        );
+      } catch (_) {
+        imageExists = false;
+      }
+      if (!imageExists) {
+        preferences = preferences.copyWith(
+          useCustomImage: false,
+          clearCustomImagePath: true,
+          clearCustomBackground: true,
+        );
+        try {
+          await preferences.save();
+        } catch (_) {
+          // Still show the previous preset for this reader session.
+        }
+      }
     }
     if (!mounted) return;
     _setState(() {
@@ -143,20 +288,23 @@ extension _ReaderPagePreferences on _ReaderPageState {
     });
     _syncDesktopShell();
     if (_controlsVisible) _loadReaderMenuData();
-    _syncSystemBars();
     _syncVolumeKeyEnabled();
+    _syncEinkRefreshMode();
     await _loadFont(preferences.fontPath);
-    if (mounted && _appActive) unawaited(_refreshDevice());
+    await _loadTitleFont(preferences.style.text('titleFont'));
+    if (!mounted) return;
+    _applyDeviceSettings();
+    if (_deviceActive) unawaited(_refreshDevice());
   }
 
   Future<void> _refreshDevice() async {
-    if (!_preferencesReady || !_appActive || widget.chapters.isEmpty) return;
+    if (!_preferencesReady || !_deviceActive || _chapters.isEmpty) return;
     final generation = ++_deviceGeneration;
     final status = await _device.start(
       followSystem: _preferences.followSystemBrightness,
       brightness: _preferences.brightness,
     );
-    if (!mounted || generation != _deviceGeneration || !_appActive) return;
+    if (!mounted || generation != _deviceGeneration || !_deviceActive) return;
     _setState(() {
       _deviceAvailable = status != null;
       if (status != null) _deviceStatus = status;
@@ -167,7 +315,16 @@ extension _ReaderPagePreferences on _ReaderPageState {
       }, onError: (Object _) {});
     }
     // 进入阅读器即按偏好应用常亮(否则只有动过设置才生效)。
-    unawaited(_device.keepScreenOn(_preferences.keepScreenOn));
+    unawaited(
+      _device.keepScreenOn(
+        _autoRead.isActive ||
+            _menuSettings.integer(
+                  'keep_light',
+                  _preferences.keepScreenOn ? -1 : 0,
+                ) !=
+                0,
+      ),
+    );
   }
 
   Future<void> _loadFont(String path) async {
@@ -203,22 +360,49 @@ extension _ReaderPagePreferences on _ReaderPageState {
     return font;
   }
 
+  Future<ReaderBackgroundImage?> _pickBackgroundImage() async {
+    final image = await _device.pickBackgroundImage();
+    if (image == null) return null;
+    return image;
+  }
+
+  Future<void> _deleteBackgroundImage(String path) async {
+    await _savePreferences();
+    await _device.deleteBackgroundImage(path);
+  }
+
   Future<void> _savePreferences({bool applyKeepScreenOn = true}) async {
     if (applyKeepScreenOn) {
-      unawaited(_device.keepScreenOn(_preferences.keepScreenOn));
+      _syncKeepLight();
+      unawaited(
+        _device.keepScreenOn(
+          _autoRead.isActive ||
+              _menuSettings.integer(
+                    'keep_light',
+                    _preferences.keepScreenOn ? -1 : 0,
+                  ) !=
+                  0,
+        ),
+      );
     }
     if (!_preferencesReady || !_preferencesDirty) return;
     final snapshot = _preferences;
     _preferencesDirty = false;
     try {
       await snapshot.save();
+      await ReaderStyleStore.instance.saveForBook(widget.bookId, snapshot);
     } catch (_) {
       _preferencesDirty = true;
       if (mounted) _showMessage('设置保存失败，请重试');
     }
   }
 
-  void _showMessage(String message) {
+  void _dismissPageBoundaryNotice() {
+    if (_pageBoundaryNotice) _dismissReaderNotice();
+  }
+
+  void _showMessage(String message, {bool pageBoundary = false}) {
+    _pageBoundaryNotice = pageBoundary;
     // Only the solid panel spans the viewport. The enclosing controls Column
     // also contains the right-hand listen/video buttons and their empty space.
     final classic = AppUiScope.isClassic(context);
@@ -236,6 +420,7 @@ extension _ReaderPagePreferences on _ReaderPageState {
         _setState(() {
           _readerToastMessage = null;
           _readerNoticeClassic = null;
+          _pageBoundaryNotice = false;
         });
       });
       return;
@@ -272,6 +457,7 @@ extension _ReaderPagePreferences on _ReaderPageState {
         if (identical(_readerNotice, notice)) {
           _readerNotice = null;
           _readerNoticeClassic = null;
+          _pageBoundaryNotice = false;
         }
       }),
     );
@@ -288,6 +474,7 @@ extension _ReaderPagePreferences on _ReaderPageState {
     _readerToastImmediateDismiss = true;
     _readerToastMessage = null;
     _readerNoticeClassic = null;
+    _pageBoundaryNotice = false;
     if (hadToast && mounted) {
       // didChangeDependencies is also a caller. Its own rebuild already
       // schedules this element; setState here only marks the changed overlay.
@@ -316,7 +503,14 @@ extension _ReaderPagePreferences on _ReaderPageState {
   }
 
   void _toggleControls() {
-    _stopAutoTurn();
+    if (_desktopImmersive) {
+      _showDesktopExitHint();
+      return;
+    }
+    if (_autoRead.isActive && !_controlsVisible) {
+      unawaited(_showAutoReadSheet());
+      return;
+    }
     if (!_controlsVisible) {
       ScaffoldMessenger.of(context).hideCurrentSnackBar();
     }
@@ -325,6 +519,7 @@ extension _ReaderPagePreferences on _ReaderPageState {
   }
 
   void _setControlsVisible(bool visible) {
+    if (visible) _pauseAutoTurn();
     if (visible != _controlsVisible) _dismissReaderNotice();
     if (!visible) {
       _cancelVideoOpen();
@@ -339,6 +534,7 @@ extension _ReaderPagePreferences on _ReaderPageState {
       unawaited(_chrome.reverse());
     }
     _syncVolumeKeyEnabled();
+    if (!visible) _resumeAutoReadAfterMenu();
   }
 
   /// 点击区域九宫格分发：按点按位置取九宫格动作执行。
@@ -367,59 +563,146 @@ extension _ReaderPagePreferences on _ReaderPageState {
         unawaited(_next());
       case ReaderTapZoneAction.toc:
         unawaited(_showDirectory());
+      case ReaderTapZoneAction.bookmark:
+        unawaited(_addCurrentBookmark());
+      case ReaderTapZoneAction.editContent:
+        unawaited(_editReaderContent());
+      case ReaderTapZoneAction.toggleReplacement:
+        unawaited(
+          ReaderStyleStore.instance
+              .updateBook(widget.bookId, {
+                'useReplaceRule': !ReaderStyleStore.instance
+                    .book(widget.bookId)
+                    .flag('useReplaceRule', true),
+              })
+              .then((_) => _reloadReaderContentSettings()),
+        );
+      case ReaderTapZoneAction.search:
+        unawaited(_showFullSearch());
+      case ReaderTapZoneAction.syncProgress:
+        unawaited(
+          _persistProgress().then((_) {
+            if (mounted) _showMessage('阅读进度已保存');
+          }),
+        );
+      case ReaderTapZoneAction.toggleNarration:
+        if (!AudioPlaybackScope.togglePlayback(context, widget.bookId)) {
+          unawaited(_openListening());
+        }
+      case ReaderTapZoneAction.previousParagraph:
+        unawaited(_readerNarrationParagraph(-1));
+      case ReaderTapZoneAction.nextParagraph:
+        unawaited(_readerNarrationParagraph(1));
     }
   }
 
-  void _previewPreferences(ReaderPreferences preferences) {
+  void _previewPreferences(
+    ReaderPreferences preferences, {
+    bool desktopFontChange = false,
+  }) {
     if (!preferences.showVideoButton ||
         preferences.videoChapterSync != _preferences.videoChapterSync) {
       _cancelVideoOpen();
     }
-    if (!_settingsPreviewActive) {
-      _captureScrollProgress(updateTextOffset: true);
-    } else if (_settingsPreviewSourceOffset case final source?) {
-      _textOffset =
-          _chapterLayout?.displayOffsetForSource(source) ?? _textOffset;
+    // Each reflow rounds to a line boundary. Reusing the original source
+    // offset avoids walking up the text on successive zoom in/out cycles.
+    final layout = _chapterLayout;
+    final anchor = _desktopFontAnchor;
+    if (desktopFontChange && !_paged && !_nativeEpub && layout != null) {
+      if (anchor != null && anchor.generation == _loadGeneration) {
+        _textOffset = layout.displayOffsetForSource(anchor.source);
+      } else {
+        _captureScrollProgress(updateTextOffset: true);
+        _desktopFontAnchor = (
+          generation: _loadGeneration,
+          source: layout.sourceOffsetForDisplay(_textOffset),
+        );
+      }
+    } else {
+      _desktopFontAnchor = null;
+      if (!_settingsPreviewActive) {
+        _captureScrollProgress(updateTextOffset: true);
+      } else if (_settingsPreviewSourceOffset case final source?) {
+        _textOffset = layout?.displayOffsetForSource(source) ?? _textOffset;
+      }
     }
     _preferencesDirty = true;
+    final titleFontChanged =
+        preferences.style.text('titleFont') !=
+        _preferences.style.text('titleFont');
     final fontChanged = preferences.fontPath != _preferences.fontPath;
     final intervalChanged =
         preferences.einkRefreshInterval != _preferences.einkRefreshInterval;
+    final refreshModeChanged =
+        preferences.einkRefreshMode != _preferences.einkRefreshMode;
     final joinChanged =
         preferences.scrollChapterMode != _preferences.scrollChapterMode;
+    final commentsChanged =
+        preferences.showParagraphBubbles != _preferences.showParagraphBubbles;
+    final autoReadModeChanged =
+        preferences.autoReadPageMode != _preferences.autoReadPageMode;
+    if (autoReadModeChanged) _resetAutoRead();
     _setState(() {
       if (joinChanged) _chapterLayout = null;
       _preferences = preferences.normalized();
       if (_preferences.themePreset != ReaderThemePreset.dark) {
         _dayTheme = _preferences.themePreset;
       }
-      // 刷新间隔改变时清零计数，避免沿用旧阈值导致久不刷新或立刻刷新。
-      if (intervalChanged) _einkPageCounter = 0;
+      // 刷新间隔或刷新模式改变时清零计数，避免沿用旧阈值导致久不刷新或立刻刷新。
+      if (intervalChanged || refreshModeChanged) _einkPageCounter = 0;
+      if (commentsChanged && !_preferences.showParagraphBubbles) {
+        // 段评开关关闭：丢掉已加载段评和预取缓存，加载/预取/重排分支随开关跳过。
+        _ideas = ChapterIdeas.empty;
+        _pendingTurnIdeas = null;
+        _ideasCache.clear();
+        ++_ideasRevision;
+      }
     });
+    _autoRead.secondsPerPage = _preferences.autoTurnSeconds;
     _syncDesktopShell();
     _syncSystemBars();
     _syncVolumeKeyEnabled();
-    unawaited(_device.keepScreenOn(_preferences.keepScreenOn));
+    _syncEinkRefreshMode();
+    unawaited(
+      _device.keepScreenOn(
+        _autoRead.isActive ||
+            _menuSettings.integer(
+                  'keep_light',
+                  _preferences.keepScreenOn ? -1 : 0,
+                ) !=
+                0,
+      ),
+    );
     if (fontChanged) unawaited(_loadFont(preferences.fontPath));
+    if (titleFontChanged) {
+      unawaited(_loadTitleFont(preferences.style.text('titleFont')));
+    }
+    if (commentsChanged && _preferences.showParagraphBubbles) {
+      // Re-enabled: the ideas were dropped on the way off, fetch them again.
+      unawaited(_loadIdeas(_chapter, _loadGeneration));
+    }
     if (_controlsVisible) unawaited(_loadVideoMatch());
   }
 
   Future<void> _showTextReplacement() async {
-    _readerPanelOpen = false;
-    _syncDesktopShell();
-    _syncSystemBars();
-    await Navigator.push<void>(
-      context,
-      MaterialPageRoute(
-        builder: (_) => TextReplacementPage(store: _replacementStore),
-      ),
-    );
+    _pauseAutoTurn();
+    _releaseSystemBarsForChildRoute();
+    try {
+      await Navigator.push<void>(
+        context,
+        MaterialPageRoute(
+          builder: (_) => TextReplacementPage(store: _replacementStore),
+        ),
+      );
+    } finally {
+      _finishChildRouteNavigation();
+    }
   }
 
   Future<void> _showAppearanceSettings({
     ReaderSettingsSection section = ReaderSettingsSection.all,
   }) async {
-    _stopAutoTurn();
+    _pauseAutoTurn();
     _readerPanelOpen = true;
     // The reader's own overlays retain its brightness and system-bar policy.
     // Navigation to a different page still releases that ownership.
@@ -429,18 +712,45 @@ extension _ReaderPagePreferences on _ReaderPageState {
         initialValue: _preferences,
         onChanged: _previewPreferences,
         onPickFont: _pickFont,
+        onPickBackgroundImage: _pickBackgroundImage,
+        onDeleteBackgroundImage: _deleteBackgroundImage,
         deviceAvailable: _deviceAvailable,
         systemBrightness: _deviceStatus.systemBrightness,
         onBrightness: _changeBrightness,
         onBrightnessEnd: () => unawaited(_savePreferences()),
+        autoRotate: _menuSettings.autoRotate,
+        onAutoRotateChanged: ReaderDevice.supportsOrientation
+            ? (enabled) =>
+                  _changeMenuSettings(_menuSettings.withAutoRotate(enabled))
+            : null,
         onFollowSystem: _followSystemBrightness,
-        autoTurnActive: _autoTurnTimer != null,
-        onAutoTurn: _toggleAutoTurn,
+        autoTurnActive: _autoRead.isActive,
+        onRoute: _trackAutoReadPanelRoute,
+        onAutoTurn: () => unawaited(_manageAutoReadFromSettings()),
         einkOverride: einkModeNotifier.value,
         oledOverride: oledActive(),
         onTextReplacement: _showTextReplacement,
-        onListeningSource: () => unawaited(_openListening()),
+        onListeningSource: _supportsReaderListening
+            ? () => unawaited(_openListening(chooseSource: true))
+            : null,
         initialSection: section,
+        onPresets: () => unawaited(
+          showReaderPresetsSheet(
+            context,
+            bookId: widget.bookId,
+            preferences: _preferences,
+            onChanged: _previewPreferences,
+          ),
+        ),
+        onAdvanced: () => unawaited(
+          showReaderAdvancedStyleSheet(
+            context,
+            preferences: _preferences,
+            onChanged: _previewPreferences,
+            onPickImage: _pickBackgroundImage,
+            onPickFont: _pickFont,
+          ),
+        ),
         onPreviewChanged: _setSettingsPreview,
         onMarks: AppUiScope.isClassic(context)
             ? null
@@ -449,6 +759,7 @@ extension _ReaderPagePreferences on _ReaderPageState {
     } finally {
       if (mounted) {
         _setSettingsPreview(false);
+        _releaseReaderPanelIfCurrent();
         // didChangeDependencies releases panel ownership after reverse motion.
         _maybeEinkRefresh();
         await _savePreferences();
@@ -479,7 +790,10 @@ extension _ReaderPagePreferences on _ReaderPageState {
         return;
       }
       _settingsPreviewSourceOffset = null;
-      _captureScrollProgress(updateTextOffset: true);
+      // A cached layout may already be installed while the scroll controller
+      // still holds pixels from the previous font size. Keep the text anchor
+      // from the preview and let the pending restore save it after the jump.
+      if (!_progressReady || _layoutInTransition) return;
       unawaited(_persistProgress());
     });
     WidgetsBinding.instance.ensureVisualUpdate();
@@ -519,73 +833,38 @@ extension _ReaderPagePreferences on _ReaderPageState {
     unawaited(_savePreferences());
   }
 
-  Future<void> _showDirectory() async {
-    if (AppUiScope.isClassic(context)) return _showClassicBookPanel();
+  Future<void> _showCache() async {
+    _pauseAutoTurn();
     _readerPanelOpen = true;
     _setControlsVisible(false);
-    Set<String> cachedIds = {};
+    final preset = _effectivePreset;
     try {
-      cachedIds = await _diskCache.cachedChapterIds(widget.bookId);
-    } catch (_) {}
-    var aiStatuses = const <AiChapterCheckStatus>[];
-    try {
-      final controller = AiReadingController.instance;
-      if (controller.isReady) {
-        aiStatuses = await controller.chapterStatuses(widget.bookId);
-      }
-    } catch (_) {
-      // AI storage may still be opening (or unavailable in a test); the
-      // directory is still usable and live statuses keep updating.
+      await showModalBottomSheet<void>(
+        context: context,
+        isScrollControlled: true,
+        useSafeArea: true,
+        backgroundColor: Colors.transparent,
+        clipBehavior: Clip.antiAlias,
+        shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+        ),
+        builder: (context) => RawSystemInsets(
+          child: ChapterCacheSheet(
+            book: _cachedBook,
+            readingOrder: _chapters,
+            currentIndex: _index,
+            cache: _diskCache,
+            loader: _fetchChapter,
+            onContentAvailable: _onChapterContentAvailable,
+            shell: ChapterCacheShell.reader,
+            readerPreset: preset,
+          ),
+        ),
+      );
+    } finally {
+      _releaseReaderPanelIfCurrent();
+      _tocCachedIdsFuture = null;
+      if (mounted) _setState(() {});
     }
-    if (!mounted) return;
-    final preset = _effectivePreset;
-    final selected = await showModalBottomSheet<int>(
-      context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
-      backgroundColor: Colors.transparent,
-      clipBehavior: Clip.antiAlias,
-      // 与 ReaderSettingsSheetFrame 的顶部圆角一致，只用于裁掉越界内容。
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
-      ),
-      builder: (context) => ReaderDirectorySheet(
-        chapters: widget.chapters,
-        currentIndex: _index,
-        cachedIds: cachedIds,
-        bookId: widget.bookId,
-        aiStatuses: aiStatuses,
-        aiController: AiReadingController.instance,
-        preset: preset,
-      ),
-    );
-    // 墨水屏：目录关闭后刷一次（选了章节时切章本身也会刷一次，不叠加也无妨）。
-    _maybeEinkRefresh();
-    if (selected != null && mounted) await _jumpToChapter(selected);
-  }
-
-  Future<void> _showCache() {
-    _readerPanelOpen = true;
-    _setControlsVisible(false);
-    final preset = _effectivePreset;
-    return showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
-      backgroundColor: Colors.transparent,
-      clipBehavior: Clip.antiAlias,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
-      ),
-      builder: (context) => ChapterCacheSheet(
-        book: _cachedBook,
-        currentIndex: _index,
-        cache: _diskCache,
-        loader: _fetchChapter,
-        onContentAvailable: _onChapterContentAvailable,
-        shell: ChapterCacheShell.reader,
-        readerPreset: preset,
-      ),
-    );
   }
 }

@@ -8,6 +8,53 @@ import 'package:fqapp/services/api_client.dart';
 import 'package:fqapp/services/chapter_text_formatter.dart';
 
 void main() {
+  test('table cache round trip keeps every cell and header row', () {
+    final content = parseChapterContent(
+      '<p>之前</p><table><tr><th>A</th><th>B</th></tr>'
+      '<tr><td>&lt;code&gt;</td><td>second</td></tr></table>'
+      '<pre>  a\n\n  b</pre><p>之后</p>',
+    );
+    final restored = ChapterContent.fromCacheText(content.toCacheText());
+    final table = restored.blocks[1] as ChapterTableBlock;
+    expect(table.rows, [
+      ['A', 'B'],
+      ['<code>', 'second'],
+    ]);
+    expect(table.headerRows, {0});
+    expect((restored.blocks[2] as ChapterCodeBlock).text, '  a\n\n  b');
+    expect(
+      restored.blocks.map((b) => b.runtimeType),
+      content.blocks.map((b) => b.runtimeType),
+    );
+  });
+
+  test('code cache preserves every whitespace character and upgrades v2', () {
+    final content = parseChapterContent('<pre><code>a\n\n  b\n</code></pre>');
+    final cache = content.toCacheText();
+    expect(cache, startsWith('\u001efqapp:chapter:3\n'));
+    final restored = ChapterContent.fromCacheText(cache);
+    expect((restored.blocks.single as ChapterCodeBlock).text, 'a\n\n  b\n');
+    expect(restored.blockTypesChecked, isTrue);
+    final old = ChapterContent.fromCacheText(
+      '\u001efqapp:chapter:2\n${jsonEncode({
+        'version': 2,
+        'illustrationsChecked': true,
+        'legacyText': '正文',
+        'blocks': [
+          {'type': 'text', 'text': '正文'},
+          {'type': 'image', 'url': 'https://images.test/a'},
+        ],
+      })}',
+    );
+    expect(old.blocks, hasLength(2));
+    expect(old.blockTypesChecked, isFalse);
+    expect(old.needsRefresh(), isTrue);
+    expect(
+      ChapterContent.fromCacheText(old.toCacheText()).blockTypesChecked,
+      isFalse,
+    );
+  });
+
   test('Fanqie picture groups keep images, dimensions, captions and order', () {
     final content = parseChapterContent(
       '<p>正文前半段。</p>'
@@ -164,7 +211,7 @@ void main() {
       );
       expect(
         () => ChapterContent.fromCacheText(
-          encoded.replaceFirst('"version":2', '"version":99'),
+          encoded.replaceFirst('"version":3', '"version":99'),
         ),
         throwsFormatException,
       );
@@ -269,6 +316,35 @@ void main() {
       },
     );
   }
+
+  test(
+    'API downloads skip the legacy text fallback and keep the real error',
+    () async {
+      final paths = <String>[];
+      final api = ApiClient(
+        baseUrl: 'http://backend.test',
+        client: MockClient((request) async {
+          paths.add(request.url.path);
+          return _json({
+            'code': 500,
+            'message': 'upstream unavailable',
+          }, status: 500);
+        }),
+      );
+      await expectLater(
+        api.chapterContent('chapter', allowPlainTextFallback: false),
+        throwsA(
+          isA<ApiException>().having(
+            (error) => error.message,
+            'message',
+            'upstream unavailable',
+          ),
+        ),
+      );
+      // The empty legacy route must never be attempted for a download.
+      expect(paths, ['/api/v1/chapters/chapter/novel']);
+    },
+  );
 
   test('API image-only chapters do not fall back to the text source', () async {
     var count = 0;
@@ -403,6 +479,8 @@ List<String> _sequence(ChapterContent content) => [
     switch (block) {
       ChapterParagraph() => block.text,
       ChapterImage() => 'image',
+      ChapterCodeBlock() => block.text,
+      ChapterTableBlock() => 'table',
     },
 ];
 

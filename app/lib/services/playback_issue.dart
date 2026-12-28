@@ -5,6 +5,7 @@ import 'package:http/http.dart' as http;
 
 import 'api_client.dart';
 import 'native_player.dart';
+import 'desktop_platform.dart' show isWindowsDesktop;
 
 /// User-facing explanations only. Raw exceptions can contain signed video URLs
 /// or backend response bodies and must never become the on-screen message.
@@ -26,14 +27,63 @@ enum PlaybackIssue {
 
   const PlaybackIssue(this.title, this.message);
 
-  /// Rust 核心编码门的拒绝文案（`rust/src/endpoints/video.rs` 的
-  /// `VideoSourceResolution::CodecRejected` 分支）：上游这一集只给了 bytevc2，
+  /// Returns copy specific to a retained Media3 error code.
+  ///
+  /// [duringPlayback] means a frame was already shown, which distinguishes a
+  /// playback-time decoding failure from a format that failed preparation.
+  String titleFor({int? errorCode, bool duringPlayback = false}) {
+    if (this != decoding) return title;
+    if (errorCode == 4003 && duringPlayback) return '播放中断（解码异常）';
+    return switch (errorCode) {
+      2003 => '视频内容异常',
+      3001 => '视频文件损坏',
+      3002 => '播放清单损坏',
+      3003 => '视频容器不受支持',
+      3004 => '播放清单不受支持',
+      4001 => '解码器初始化失败',
+      4002 => '解码器查询失败',
+      4004 => '设备解码能力不足',
+      4005 || 5400106 => '视频格式不受支持',
+      4006 => '解码器资源被占用',
+      _ => title,
+    };
+  }
+
+  String messageFor({int? errorCode, bool duringPlayback = false}) {
+    if (this != decoding) return message;
+    if (errorCode == 4003 && duringPlayback) {
+      return '播放过程中解码器发生异常，请重试或切换其他剧集。';
+    }
+    return switch (errorCode) {
+      2003 => '播放服务返回的内容不是有效视频，请稍后重试，或切换其他剧集。',
+      3001 => '视频容器数据异常，无法继续播放，请切换其他剧集。',
+      3002 => '播放清单数据异常，无法继续播放，请稍后重试或切换其他剧集。',
+      3003 => '当前播放器不支持这个视频的容器格式，请切换其他剧集。',
+      3004 => '当前播放器不支持这个播放清单格式，请切换其他剧集。',
+      4001 => '无法启动视频解码器，请重试，或切换其他剧集。',
+      4002 => '无法确认设备是否支持当前视频格式，请重试，或切换其他剧集。',
+      4004 => '当前视频超出了设备的解码能力，请切换其他剧集。',
+      4005 || 5400106 => '视频格式可能不受支持，可以重试或切换其他剧集。',
+      4006 => '视频解码资源被系统回收或正被其他应用占用，请关闭其他播放后重试，或切换其他剧集。',
+      _ => message,
+    };
+  }
+
+  /// 预编译核心编码门的拒绝文案：上游这一集只给了 bytevc2，
   /// 没有可解码的版本。它和普通 500 同状态码，只能按文案区分；
   /// `test/rust_host_integration_test.dart` 钉住了两侧一致。
   static const unsupportedCodecError = '该视频暂不支持播放';
 
   /// 结论是确定的：换地址、换档位重试都拿不到能解码的流。
   bool get retryable => this != unsupportedCodec;
+
+  /// A Windows decoder failure before the first frame can use the existing
+  /// silent retry to ask VOD for a different codec. Network errors cannot.
+  static bool needsCodecFallback(Object error) =>
+      isWindowsDesktop &&
+      error is NativePlaybackException &&
+      error.isVideoDecoderError &&
+      fromError(error) == decoding;
 
   static PlaybackIssue fromError(Object error) {
     if (error is ApiException && error.message == unsupportedCodecError) {
@@ -52,7 +102,7 @@ enum PlaybackIssue {
         2001 => network, // IO_NETWORK_CONNECTION_FAILED
         2002 => timeout, // IO_NETWORK_CONNECTION_TIMEOUT
         2004 || 2005 => unavailable, // HTTP status / missing file
-        2003 || >= 3001 && <= 3004 || >= 4001 && <= 4005 => decoding,
+        2003 || >= 3001 && <= 3004 || >= 4001 && <= 4006 => decoding,
         5400106 => decoding, // AVPlayer: unsupported format
         _ => unknown,
       };

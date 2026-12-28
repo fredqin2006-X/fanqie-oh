@@ -10,9 +10,52 @@ bool resolveFanqieChapter(Map<String, dynamic> record, List<Chapter> chapters) {
   final index = chapters.indexWhere((c) => c.itemId == chapterId);
   if (index < 0) return false;
   record['episode'] = index;
+  record['chapterCount'] = chapters.length;
   record['progress'] = index / chapters.length;
   record['ep'] = '第 ${index + 1} 章';
   return true;
+}
+
+class FanqieShelfCoverage {
+  const FanqieShelfCoverage({
+    required this.expected,
+    required this.received,
+    required this.problem,
+  });
+
+  final int? expected;
+  final int received;
+  final String? problem;
+
+  Map<String, dynamic> toJson() => {
+    'expected': ?expected,
+    'received': received,
+    'problem': ?problem,
+  };
+
+  static FanqieShelfCoverage? fromJson(Object? value) {
+    if (value is! Map || value['received'] is! int) return null;
+    return FanqieShelfCoverage(
+      expected: value['expected'] as int?,
+      received: value['received'] as int,
+      problem: value['problem'] as String?,
+    );
+  }
+
+  bool get verified => expected == received && problem == null;
+  bool get incomplete => problem != null || (expected != null && !verified);
+  bool get unverified => !verified && !incomplete;
+
+  String get message {
+    final counts = expected == null
+        ? '上游未提供总数，实收 $received 本'
+        : '应有 $expected 本，实收 $received 本';
+    if (verified) return '书架对账一致：$counts。';
+    if (incomplete) {
+      return '书架未导入：$counts。${problem ?? '数量不一致'}，请重新采集。';
+    }
+    return '书架无法核对：$counts，可能不完整。';
+  }
 }
 
 class FanqieLibraryImport {
@@ -24,31 +67,152 @@ class FanqieLibraryImport {
   // Folder ids map to names; books map to a folder id or `name:<folder>`.
   final Map<String, String> _folderNames = {};
   final Map<String, String> _bookFolders = {};
+  final Set<String> _activeShelfIds = {};
+  final Map<String, int> _pendingPages = {};
+  int? _expected;
+  String? _shelfProblem;
   bool _hasShelfSource = false;
   bool _shelfSourceFailed = false;
+  bool _observedShelf = false;
   int received = 0;
   int failed = 0;
+  int incomplete = 0;
   int skipped = 0;
 
-  static bool _isShelfResource(Object? resource) =>
+  static bool isShelfResource(Object? resource) =>
       resource == 'shelf_list' ||
       resource == 'shelf_info' ||
+      resource == 'folder_list' ||
       resource == 'folder_detail';
 
   static bool _isDeleted(Map raw) =>
-      raw['is_delete'] == true || raw['is_delete'] == 1;
+      raw['is_delete'] == true ||
+      raw['is_delete'] == 1 ||
+      raw['is_delete'] == '1';
+
+  FanqieShelfCoverage get shelfCoverage => FanqieShelfCoverage(
+    expected: _expected,
+    received: _activeShelfIds.length,
+    problem: _shelfProblem ?? (_pendingPages.isNotEmpty ? '书架分页未完成' : null),
+  );
+
+  FanqieShelfCoverage? get observedCoverage =>
+      _observedShelf ? shelfCoverage : null;
+
+  void markShelfIncomplete(String reason) => _shelfProblem ??= reason;
+
+  void _recordExpected(int total) {
+    if (_expected != null && _expected != total) {
+      _shelfProblem ??= '上游书架总数发生变化';
+    } else {
+      _expected = total;
+    }
+  }
+
+  static int? _listCount(Map data) {
+    for (final field in [
+      'book_shelf_info_all',
+      'book_shelf_info',
+      'book_list',
+      'data_list',
+    ]) {
+      final value = data[field];
+      if (value is List) return value.length;
+    }
+    return null;
+  }
+
+  void _observePage(Map<String, dynamic> source, dynamic data) {
+    final resource = source['resource'];
+    final snapshot = resource == 'shelf_list' || resource == 'shelf_info';
+    if (data is! Map) {
+      if (data is! List) _shelfProblem ??= '书架响应缺少数据';
+      return;
+    }
+    final key = '$resource:${source['folderId'] ?? ''}';
+    final offset = int.tryParse('${source['offset'] ?? 0}');
+    if ((_pendingPages.remove(key) ?? 0) != offset) {
+      markShelfIncomplete('书架分页不连续');
+    }
+    final more = data['has_more'];
+    final all = data['is_all'];
+    if ((more != null && more is! bool) || (all != null && all is! bool)) {
+      markShelfIncomplete('书架分页标记无效');
+    } else if (more == true || all == false) {
+      final next = int.tryParse('${data['next_offset']}');
+      if (more == false ||
+          next == null ||
+          offset == null ||
+          next <= offset ||
+          next > 100000) {
+        markShelfIncomplete('书架分页未完成，缺少有效的下一页');
+      } else {
+        _pendingPages[key] = next;
+      }
+    }
+    if (!snapshot) return;
+    const listFields = [
+      'book_shelf_info_all',
+      'book_shelf_info',
+      'book_list',
+      'data_list',
+    ];
+    final present = listFields.where(data.containsKey).toList();
+    if (present.isNotEmpty && !present.any((field) => data[field] is List)) {
+      markShelfIncomplete('书架响应缺少有效列表');
+    }
+    final listCount = _listCount(data);
+    final snapshotLimit = source['snapshotLimit'];
+    if (snapshotLimit is int &&
+        snapshotLimit > 0 &&
+        listCount != null &&
+        listCount < snapshotLimit &&
+        more != true &&
+        all != false) {
+      // A snapshot shorter than the requested upstream count bound proves no
+      // further rows exist even though this endpoint omits an explicit total.
+      _recordExpected(listCount);
+    }
+    for (final field in ['total_count', 'total']) {
+      if (!data.containsKey(field)) continue;
+      final total = int.tryParse('${data[field]}');
+      if (total == null || total < 0) {
+        _shelfProblem ??= '书架总数无效';
+      } else {
+        _recordExpected(total);
+      }
+    }
+  }
 
   void addSource(Map<String, dynamic> source) {
     final resource = source['resource'];
-    if (source['status'] != 'received') {
+    final status = source['status'];
+    final shelf = isShelfResource(resource);
+    if (shelf) _observedShelf = true;
+    if (status == 'received') {
+      received++;
+    } else if (status == 'incomplete') {
+      // 采集层已判定这一来源没有走完（分页中断、分页标记缺失或达到上限）。
+      // 已收到的条目仍可供历史导入使用，但书架不能被当作完整快照。
+      incomplete++;
+      if (shelf) {
+        _shelfSourceFailed = true;
+        _shelfProblem ??= '书架分页未完成';
+      }
+    } else {
       failed++;
-      if (_isShelfResource(resource)) _shelfSourceFailed = true;
+      if (shelf) {
+        _shelfSourceFailed = true;
+        _shelfProblem ??= '书架接口读取失败';
+      }
       return;
     }
-    received++;
     final payload = source['payload'];
     if (payload is! Map || !const [0, '0'].contains(payload['code'])) {
-      if (_isShelfResource(resource)) _shelfSourceFailed = true;
+      if (shelf) {
+        _shelfSourceFailed = true;
+        _shelfProblem ??= status == 'incomplete' ? '书架分页未完成' : '书架接口响应无效';
+      }
       return;
     }
     final data = payload['data'];
@@ -68,7 +232,8 @@ class FanqieLibraryImport {
         final time = _time(raw);
         if (time > (record['time'] as int)) record['time'] = time;
       }
-    } else if (resource == 'folder_list') {
+    } else if (shelf) {
+      _observePage(source, data);
       void names(dynamic value, int depth) {
         if (depth > 32) return;
         if (value is List) {
@@ -83,8 +248,10 @@ class FanqieLibraryImport {
         }
       }
 
-      names(data, 0);
-    } else if (_isShelfResource(resource)) {
+      if (resource == 'folder_list') {
+        names(data, 0);
+        return;
+      }
       _hasShelfSource = true;
       void visit(dynamic value, String? folder) {
         if (value is List) {
@@ -92,16 +259,25 @@ class FanqieLibraryImport {
             visit(item, folder);
           }
         } else if (value is Map) {
-          if (value.containsKey('book_type') && value['book_type'] != null) {
-            if (!_novel(value) || _isDeleted(value)) {
+          final id = _id(value['book_id_str']) ?? _id(value['book_id']);
+          if (value.containsKey('book_type') ||
+              value.containsKey('book_id') ||
+              value.containsKey('book_id_str')) {
+            if (id == null || int.tryParse('${value['book_type']}') == null) {
               skipped++;
-              if (_novel(value) && _isDeleted(value)) {
-                final id = _id(value['book_id_str']) ?? _id(value['book_id']);
-                if (id != null) {
-                  _deletedShelfIds.add(id);
-                  _shelfIds.remove(id);
-                }
-              }
+              _shelfProblem ??= '书架条目缺少有效 ID 或类型';
+              return;
+            }
+            if (_isDeleted(value)) {
+              skipped++;
+              _deletedShelfIds.add(id);
+              _activeShelfIds.remove(id);
+              _shelfIds.remove(id);
+              return;
+            }
+            if (!_deletedShelfIds.contains(id)) _activeShelfIds.add(id);
+            if (!_novel(value)) {
+              skipped++;
               return;
             }
             // A book record's nested maps/lists are its own fields
@@ -110,7 +286,6 @@ class FanqieLibraryImport {
             // and related books as if the user had shelved them.
             final record = _include(value);
             if (record != null) {
-              final id = record['id'] as String;
               if (!_deletedShelfIds.contains(id)) {
                 _shelfIds.add(id);
                 final bookFolder = _id(value['folder_id']) ?? folder;
@@ -135,7 +310,21 @@ class FanqieLibraryImport {
         }
       }
 
-      visit(data, resource == 'folder_detail' ? _id(source['folderId']) : null);
+      final rootFolder = resource == 'folder_detail'
+          ? _id(source['folderId'])
+          : null;
+      if (resource == 'folder_detail' || data is! Map) {
+        visit(data, rootFolder);
+      } else {
+        for (final name in [
+          'book_shelf_info_all',
+          'book_shelf_info',
+          'book_list',
+          'data_list',
+        ]) {
+          if (data[name] is List) visit(data[name], null);
+        }
+      }
     } else if ((resource == 'progress_list' || resource == 'progress_batch') &&
         data is List) {
       for (final raw in data) {

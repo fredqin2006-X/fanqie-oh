@@ -33,7 +33,8 @@ void main() {
     tester,
   ) async {
     var tocCalls = 0;
-    await tester.pumpWidget(
+    await pumpReaderWidget(
+      tester,
       MaterialApp(
         home: ShuqiDetailPage(
           bookId: '34078',
@@ -67,7 +68,7 @@ void main() {
         ),
       ),
     );
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
 
     // 详情已经拿到，不能因为目录失败而整页报错。
     expect(find.text('忘语'), findsOneWidget);
@@ -77,7 +78,7 @@ void main() {
     expect(find.text('目录未加载'), findsOneWidget);
 
     await tester.tap(find.widgetWithText(OutlinedButton, '重试'));
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
 
     expect(tocCalls, 2);
     expect(find.text('加载失败，请稍后重试'), findsNothing);
@@ -101,7 +102,8 @@ void main() {
         'textOffset': 300,
       },
     );
-    await tester.pumpWidget(
+    await pumpReaderWidget(
+      tester,
       MaterialApp(
         home: ShuqiDetailPage(
           bookId: '34078',
@@ -131,14 +133,15 @@ void main() {
         ),
       ),
     );
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
 
     expect(find.text('继续阅读'), findsOneWidget);
     await tester.tap(find.text('继续阅读'));
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
 
     final reader = tester.widget<ReaderPage>(find.byType(ReaderPage));
     expect(reader.localOnly, isTrue);
+    expect(reader.canRefreshChapter, isTrue);
     expect(
       reader.startIndex,
       1,
@@ -158,16 +161,16 @@ void main() {
     expect(history.seconds, 0);
 
     Navigator.of(tester.element(find.byType(ReaderPage))).pop();
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     expect(find.text('继续阅读'), findsOneWidget);
     await tester.tap(find.byKey(const ValueKey('shuqi-chapter-0')));
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     final selected = tester.widget<ReaderPage>(find.byType(ReaderPage));
     expect(selected.startIndex, 0);
     expect(history.entry!['chapterId'], '2180322');
 
-    await tester.pumpWidget(const SizedBox.shrink());
-    await tester.pumpAndSettle();
+    await pumpReaderWidget(tester, const SizedBox.shrink());
+    await pumpReaderAndSettle(tester);
     expect(history.seconds, 0);
   });
 }

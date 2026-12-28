@@ -82,9 +82,23 @@ class ClassicHomeStreamFooter extends StatelessWidget {
         return Padding(
           padding: EdgeInsets.only(top: 16, bottom: 24 + safeBottom),
           child: Center(
-            child: Text(
-              '加载中...',
-              style: TextStyle(fontSize: 12, height: 1.2, color: color),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                SizedBox(
+                  width: 14,
+                  height: 14,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: color,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Text(
+                  '加载中...',
+                  style: TextStyle(fontSize: 12, height: 1.2, color: color),
+                ),
+              ],
             ),
           ),
         );

@@ -28,7 +28,7 @@ void main() {
       await style.select(AppThemeStyle.classic);
       addTearDown(() async {
         await tester.pumpWidget(const SizedBox.shrink());
-        await tester.pumpAndSettle();
+        await pumpReaderAndSettle(tester);
         await tester.pump(const Duration(seconds: 4));
         tester.view.resetPhysicalSize();
         tester.view.resetDevicePixelRatio();
@@ -37,7 +37,8 @@ void main() {
       const query = '还有7小时08分24秒';
       final lateIdeas = Completer<ChapterIdeas>();
       final chapterText = Completer<String>();
-      await tester.pumpWidget(
+      await pumpReaderWidget(
+        tester,
         AppUiHost(
           store: style,
           home: Builder(
@@ -64,7 +65,7 @@ void main() {
           ),
         ),
       );
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       final spec = tester
           .widget<ReaderPagedView>(find.byType(ReaderPagedView))
           .layout
@@ -106,29 +107,29 @@ void main() {
         ],
       );
       chapterText.complete(source.toCacheText());
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       await tester.tapAt(
         tester
             .getRect(find.byKey(const ValueKey('reader-page-surface')))
             .center,
       );
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       await tester.tap(find.byKey(const ValueKey('reader-classic-more')));
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       await tester.tap(
         find.byKey(const ValueKey('classic-reader-full-search')),
       );
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       await tester.enterText(
         find.byKey(const ValueKey('reader-full-search-field')),
         query,
       );
       await tester.pump(const Duration(milliseconds: 350));
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       await tester.tap(
         find.byKey(const ValueKey('reader-full-search-result-1-0')),
       );
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
 
       ReaderPagedView pager() =>
           tester.widget<ReaderPagedView>(find.byType(ReaderPagedView));
@@ -151,7 +152,7 @@ void main() {
           ],
         ),
       );
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       final finalPager = pager();
       final targetPage = finalPager.layout.pageForOffset(start);
       expect(finalPager.layout, isNot(same(initial.layout)));
@@ -177,15 +178,23 @@ void main() {
       expect(
         state().currentPage,
         targetPage,
-        reason: 'The exact anchor outlives its temporary highlight.',
+        reason: 'The exact anchor stays locked on the search hit.',
+      );
+      expect(
+        pager().selection?.start,
+        start,
+        reason: 'Active search sessions keep the hit highlight until closed.',
       );
       unawaited(state().turnPage(1));
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(
         state().currentPage,
         targetPage + 1,
         reason: 'A user turn still takes over navigation.',
       );
+      expect(pager().selection?.start, start);
+      await tester.tap(find.byKey(const ValueKey('reader-search-close')));
+      await pumpReaderAndSettle(tester);
       expect(pager().selection, isNull);
       expect(tester.takeException(), isNull);
     },

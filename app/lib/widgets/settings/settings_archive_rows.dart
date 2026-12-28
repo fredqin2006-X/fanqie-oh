@@ -27,6 +27,7 @@ import '../home/home_design.dart';
 import '../wenku/wenku_ui.dart';
 import 'classic_settings_icons.dart';
 import 'settings_widgets.dart';
+import 'settings_presentation.dart';
 
 /// Upstream `ContentPanel` with the settings-section dividers between rows.
 class SettingsPanel extends StatelessWidget {
@@ -98,6 +99,24 @@ class SettingsToggleRow extends StatelessWidget {
         ),
       );
     }
+    if (SettingsPresentation.of(context)) {
+      return JellyTapSurface(
+        onTap: change == null ? null : () => change(!value),
+        child: SettingsRow(
+          icon: settingsPresentationIcon(title, icon),
+          title: title,
+          subtitle: description,
+          showChevron: false,
+          trailing: GlassControls.toggle(
+            context,
+            value: value,
+            optimistic: optimistic,
+            semanticLabel: title,
+            onChanged: onChanged,
+          ),
+        ),
+      );
+    }
     return JellyTapSurface(
       onTap: change == null ? null : () => change(!value),
       child: Column(
@@ -135,66 +154,6 @@ class SettingsToggleRow extends StatelessWidget {
             ),
           ),
         ],
-      ),
-    );
-  }
-}
-
-/// Upstream `low_performance_page.dart` `_option`: the same switch row without
-/// a leading icon, for options inside a page-local panel.
-class SettingsOptionRow extends StatelessWidget {
-  const SettingsOptionRow({
-    super.key,
-    required this.title,
-    required this.description,
-    required this.value,
-    required this.onChanged,
-  });
-
-  final String title;
-  final String description;
-  final bool value;
-  final FutureOr<void> Function(bool)? onChanged;
-
-  @override
-  Widget build(BuildContext context) {
-    final change = onChanged;
-    return JellyTapSurface(
-      onTap: change == null ? null : () => change(!value),
-      child: ArchivePart(
-        start: .18,
-        end: .84,
-        child: Row(
-          children: [
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  AppText(
-                    title,
-                    style: const TextStyle(fontWeight: FontWeight.w600),
-                  ),
-                  const SizedBox(height: 6),
-                  AppText(
-                    description,
-                    style: TextStyle(
-                      fontSize: 13,
-                      height: 1.45,
-                      color: Theme.of(context).colorScheme.onSurfaceVariant,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(width: 12),
-            GlassControls.toggle(
-              context,
-              value: value,
-              semanticLabel: title,
-              onChanged: onChanged,
-            ),
-          ],
-        ),
       ),
     );
   }

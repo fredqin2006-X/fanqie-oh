@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 
+import '../app_ui/app_ui_scope.dart';
+import '../theme_backdrop.dart';
 import 'home_design.dart';
 
 /// 底部弹层的统一基座：拖拽柄 + 标题 + Lucide 关闭 + 可滚动内容。
@@ -48,43 +50,64 @@ class HomeSheetFrame extends StatelessWidget {
   final bool showHandle;
   final Key? scrollKey;
 
+  static double effectiveRadius(BuildContext context, HomePalette palette) =>
+      palette.custom != null
+      ? HomePalette.panelRadiusOf(context)
+      : palette.isArchive && AppUiScope.isAvailable(context)
+      ? 8.0
+      : radius;
+
   @override
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
-    // 键盘 + 手势条：内容不压在输入法或系统导航条下面。
-    final bottomInset =
-        MediaQuery.viewInsetsOf(context).bottom +
-        MediaQuery.paddingOf(context).bottom;
-    return AnimatedContainer(
-      // 墨水屏：插值动画会留残影，面板直接跳变。
-      duration: palette.eink
-          ? Duration.zero
-          : const Duration(milliseconds: 160),
-      constraints: BoxConstraints(
-        maxHeight: MediaQuery.sizeOf(context).height * maxHeightFactor,
-      ),
-      decoration: BoxDecoration(
-        color: homeSheetColor(palette),
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(radius)),
-        // 只描上缘：弹层底边贴着屏幕，画一圈会在手势条上方多一条线。
-        border: Border(top: homeSheetShape(palette, top: radius).side),
-      ),
-      child: Material(
-        type: MaterialType.transparency,
-        child: Padding(
-          padding: EdgeInsets.only(bottom: bottomInset),
+    final topRadius = effectiveRadius(context, palette);
+    final panelCustomized =
+        ThemeContainerSurface.activeSpecOf(context, 'panel') != null;
+    // 上层对话框弹出的键盘由它自己避让，避免横屏时挤压下层面板。
+    final keyboard = ModalRoute.isCurrentOf(context) == false
+        ? 0.0
+        : MediaQuery.viewInsetsOf(context).bottom;
+    final bottomInset = keyboard + MediaQuery.paddingOf(context).bottom;
+    return ThemeContainerSurface(
+      slot: 'panel',
+      surfaceColor: homeSheetColor(palette),
+      borderRadius: BorderRadius.vertical(top: Radius.circular(topRadius)),
+      child: AnimatedContainer(
+        // 墨水屏：插值动画会留残影，面板直接跳变。
+        duration: palette.eink
+            ? Duration.zero
+            : const Duration(milliseconds: 160),
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.sizeOf(context).height * maxHeightFactor,
+        ),
+        decoration: BoxDecoration(
+          color: panelCustomized ? Colors.transparent : homeSheetColor(palette),
+          borderRadius: BorderRadius.vertical(top: Radius.circular(topRadius)),
+          // 只描上缘：弹层底边贴着屏幕，画一圈会在手势条上方多一条线。
+          border: Border(
+            top: palette.isMinimal && !palette.eink
+                ? BorderSide(color: palette.line, width: 0.6)
+                : homeSheetShape(palette, top: topRadius).side,
+          ),
+        ),
+        child: Material(
+          type: MaterialType.transparency,
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
               if (showHandle) _handle(palette),
               _header(context, palette),
+              // 对话框关闭后键盘可能尚未收起，避让高度只占用内容区。
               Flexible(
-                child: SingleChildScrollView(
-                  key: scrollKey,
-                  padding: contentPadding,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: children,
+                child: Padding(
+                  padding: EdgeInsets.only(bottom: bottomInset),
+                  child: SingleChildScrollView(
+                    key: scrollKey,
+                    padding: contentPadding,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: children,
+                    ),
                   ),
                 ),
               ),
@@ -147,15 +170,22 @@ Future<T?> showHomeSheet<T>({
   EdgeInsetsGeometry contentPadding = const EdgeInsets.fromLTRB(20, 4, 20, 16),
   bool showHandle = true,
   Key? scrollKey,
+  bool useRootNavigator = false,
 }) {
   final palette = HomePalette.of(context);
+  final topRadius = HomeSheetFrame.effectiveRadius(context, palette);
+  final panelCustomized =
+      ThemeContainerSurface.activeSpecOf(context, 'panel') != null;
   return showModalBottomSheet<T>(
     context: context,
     isScrollControlled: true,
     useSafeArea: true,
-    backgroundColor: homeSheetColor(palette),
+    useRootNavigator: useRootNavigator,
+    backgroundColor: panelCustomized
+        ? Colors.transparent
+        : homeSheetColor(palette),
     clipBehavior: Clip.antiAlias,
-    shape: homeSheetShape(palette, top: HomeSheetFrame.radius),
+    shape: homeSheetShape(palette, top: topRadius),
     builder: (sheetContext) => HomeSheetFrame(
       title: title,
       closeTooltip: closeTooltip ?? '关闭',

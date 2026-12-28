@@ -5,6 +5,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 import '../../wenku/wenku_ui.dart';
+import 'reader_settings_widgets.dart';
 
 class ReaderSettingsCategory {
   const ReaderSettingsCategory(this.id, this.title, this.icon, this.summary);
@@ -62,16 +63,12 @@ class ReaderSettingsCategoryGrid extends StatelessWidget {
                 );
               }
 
-              final card = DecoratedBox(
-                decoration: BoxDecoration(
-                  color: Theme.of(
-                    context,
-                  ).colorScheme.surfaceContainerHighest.withValues(alpha: .42),
-                  borderRadius: BorderRadius.circular(18),
-                  border: MediaQuery.highContrastOf(context)
-                      ? Border.all(color: Theme.of(context).colorScheme.outline)
-                      : null,
-                ),
+              final style = ReaderPanelStyle.of(
+                context,
+                ReaderSettingsTheme.of(context),
+              );
+              final card = ReaderPanelCard(
+                preset: ReaderSettingsTheme.of(context),
                 child: Padding(
                   padding: const EdgeInsets.all(14),
                   child: Column(
@@ -111,7 +108,7 @@ class ReaderSettingsCategoryGrid extends StatelessWidget {
                 return InkWell(
                   key: key,
                   onTap: open,
-                  borderRadius: BorderRadius.circular(18),
+                  borderRadius: BorderRadius.circular(style.tokens.panelRadius),
                   child: card,
                 );
               }

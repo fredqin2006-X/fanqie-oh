@@ -226,8 +226,9 @@ class _AiTrialPageState extends State<AiTrialPage> {
       final prompt =
           selected?.body ??
           AiSettingsStore.instance.resolvedPrompt(widget.bookId).text;
+      late final AiTrialRecord trial;
       try {
-        await AiTrialService.instance.run(
+        trial = await AiTrialService.instance.run(
           bookId: widget.bookId,
           candidatePrompt: prompt,
           chapters: _trialChapters,
@@ -237,7 +238,7 @@ class _AiTrialPageState extends State<AiTrialPage> {
         if (!mounted) return;
         final go = await showAiBudgetDialog(context, error.message);
         if (!go || !mounted) return;
-        await AiTrialService.instance.run(
+        trial = await AiTrialService.instance.run(
           bookId: widget.bookId,
           candidatePrompt: prompt,
           chapters: _trialChapters,
@@ -246,7 +247,14 @@ class _AiTrialPageState extends State<AiTrialPage> {
         );
       }
       await _load();
-      if (mounted) aiShowSnack(context, '试验完成');
+      if (mounted) {
+        aiShowSnack(context, switch (trial.state) {
+          'cancelled' => '试验已取消',
+          'failed' => '试验失败',
+          'partial' => '试验部分完成',
+          _ => '试验完成',
+        });
+      }
     } catch (error) {
       if (mounted) aiShowSnack(context, '试验失败：$error');
     } finally {

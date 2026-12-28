@@ -11,6 +11,7 @@ import 'package:shared_preferences_platform_interface/shared_preferences_platfor
 import 'package:fqapp/models/fanqie_library_capture.dart';
 import 'package:fqapp/models/text_replacement_rule.dart';
 import 'package:fqapp/pages/about_page.dart';
+import 'package:fqapp/services/app_build_info.dart';
 import 'package:fqapp/pages/api_service_page.dart';
 import 'package:fqapp/pages/fanqie_history_import_page.dart';
 import 'package:fqapp/pages/library_backup_page.dart';
@@ -205,7 +206,7 @@ void main() {
       );
       await tester.tap(find.text('采集详情与文件'));
       await tester.pumpAndSettle();
-      expect(find.textContaining('响应数量不是书籍数量'), findsOneWidget);
+      expect(find.textContaining('失败 0 条记录'), findsOneWidget);
       expect(expandedFlag(tester), isTrue);
 
       for (final style in [
@@ -220,7 +221,7 @@ void main() {
           find.byKey(const ValueKey('fanqie-capture-details')),
         );
         expect(
-          find.textContaining('响应数量不是书籍数量'),
+          find.textContaining('失败 0 条记录'),
           findsOneWidget,
           reason: '采集详情在 ${style.name} 下必须保持展开',
         );
@@ -355,6 +356,7 @@ void main() {
         const ApiServicePage(),
         size: const Size(400, 500),
       );
+      await scrollTo(tester, find.text('查看可用接口'));
       await tester.tap(find.text('查看可用接口'));
       await tester.pumpAndSettle();
       await scrollTo(tester, find.byKey(const ValueKey('api-network-card')));
@@ -430,6 +432,7 @@ void main() {
           const ApiServicePage(),
           size: const Size(400, 500),
         );
+        await scrollTo(tester, find.text('查看可用接口'));
         await tester.tap(find.text('查看可用接口'));
         await tester.pumpAndSettle();
         final section = find.byKey(const ValueKey('api-network-card'));
@@ -522,7 +525,7 @@ void main() {
     expect(dropdown().value, 'engine.new');
 
     // A later rate change writes the new engine back, not the old one.
-    final slider = find.byType(Slider);
+    final slider = find.byKey(const ValueKey('tts-rate-slider'));
     await tester.drag(slider, const Offset(40, 0));
     await tester.pumpAndSettle();
     final saved = await SystemTtsPreferences.load();
@@ -628,7 +631,7 @@ void main() {
           isNull,
           reason: '${width}dp × $scale 不得有 RenderFlex 溢出',
         );
-        expect(find.text(AboutPage.versionText), findsOneWidget);
+        expect(find.text(AppBuildInfo.label), findsOneWidget);
         await tester.scrollUntilVisible(
           find.text('微信赞赏'),
           200,
@@ -650,7 +653,7 @@ void main() {
       size: const Size(1280, 900),
     );
     expect(find.byType(SettingsGroupCard), findsOneWidget);
-    expect(find.text(AboutPage.versionText), findsOneWidget);
+    expect(find.text(AppBuildInfo.label), findsOneWidget);
     expect(find.text('支持作者'), findsOneWidget);
     store.value = AppThemeStyle.archive;
     await tester.pumpAndSettle();

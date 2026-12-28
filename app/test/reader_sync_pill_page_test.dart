@@ -12,6 +12,7 @@ import 'package:fqapp/services/listening_session.dart';
 import 'package:fqapp/services/reader_device.dart';
 import 'package:fqapp/widgets/reader/cue_index.dart';
 import 'package:fqapp/widgets/reader/reader_paged_view.dart';
+import 'package:fqapp/widgets/reader/reader_player_pill.dart';
 
 import 'support/fakes.dart';
 
@@ -56,7 +57,7 @@ void main() {
         reason: '默认跟随应把页面带到正在读的那一页',
       );
 
-      await tester.pumpWidget(const SizedBox.shrink());
+      await pumpReaderWidget(tester, const SizedBox.shrink());
     });
 
     testWidgets(
@@ -73,7 +74,7 @@ void main() {
         );
 
         await _tapSide(tester, 1);
-        await tester.pumpAndSettle();
+        await pumpReaderAndSettle(tester);
 
         expect(_pager(tester).pageIndex, 1);
         expect(
@@ -84,7 +85,7 @@ void main() {
         expect(find.byKey(const ValueKey('reader_sync_pill')), findsOneWidget);
         expect(find.byKey(const ValueKey('reader_player_pill')), findsNothing);
 
-        await tester.pumpWidget(const SizedBox.shrink());
+        await pumpReaderWidget(tester, const SizedBox.shrink());
       },
     );
 
@@ -96,13 +97,13 @@ void main() {
       _seed(positionMs: 0, track: _shortTrack(), cue: _sentence);
       await tester.pump(const Duration(milliseconds: 150));
       await _tapSide(tester, 1);
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(find.byKey(const ValueKey('reader_sync_pill')), findsOneWidget);
 
       await tester.tap(
         find.byKey(const ValueKey('reader_sync_return_original')),
       );
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
 
       expect(_pager(tester).pageIndex, 0, reason: '「原进度」回到正在读的位置');
       expect(ListeningSession.instance.followArmed, isTrue);
@@ -119,7 +120,7 @@ void main() {
       expect(target, greaterThan(0));
       expect(_pager(tester).pageIndex, target);
 
-      await tester.pumpWidget(const SizedBox.shrink());
+      await pumpReaderWidget(tester, const SizedBox.shrink());
     });
 
     testWidgets(
@@ -136,7 +137,7 @@ void main() {
           playing: false,
           toneId: 'narrator-7',
         );
-        await tester.pumpAndSettle();
+        await pumpReaderAndSettle(tester);
         expect(find.byKey(const ValueKey('reader_sync_pill')), findsOneWidget);
 
         // 「从本页听」= 后台起播不跳页：拦截起播缝，验证请求参数与阅读页留存。
@@ -150,7 +151,7 @@ void main() {
         await tester.tap(
           find.byKey(const ValueKey('reader_sync_listen_from_here')),
         );
-        await tester.pumpAndSettle();
+        await pumpReaderAndSettle(tester);
 
         expect(find.byType(AudioPage), findsNothing);
         expect(started, isNotNull);
@@ -159,7 +160,7 @@ void main() {
         expect(started!.initialToneId, 'narrator-7');
         expect(tester.takeException(), isNull);
 
-        await tester.pumpWidget(const SizedBox.shrink());
+        await pumpReaderWidget(tester, const SizedBox.shrink());
       },
     );
 
@@ -181,7 +182,7 @@ void main() {
         playing: false,
         toneId: 'narrator-7',
       );
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(find.byKey(const ValueKey('reader_sync_pill')), findsOneWidget);
 
       AudioPage? started;
@@ -194,14 +195,14 @@ void main() {
       await tester.tap(
         find.byKey(const ValueKey('reader_sync_listen_from_here')),
       );
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
 
       // 作品音频那条路一次都没被走；也没有跳听书页（系统朗读在阅读页里念）。
       expect(started, isNull, reason: '默认引擎是系统朗读时不该起作品音频');
       expect(find.byType(AudioPage), findsNothing);
       expect(tester.takeException(), isNull);
 
-      await tester.pumpWidget(const SizedBox.shrink());
+      await pumpReaderWidget(tester, const SizedBox.shrink());
     });
   });
 }
@@ -266,8 +267,8 @@ Widget _app() => MaterialApp(
 Future<void> _mount(WidgetTester tester) async {
   await tester.binding.setSurfaceSize(const Size(320, 480));
   addTearDown(() => tester.binding.setSurfaceSize(null));
-  await tester.pumpWidget(_app());
-  await tester.pumpAndSettle();
+  await pumpReaderWidget(tester, _app());
+  await pumpReaderAndSettle(tester);
 }
 
 /// 线上书：章节自带 `<span start_time>`，用来验「从本页听」的锚点与音色。
@@ -292,8 +293,8 @@ Widget _onlineApp() => MaterialApp(
 Future<void> _mountOnline(WidgetTester tester) async {
   await tester.binding.setSurfaceSize(const Size(400, 800));
   addTearDown(() => tester.binding.setSurfaceSize(null));
-  await tester.pumpWidget(_onlineApp());
-  await tester.pumpAndSettle();
+  await pumpReaderWidget(tester, _onlineApp());
+  await pumpReaderAndSettle(tester);
 }
 
 Future<void> _tapSide(WidgetTester tester, int direction) async {
@@ -301,7 +302,17 @@ Future<void> _tapSide(WidgetTester tester, int direction) async {
   await tester.tapAt(
     Offset(rect.left + rect.width * (direction > 0 ? .9 : .1), rect.center.dy),
   );
-  await tester.pumpAndSettle();
+  // Listening enables double-tap seeking. Wait for the single-tap deadline
+  // explicitly instead of relying on unrelated player animation frames.
+  await tester.pump(const Duration(milliseconds: 350));
+  await pumpReaderAndSettle(tester);
+  // The page commits at the end of the turn. The post-frame highlight
+  // sample then starts a grace timer, which alone schedules no frames.
+  expect(
+    tester.state<ReaderPagedViewState>(find.byType(ReaderPagedView)).isTurning,
+    isFalse,
+  );
+  await tester.pump(const Duration(milliseconds: kHighlightOffGraceMs));
 }
 
 /// 直接把会话摆成某个状态（播放器那边写入的等价物）。

@@ -10,6 +10,7 @@ import '../media_card.dart' show mediaLengthLabel;
 import 'classic_home_cover_artwork.dart';
 import 'home_archive.dart';
 import 'home_design.dart';
+import '../shelf/shelf_cover_image.dart' show applyThemeCoverStyle;
 
 String homeKindLabel(String kind) => switch (kind) {
   'video' => '短剧',
@@ -87,7 +88,7 @@ class StoryCover extends StatelessWidget {
         errorWidget: (_, _, _) => fallback,
       );
     }
-    if (!palette.eink) return art;
+    if (!palette.eink) return applyThemeCoverStyle(context, art);
     // 墨水屏：封面转灰阶，再压一圈 1dp 黑线（官方墨水屏模式的口径）。
     return ColorFiltered(
       colorFilter: einkCoverFilter,
@@ -158,6 +159,7 @@ class _CoverArtwork extends CustomPainter {
         textDirection: TextDirection.ltr,
       )..layout();
       glyph.paint(canvas, Offset(left, y));
+      glyph.dispose();
       y += titleSize * 1.2;
     }
 

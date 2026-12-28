@@ -26,6 +26,7 @@ class AudioTopBar extends StatelessWidget {
   final VoidCallback onCollapse;
   final VoidCallback onMore;
   final Widget? center;
+  final Widget? trailing;
   final AudioPageTheme? theme;
 
   /// 手机顶栏高度（样稿）。
@@ -39,6 +40,7 @@ class AudioTopBar extends StatelessWidget {
     required this.onCollapse,
     required this.onMore,
     this.center,
+    this.trailing,
     this.theme,
   });
 
@@ -60,7 +62,9 @@ class AudioTopBar extends StatelessWidget {
               // 整行会比 44dp 的顶栏更宽/更高。保留字号给读屏，但整体按需
               // 等比缩小；两侧各留 56dp 给收起/更多按钮，避免叠在图标上。
               child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 56),
+                padding: EdgeInsets.symmetric(
+                  horizontal: trailing == null ? 56 : 96,
+                ),
                 child: FittedBox(
                   fit: BoxFit.scaleDown,
                   child:
@@ -89,6 +93,13 @@ class AudioTopBar extends StatelessWidget {
               edgeInset: 20,
             ),
           ),
+          if (trailing != null)
+            Positioned(
+              right: 54,
+              top: 0,
+              bottom: 0,
+              child: Center(child: trailing),
+            ),
           Align(
             alignment: Alignment.centerRight,
             child: _HeaderIconButton(
@@ -701,60 +712,6 @@ class AudioRelatedRow extends StatelessWidget {
   }
 }
 
-/// 边听边读: the line being spoken plus the next one.
-class AudioSubtitleView extends StatelessWidget {
-  final SubtitleTrack track;
-  final Duration position;
-
-  const AudioSubtitleView({
-    super.key,
-    required this.track,
-    required this.position,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final palette = HomePalette.of(context);
-    if (track.isEmpty) return const SizedBox.shrink();
-    final (current, next) = track.windowAt(position);
-    if (current == null && next == null) return const SizedBox.shrink();
-    return Padding(
-      key: const Key('audio_subtitles'),
-      padding: const EdgeInsets.symmetric(horizontal: 4),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          if (current != null)
-            Text(
-              current.text,
-              key: const Key('audio_subtitle_current'),
-              style: TextStyle(
-                color: palette.ink,
-                fontSize: 15,
-                fontWeight: FontWeight.w600,
-                height: 1.6,
-              ),
-            ),
-          if (next != null) ...[
-            const SizedBox(height: 6),
-            Text(
-              next.text,
-              key: const Key('audio_subtitle_next'),
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                color: palette.muted.withValues(alpha: 0.75),
-                fontSize: 14,
-                height: 1.6,
-              ),
-            ),
-          ],
-        ],
-      ),
-    );
-  }
-}
-
 /// 桌面端「同步字幕」列表：跟着朗读进度自动滚动，并把当前句高亮出来。
 ///
 /// 以前这里是 `ListView.builder` + `selected:`：高亮确实会跟着进度走，但列表
@@ -950,12 +907,14 @@ class _AudioSubtitleListState extends State<AudioSubtitleList> {
               key: _rowKeys.putIfAbsent(index, GlobalKey.new),
               decoration: BoxDecoration(
                 color: active
-                    ? HomePalette.accent.withValues(alpha: 0.10)
+                    ? HomePalette.accentOf(context).withValues(alpha: 0.10)
                     : Colors.transparent,
                 border: Border(
                   left: BorderSide(
                     width: 3,
-                    color: active ? HomePalette.accent : Colors.transparent,
+                    color: active
+                        ? HomePalette.accentOf(context)
+                        : Colors.transparent,
                   ),
                 ),
               ),
@@ -1438,7 +1397,6 @@ class AudioVoiceRow extends StatelessWidget {
                     ),
                   ),
                 ),
-                Text('声音', style: TextStyle(color: theme.muted, fontSize: 12)),
                 const SizedBox(width: 2),
                 Icon(LucideIcons.chevron_right, size: 14, color: theme.muted),
               ],

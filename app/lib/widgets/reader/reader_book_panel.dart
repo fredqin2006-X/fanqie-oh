@@ -4,6 +4,7 @@ import 'package:flutter_lucide/flutter_lucide.dart';
 import '../../models/book_detail.dart';
 import '../../models/media_item.dart';
 import '../../services/reader_preferences.dart';
+import '../theme_backdrop.dart';
 import 'reader_theme.dart';
 
 /// One bounded book surface; each tab retains its own scroll and filter state.
@@ -48,249 +49,281 @@ class _ReaderBookPanelState extends State<ReaderBookPanel> {
   @override
   Widget build(BuildContext context) {
     final preset = widget.preset;
+    final panelColor = preset.paletteOf(context).panelColor;
+    final panelCustomized =
+        ThemeContainerSurface.activeSpecOf(
+          context,
+          'panel',
+          enabled: !preset.isEink,
+        ) !=
+        null;
     return Theme(
       data: preset.theme(Theme.of(context)),
-      child: Material(
-        key: const ValueKey('reader-book-panel'),
-        color: preset.panelColor,
+      child: ThemeContainerSurface(
+        slot: 'panel',
+        enabled: !preset.isEink,
+        surfaceColor: panelColor,
         borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-        clipBehavior: Clip.antiAlias,
-        child: SafeArea(
-          top: false,
-          child: LayoutBuilder(
-            builder: (context, bounds) {
-              final compact = bounds.maxHeight < 420;
-              return FutureBuilder<BookDetail>(
-                future: _detail,
-                builder: (context, snapshot) {
-                  final detail = snapshot.data;
-                  final author = detail?.author;
-                  final canOpenAuthor =
-                      widget.onAuthor != null && author?.id.isNotEmpty == true;
-                  final authorName = author?.name.isNotEmpty == true
-                      ? author!.name
-                      : widget.book.author;
-                  final title = detail?.title.isNotEmpty == true
-                      ? detail!.title
-                      : widget.book.title;
-                  final metadataHeight =
-                      MediaQuery.textScalerOf(context).scale(13) * 1.4 + 12;
-                  final metadataRowHeight = metadataHeight < 32
-                      ? 32.0
-                      : metadataHeight;
-                  return Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      if (!compact) ...[
-                        Center(
-                          child: Container(
-                            margin: const EdgeInsets.only(top: 8),
-                            width: 36,
-                            height: 4,
-                            decoration: BoxDecoration(
-                              color: preset.mutedTextColor.withValues(
-                                alpha: .22,
+        child: Material(
+          key: const ValueKey('reader-book-panel'),
+          color: panelCustomized ? Colors.transparent : panelColor,
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+          clipBehavior: Clip.antiAlias,
+          child: SafeArea(
+            top: false,
+            child: LayoutBuilder(
+              builder: (context, bounds) {
+                final compact = bounds.maxHeight < 420;
+                return FutureBuilder<BookDetail>(
+                  future: _detail,
+                  builder: (context, snapshot) {
+                    final detail = snapshot.data;
+                    final author = detail?.author;
+                    final canOpenAuthor =
+                        widget.onAuthor != null &&
+                        author?.id.isNotEmpty == true;
+                    final authorName = author?.name.isNotEmpty == true
+                        ? author!.name
+                        : widget.book.author;
+                    final title = detail?.title.isNotEmpty == true
+                        ? detail!.title
+                        : widget.book.title;
+                    final metadataHeight =
+                        MediaQuery.textScalerOf(context).scale(13) * 1.4 + 12;
+                    final metadataRowHeight = metadataHeight < 32
+                        ? 32.0
+                        : metadataHeight;
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        if (!compact) ...[
+                          Center(
+                            child: Container(
+                              margin: const EdgeInsets.only(top: 8),
+                              width: 36,
+                              height: 4,
+                              decoration: BoxDecoration(
+                                color: preset
+                                    .paletteOf(context)
+                                    .mutedTextColor
+                                    .withValues(alpha: .22),
+                                borderRadius: BorderRadius.circular(2),
                               ),
-                              borderRadius: BorderRadius.circular(2),
                             ),
                           ),
-                        ),
-                        Padding(
-                          padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
-                          child: Row(
-                            children: [
-                              Semantics(
-                                button: widget.onDetails != null,
-                                child: InkWell(
-                                  key: const ValueKey('reader-book-cover'),
-                                  onTap: widget.onDetails,
-                                  child: SizedBox(
-                                    width: 48,
-                                    height: 68,
-                                    child: ClipRRect(
-                                      borderRadius: BorderRadius.circular(4),
-                                      child: widget.book.cover.isEmpty
-                                          ? Icon(
-                                              LucideIcons.book_open,
-                                              color: preset.mutedTextColor,
-                                            )
-                                          : Image.network(
-                                              widget.book.cover,
-                                              fit: BoxFit.cover,
-                                              errorBuilder: (_, _, _) => Icon(
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+                            child: Row(
+                              children: [
+                                Semantics(
+                                  button: widget.onDetails != null,
+                                  child: InkWell(
+                                    key: const ValueKey('reader-book-cover'),
+                                    onTap: widget.onDetails,
+                                    child: SizedBox(
+                                      width: 48,
+                                      height: 68,
+                                      child: ClipRRect(
+                                        borderRadius: BorderRadius.circular(4),
+                                        child: widget.book.cover.isEmpty
+                                            ? Icon(
                                                 LucideIcons.book_open,
-                                                color: preset.mutedTextColor,
+                                                color: preset
+                                                    .paletteOf(context)
+                                                    .mutedTextColor,
+                                              )
+                                            : Image.network(
+                                                widget.book.cover,
+                                                cacheWidth:
+                                                    (48 *
+                                                            MediaQuery.devicePixelRatioOf(
+                                                              context,
+                                                            ))
+                                                        .ceil(),
+                                                fit: BoxFit.cover,
+                                                errorBuilder: (_, _, _) => Icon(
+                                                  LucideIcons.book_open,
+                                                  color: preset
+                                                      .paletteOf(context)
+                                                      .mutedTextColor,
+                                                ),
                                               ),
-                                            ),
+                                      ),
                                     ),
                                   ),
                                 ),
-                              ),
-                              const SizedBox(width: 12),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Semantics(
-                                      button: widget.onDetails != null,
-                                      child: InkWell(
-                                        key: const ValueKey(
-                                          'reader-book-title',
-                                        ),
-                                        onTap: widget.onDetails,
-                                        child: ConstrainedBox(
-                                          constraints: const BoxConstraints(
-                                            minHeight: 48,
+                                const SizedBox(width: 12),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Semantics(
+                                        button: widget.onDetails != null,
+                                        child: InkWell(
+                                          key: const ValueKey(
+                                            'reader-book-title',
                                           ),
-                                          child: Align(
-                                            alignment: Alignment.bottomLeft,
-                                            heightFactor: 1,
-                                            child: Padding(
-                                              padding: const EdgeInsets.only(
-                                                bottom: 4,
-                                              ),
-                                              child: Text(
-                                                title,
-                                                maxLines: 1,
-                                                overflow: TextOverflow.ellipsis,
-                                                style: TextStyle(
-                                                  color: preset.textColor,
-                                                  fontSize: 17,
-                                                  fontWeight: FontWeight.w600,
+                                          onTap: widget.onDetails,
+                                          child: ConstrainedBox(
+                                            constraints: const BoxConstraints(
+                                              minHeight: 48,
+                                            ),
+                                            child: Align(
+                                              alignment: Alignment.bottomLeft,
+                                              heightFactor: 1,
+                                              child: Padding(
+                                                padding: const EdgeInsets.only(
+                                                  bottom: 4,
+                                                ),
+                                                child: Text(
+                                                  title,
+                                                  maxLines: 1,
+                                                  overflow:
+                                                      TextOverflow.ellipsis,
+                                                  style: TextStyle(
+                                                    color: preset
+                                                        .paletteOf(context)
+                                                        .textColor,
+                                                    fontSize: 17,
+                                                    fontWeight: FontWeight.w600,
+                                                  ),
                                                 ),
                                               ),
                                             ),
                                           ),
                                         ),
                                       ),
-                                    ),
-                                    Row(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      children: [
-                                        Expanded(
-                                          child: Semantics(
-                                            button: canOpenAuthor,
-                                            child: InkWell(
-                                              key: const ValueKey(
-                                                'reader-book-author',
-                                              ),
-                                              onTap: canOpenAuthor
-                                                  ? () => widget.onAuthor!(
-                                                      author!,
-                                                    )
-                                                  : null,
-                                              child: ConstrainedBox(
-                                                constraints:
-                                                    const BoxConstraints(
-                                                      minHeight: 48,
-                                                    ),
-                                                child: Align(
-                                                  alignment: Alignment.topLeft,
-                                                  heightFactor: 1,
-                                                  child: SizedBox(
-                                                    height: metadataRowHeight,
-                                                    child: Row(
-                                                      mainAxisSize:
-                                                          MainAxisSize.min,
-                                                      children: [
-                                                        Flexible(
-                                                          child: Text(
-                                                            authorName.isEmpty
-                                                                ? '作者信息暂无'
-                                                                : authorName,
-                                                            maxLines: 1,
-                                                            overflow:
-                                                                TextOverflow
-                                                                    .ellipsis,
-                                                            style: TextStyle(
-                                                              color: preset
-                                                                  .mutedTextColor,
-                                                              fontSize: 13,
+                                      Row(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          Expanded(
+                                            child: Semantics(
+                                              button: canOpenAuthor,
+                                              child: InkWell(
+                                                key: const ValueKey(
+                                                  'reader-book-author',
+                                                ),
+                                                onTap: canOpenAuthor
+                                                    ? () => widget.onAuthor!(
+                                                        author!,
+                                                      )
+                                                    : null,
+                                                child: ConstrainedBox(
+                                                  constraints:
+                                                      const BoxConstraints(
+                                                        minHeight: 48,
+                                                      ),
+                                                  child: Align(
+                                                    alignment:
+                                                        Alignment.topLeft,
+                                                    heightFactor: 1,
+                                                    child: SizedBox(
+                                                      height: metadataRowHeight,
+                                                      child: Row(
+                                                        mainAxisSize:
+                                                            MainAxisSize.min,
+                                                        children: [
+                                                          Flexible(
+                                                            child: Text(
+                                                              authorName.isEmpty
+                                                                  ? '作者信息暂无'
+                                                                  : authorName,
+                                                              maxLines: 1,
+                                                              overflow:
+                                                                  TextOverflow
+                                                                      .ellipsis,
+                                                              style: TextStyle(
+                                                                color: preset
+                                                                    .mutedTextColor,
+                                                                fontSize: 13,
+                                                              ),
                                                             ),
                                                           ),
-                                                        ),
-                                                        if (canOpenAuthor)
-                                                          Icon(
-                                                            LucideIcons
-                                                                .chevron_right,
-                                                            size: 14,
-                                                            color: preset
-                                                                .mutedTextColor,
-                                                          ),
-                                                      ],
+                                                          if (canOpenAuthor)
+                                                            Icon(
+                                                              LucideIcons
+                                                                  .chevron_right,
+                                                              size: 14,
+                                                              color: preset
+                                                                  .mutedTextColor,
+                                                            ),
+                                                        ],
+                                                      ),
                                                     ),
                                                   ),
                                                 ),
                                               ),
                                             ),
                                           ),
-                                        ),
-                                        const SizedBox(width: 8),
-                                        Semantics(
-                                          button: true,
-                                          child: Tooltip(
-                                            message: '全文搜索',
-                                            child: InkWell(
-                                              key: const ValueKey(
-                                                'reader-book-full-search',
-                                              ),
-                                              onTap: widget.onSearch,
-                                              borderRadius:
-                                                  BorderRadius.circular(8),
-                                              child: ConstrainedBox(
-                                                constraints:
-                                                    const BoxConstraints(
-                                                      minHeight: 48,
-                                                      minWidth: 48,
-                                                    ),
-                                                child: Align(
-                                                  alignment:
-                                                      Alignment.topCenter,
-                                                  heightFactor: 1,
-                                                  widthFactor: 1,
-                                                  child: SizedBox(
-                                                    height: metadataRowHeight,
-                                                    child: DecoratedBox(
-                                                      decoration: BoxDecoration(
-                                                        color: preset
-                                                            .mutedTextColor
-                                                            .withValues(
-                                                              alpha: .06,
-                                                            ),
-                                                        borderRadius:
-                                                            BorderRadius.circular(
-                                                              8,
-                                                            ),
+                                          const SizedBox(width: 8),
+                                          Semantics(
+                                            button: true,
+                                            child: Tooltip(
+                                              message: '全文搜索',
+                                              child: InkWell(
+                                                key: const ValueKey(
+                                                  'reader-book-full-search',
+                                                ),
+                                                onTap: widget.onSearch,
+                                                borderRadius:
+                                                    BorderRadius.circular(8),
+                                                child: ConstrainedBox(
+                                                  constraints:
+                                                      const BoxConstraints(
+                                                        minHeight: 48,
+                                                        minWidth: 48,
                                                       ),
-                                                      child: Padding(
-                                                        padding:
-                                                            const EdgeInsets.symmetric(
-                                                              horizontal: 10,
-                                                            ),
-                                                        child: Row(
-                                                          mainAxisSize:
-                                                              MainAxisSize.min,
-                                                          children: [
-                                                            Icon(
-                                                              LucideIcons
-                                                                  .search,
-                                                              size: 16,
-                                                              color: preset
-                                                                  .mutedTextColor,
-                                                            ),
-                                                            const SizedBox(
-                                                              width: 6,
-                                                            ),
-                                                            Text(
-                                                              '搜全文',
-                                                              style: TextStyle(
-                                                                fontSize: 13,
+                                                  child: Align(
+                                                    alignment:
+                                                        Alignment.topCenter,
+                                                    heightFactor: 1,
+                                                    widthFactor: 1,
+                                                    child: SizedBox(
+                                                      height: metadataRowHeight,
+                                                      child: DecoratedBox(
+                                                        decoration: BoxDecoration(
+                                                          color: preset
+                                                              .mutedTextColor
+                                                              .withValues(
+                                                                alpha: .06,
+                                                              ),
+                                                          borderRadius:
+                                                              BorderRadius.circular(
+                                                                8,
+                                                              ),
+                                                        ),
+                                                        child: Padding(
+                                                          padding:
+                                                              const EdgeInsets.symmetric(
+                                                                horizontal: 10,
+                                                              ),
+                                                          child: Row(
+                                                            mainAxisSize:
+                                                                MainAxisSize
+                                                                    .min,
+                                                            children: [
+                                                              Icon(
+                                                                LucideIcons
+                                                                    .search,
+                                                                size: 16,
                                                                 color: preset
                                                                     .mutedTextColor,
                                                               ),
-                                                            ),
-                                                          ],
+                                                              const SizedBox(
+                                                                width: 6,
+                                                              ),
+                                                              Text(
+                                                                '搜全文',
+                                                                style: TextStyle(
+                                                                  fontSize: 13,
+                                                                  color: preset
+                                                                      .mutedTextColor,
+                                                                ),
+                                                              ),
+                                                            ],
+                                                          ),
                                                         ),
                                                       ),
                                                     ),
@@ -299,109 +332,114 @@ class _ReaderBookPanelState extends State<ReaderBookPanel> {
                                               ),
                                             ),
                                           ),
-                                        ),
-                                      ],
-                                    ),
-                                  ],
+                                        ],
+                                      ),
+                                    ],
+                                  ),
                                 ),
+                              ],
+                            ),
+                          ),
+                        ],
+                        Row(
+                          children: [
+                            for (final (index, label) in const [
+                              '详情',
+                              '目录',
+                              '笔记',
+                            ].indexed)
+                              Expanded(
+                                child: Semantics(
+                                  selected: index == _tab,
+                                  child: TextButton(
+                                    key: ValueKey('reader-book-tab-$index'),
+                                    style: TextButton.styleFrom(
+                                      minimumSize: const Size(48, 48),
+                                      foregroundColor: index == _tab
+                                          ? preset.paletteOf(context).textColor
+                                          : preset
+                                                .paletteOf(context)
+                                                .mutedTextColor,
+                                    ),
+                                    onPressed: () {
+                                      FocusScope.of(context).unfocus();
+                                      setState(() => _tab = index);
+                                    },
+                                    child: Text(
+                                      label,
+                                      style: TextStyle(
+                                        fontSize: 17,
+                                        fontWeight: index == _tab
+                                            ? FontWeight.w600
+                                            : FontWeight.normal,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            if (compact) ...[
+                              IconButton(
+                                tooltip: '全文搜索',
+                                onPressed: widget.onSearch,
+                                icon: const Icon(LucideIcons.search, size: 20),
+                              ),
+                            ],
+                          ],
+                        ),
+                        Expanded(
+                          child: IndexedStack(
+                            index: _tab,
+                            children: [
+                              TickerMode(
+                                enabled: _tab == 0,
+                                child: _details(detail, snapshot),
+                              ),
+                              TickerMode(
+                                enabled: _tab == 1,
+                                child: widget.directory,
+                              ),
+                              TickerMode(
+                                enabled: _tab == 2,
+                                child: widget.notes,
                               ),
                             ],
                           ),
                         ),
-                      ],
-                      Row(
-                        children: [
-                          for (final (index, label) in const [
-                            '详情',
-                            '目录',
-                            '笔记',
-                          ].indexed)
-                            Expanded(
-                              child: Semantics(
-                                selected: index == _tab,
-                                child: TextButton(
-                                  key: ValueKey('reader-book-tab-$index'),
-                                  style: TextButton.styleFrom(
-                                    minimumSize: const Size(48, 48),
-                                    foregroundColor: index == _tab
-                                        ? preset.textColor
-                                        : preset.mutedTextColor,
-                                  ),
-                                  onPressed: () {
-                                    FocusScope.of(context).unfocus();
-                                    setState(() => _tab = index);
-                                  },
-                                  child: Text(
-                                    label,
-                                    style: TextStyle(
-                                      fontSize: 17,
-                                      fontWeight: index == _tab
-                                          ? FontWeight.w600
-                                          : FontWeight.normal,
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ),
-                          if (compact) ...[
-                            IconButton(
-                              tooltip: '全文搜索',
-                              onPressed: widget.onSearch,
-                              icon: const Icon(LucideIcons.search, size: 20),
-                            ),
-                          ],
-                        ],
-                      ),
-                      Expanded(
-                        child: IndexedStack(
-                          index: _tab,
-                          children: [
-                            TickerMode(
-                              enabled: _tab == 0,
-                              child: _details(detail, snapshot),
-                            ),
-                            TickerMode(
-                              enabled: _tab == 1,
-                              child: widget.directory,
-                            ),
-                            TickerMode(enabled: _tab == 2, child: widget.notes),
-                          ],
-                        ),
-                      ),
-                      if (MediaQuery.viewInsetsOf(context).bottom == 0)
-                        Row(
-                          children: [
-                            _bottom(
-                              '目录',
-                              LucideIcons.book_open,
-                              () => setState(() => _tab = 1),
-                            ),
-                            if (widget.onAi case final onAi?)
+                        if (MediaQuery.viewInsetsOf(context).bottom == 0)
+                          Row(
+                            children: [
                               _bottom(
-                                widget.aiLabel,
-                                LucideIcons.sparkles,
-                                onAi,
-                                key: const ValueKey('reader-book-ai'),
+                                '目录',
+                                LucideIcons.book_open,
+                                () => setState(() => _tab = 1),
                               ),
-                            _bottom(
-                              preset.isDark ? '日间' : '夜间',
-                              preset.isDark
-                                  ? LucideIcons.sun
-                                  : LucideIcons.moon,
-                              widget.onNight,
-                            ),
-                            _bottom(
-                              '设置',
-                              LucideIcons.settings_2,
-                              widget.onSettings,
-                            ),
-                          ],
-                        ),
-                    ],
-                  );
-                },
-              );
-            },
+                              if (widget.onAi case final onAi?)
+                                _bottom(
+                                  widget.aiLabel,
+                                  LucideIcons.sparkles,
+                                  onAi,
+                                  key: const ValueKey('reader-book-ai'),
+                                ),
+                              _bottom(
+                                preset.isDark ? '日间' : '夜间',
+                                preset.isDark
+                                    ? LucideIcons.sun
+                                    : LucideIcons.moon,
+                                widget.onNight,
+                              ),
+                              _bottom(
+                                '设置',
+                                LucideIcons.settings_2,
+                                widget.onSettings,
+                              ),
+                            ],
+                          ),
+                      ],
+                    );
+                  },
+                );
+              },
+            ),
           ),
         ),
       ),
@@ -418,7 +456,7 @@ class _ReaderBookPanelState extends State<ReaderBookPanel> {
       key: key,
       onPressed: action,
       style: TextButton.styleFrom(
-        foregroundColor: widget.preset.textColor,
+        foregroundColor: widget.preset.paletteOf(context).textColor,
         minimumSize: const Size(48, 64),
       ),
       child: Column(
@@ -445,7 +483,7 @@ class _ReaderBookPanelState extends State<ReaderBookPanel> {
       padding: const EdgeInsets.all(16),
       children: [
         if (snapshot.connectionState != ConnectionState.done)
-          LinearProgressIndicator(color: preset.accentColor),
+          LinearProgressIndicator(color: preset.paletteOf(context).accentColor),
         if (snapshot.hasError)
           Row(
             children: [
@@ -463,7 +501,7 @@ class _ReaderBookPanelState extends State<ReaderBookPanel> {
           style: TextStyle(
             fontSize: 18,
             fontWeight: FontWeight.w600,
-            color: preset.textColor,
+            color: preset.paletteOf(context).textColor,
           ),
         ),
         if (tags.isNotEmpty)
@@ -479,7 +517,7 @@ class _ReaderBookPanelState extends State<ReaderBookPanel> {
                 for (final tag in tags)
                   Chip(
                     label: Text(tag, style: const TextStyle(fontSize: 12)),
-                    backgroundColor: preset.fieldColor,
+                    backgroundColor: preset.paletteOf(context).fieldColor,
                     side: BorderSide.none,
                     materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   ),
@@ -489,7 +527,11 @@ class _ReaderBookPanelState extends State<ReaderBookPanel> {
         const SizedBox(height: 12),
         Text(
           text.isEmpty ? '暂无简介' : text,
-          style: TextStyle(fontSize: 16, height: 1.7, color: preset.textColor),
+          style: TextStyle(
+            fontSize: 16,
+            height: 1.7,
+            color: preset.paletteOf(context).textColor,
+          ),
         ),
       ],
     );

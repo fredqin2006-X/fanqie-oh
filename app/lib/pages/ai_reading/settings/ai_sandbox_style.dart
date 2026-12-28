@@ -23,12 +23,12 @@ class AiSandboxStyle {
       ? Colors.black
       : palette.dark
       ? const Color(0xFFFF9C86)
-      : HomePalette.accentStrong;
+      : palette.accentText;
   Color get primary => palette.eink
       ? Colors.black
       : palette.dark
       ? const Color(0xFFF7755D)
-      : HomePalette.accent;
+      : palette.accentFill;
   Color get error => palette.eink
       ? Colors.black
       : palette.dark

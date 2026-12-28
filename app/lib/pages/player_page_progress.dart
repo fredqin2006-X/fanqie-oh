@@ -5,7 +5,11 @@ part of 'player_page.dart';
 /// Unknown catalogue ordinals are omitted; stable identity and seconds still
 /// round-trip through the same history record.
 extension _PlayerPageProgress on _PlayerPageState {
-  Map<String, dynamic> _historyEntry(int index, NativePlayer player) {
+  Map<String, dynamic> _historyEntry(
+    int index,
+    NativePlayer player, {
+    bool completed = false,
+  }) {
     final durationMs = player.duration > Duration.zero
         ? player.duration.inMilliseconds
         : 0;
@@ -15,20 +19,28 @@ extension _PlayerPageProgress on _PlayerPageState {
         : rawPositionMs < 0
         ? 0
         : rawPositionMs;
+    final unitProgress = completed
+        ? 1.0
+        : durationMs > 0
+        ? positionMs / durationMs
+        : 0.0;
     return {
-      'id': widget.bookId,
+      'id': _page.bookId,
       'kind': _historyKind,
-      'title': widget.title,
-      'bookId': widget.bookId,
-      'seriesId': widget.bookId,
-      'episodeId': widget.eps[index].itemId,
-      'chapterId': widget.eps[index].itemId,
-      if (widget.eps[index].hasKnownIndex) 'episode': index,
-      'progress': durationMs > 0 ? positionMs / durationMs : 0.0,
+      'title': _page.title,
+      'bookId': _page.bookId,
+      'seriesId': _page.bookId,
+      'episodeId': _page.eps[index].itemId,
+      'chapterId': _page.eps[index].itemId,
+      if (_page.eps[index].hasKnownIndex) 'episode': index,
+      if (hasCompleteEpisodeCatalogue(_page.eps))
+        'chapterCount': _page.eps.length,
+      'progress': unitProgress,
+      if (completed) 'completed': true,
       'position': positionMs / 1000,
       'duration': durationMs / 1000,
       'maxScroll': durationMs / 1000,
-      'cover': widget.cover,
+      'cover': _page.cover,
       'time': DateTime.now().millisecondsSinceEpoch,
     };
   }

@@ -1,6 +1,6 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:fqapp/models/media_item.dart';
@@ -10,6 +10,7 @@ import 'package:fqapp/services/player_style_config.dart';
 import 'package:fqapp/widgets/player/playlet_danmaku_layer.dart';
 import 'package:fqapp/widgets/video_player_chrome.dart';
 
+import 'support/flutter_test_compat.dart';
 import 'support/fakes.dart';
 
 void main() {
@@ -428,6 +429,8 @@ void main() {
   testWidgets('vertical swipes adjust brightness left and volume right', (
     tester,
   ) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.ohos;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
     final calls = <MethodCall>[];
     const channel = MethodChannel('fqapp/display');
     tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, (
@@ -505,6 +508,8 @@ void main() {
   });
 
   testWidgets('volume HUD matches the local player volume', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.ohos;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
     final calls = <MethodCall>[];
     mockGestureChannel(
       tester,
@@ -539,6 +544,8 @@ void main() {
   });
 
   testWidgets('a failed levels read shows the unavailable HUD', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.ohos;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
     final calls = <MethodCall>[];
     mockGestureChannel(tester, calls);
     await mount(tester);

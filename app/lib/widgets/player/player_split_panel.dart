@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 
+import '../../services/poster_cache.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
@@ -356,6 +357,12 @@ class _PlayerSplitPanelState extends State<PlayerSplitPanel> {
     return ClipRRect(
       borderRadius: BorderRadius.circular(6),
       child: CachedNetworkImage(
+        cacheManager: PosterCache.instance,
+        memCacheWidth: (width * MediaQuery.devicePixelRatioOf(context))
+            .ceil()
+            .clamp(1, 1024),
+        fadeInDuration: Duration.zero,
+        fadeOutDuration: Duration.zero,
         imageUrl: widget.cover,
         width: width,
         height: height,

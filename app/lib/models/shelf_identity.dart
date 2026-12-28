@@ -1,15 +1,15 @@
 // 书架条目的稳定身份键。
 //
 // 身份格式来自本仓库既有的 `ShelfStore.keyFor`（`shelf_v1:<kind>:<id>`），
-// 并按书架移植设计扩展到能同时容纳多个数据源（番茄 / 书旗 / 本地导入 /
-// 短剧 / 漫剧）：
+// 并按书架移植设计扩展到能同时容纳多个数据源（番茄 / 书旗 / Legado /
+// WASM 插件 / 本地导入 / 短剧 / 漫剧）：
 //
 //   contentKey = [source/]kind:<seriesId ?? id>
 //   storageKey = 'shelf_v1:' + contentKey
 //
-// 书旗与番茄的 bookId 同为纯数字，去掉来源就会把两本书串成一本，因此来源
-// 是身份的一部分。番茄（以及空/非法来源）省略前缀，使旧记录与既有存储键
-// 逐字保持不变。
+// 书旗、番茄和插件的 bookId 都可能相同，去掉来源会把不同书源的书串成一本，
+// 因此来源是身份的一部分。番茄（以及空/非法来源）省略前缀，使旧记录与既有
+// 存储键逐字保持不变。
 //
 // Ported concept from Wenku8_Flutter (revision ebcd7f1) `book_identity.dart`
 // and `local_library_preferences.dart`; fqapp adds the source-qualified key
@@ -24,14 +24,18 @@ abstract final class ShelfIdentity {
   /// Kinds the shelf stores. Mirrors the `MediaItem.kind` values the app emits.
   static const Set<String> kinds = {'book', 'audio', 'manga', 'video', 'manju'};
 
-  /// A data-source id: lowercase, 1–32 characters, `[a-z0-9_-]`, starting with
-  /// a letter. `fanqie` and `shuqi` are the current values.
-  static final RegExp sourcePattern = RegExp(r'^[a-z][a-z0-9_-]{0,31}$');
+  /// A data-source id. Simple local sources keep the historical 1–32
+  /// character form; WASM plugin IDs use the manifest's reverse-domain form
+  /// (`[a-z0-9][a-z0-9._-]{2,63}`). Preserving that ID is required to keep
+  /// books with equal upstream IDs from different plugins separate.
+  static final RegExp sourcePattern = RegExp(
+    r'^(?:[a-z][a-z0-9_-]{0,31}|[a-z0-9][a-z0-9._-]{2,63})$',
+  );
 
   /// Content ids allowed through a backup round-trip. Runtime ids are not
   /// restricted by this (a malformed id still opens from its storage key), but
   /// restored ids must be printable and bounded.
-  static final RegExp contentIdPattern = RegExp(r'^[A-Za-z0-9_-]{1,128}$');
+  static final RegExp contentIdPattern = RegExp(r'^[A-Za-z0-9_.:-]{1,128}$');
 
   /// Local imported-book ids created by `ImportedBookStore`
   /// (`local_<millis>_<hex>`). Mirrored here so the models layer does not have

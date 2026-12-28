@@ -26,7 +26,7 @@ class ReaderListenCapsuleHost extends StatelessWidget {
 /// 阅读页向菜单里的胶囊开放「换引擎接续」的通道。
 ///
 /// 胶囊三点选完引擎要立即按新引擎把这本书接上，别让用户关掉再重进。其
-/// 中「作品音频 → 系统朗读」需要整本正文来构造 [SystemTtsBook]，只有
+/// 中「作品音频 → 系统朗读」需要整本正文来构造 `SystemTtsBook`，只有
 /// 阅读页拿得出，所以胶囊在菜单里时由阅读页把这个 Inherited 挂在祖先链
 /// 上：胶囊经 [ReaderAudioBridge.resumeWithEngine] 查到它，交给阅读页自
 /// 己的起播逻辑。阅读页不在场（听书页、全局胶囊）自然查不到，走降级。

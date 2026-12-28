@@ -20,6 +20,9 @@ class _CapabilityTransport implements BackendTransport {
   final String capability;
 
   @override
+  int get routeEpoch => 0;
+
+  @override
   Future<BackendResponse> send(
     String method,
     Uri url, {

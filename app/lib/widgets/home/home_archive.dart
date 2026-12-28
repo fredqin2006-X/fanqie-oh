@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 
 import '../../models/media_item.dart';
+import '../../services/app_locale_service.dart';
 import '../../services/app_style_tokens.dart';
 import 'home_design.dart';
 
@@ -54,19 +55,36 @@ const List<String> homeSerifFallback = [
   'serif',
 ];
 
+/// 繁体中文模式下使用系统繁体衬线字体，避免 `Home Serif`（GB2312 简体子集）
+/// 缺字导致同一行内衬线与无衬线混排。
+const List<String> homeSerifTraditionalFallback = [
+  'Noto Serif CJK TC',
+  'Noto Serif TC',
+  'Source Han Serif TC',
+  'Songti TC',
+  'PMingLiU',
+  'MingLiU',
+  'serif',
+];
+
 TextStyle homeSerifStyle({
   required double size,
   required Color color,
   FontWeight weight = FontWeight.w700,
   double height = 1.2,
-}) => TextStyle(
-  fontFamily: 'Home Serif',
-  fontFamilyFallback: homeSerifFallback,
-  fontSize: size,
-  height: height,
-  fontWeight: weight,
-  color: color,
-);
+}) {
+  final isTraditional = AppLocaleService.instance.isTraditionalChinese;
+  return TextStyle(
+    fontFamily: isTraditional ? null : 'Home Serif',
+    fontFamilyFallback: isTraditional
+        ? homeSerifTraditionalFallback
+        : homeSerifFallback,
+    fontSize: size,
+    height: height,
+    fontWeight: weight,
+    color: color,
+  );
+}
 
 /// 墨水屏封面的灰度矩阵：按 Rec.709 亮度加权，再按 mockup 的
 /// `grayscale(1) contrast(1.15)` 把对比度抬一档（截距 =(1-1.15)×0.5×255）。

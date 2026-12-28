@@ -5,10 +5,10 @@ import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/widgets/home/home_archive.dart';
 import 'package:fqapp/widgets/home/home_masthead.dart';
 
-/// 顶栏：店名 + 档案编号 + 搜索 / 分类两个圆形入口。
+/// 顶栏：店名 + 档案编号 + 搜索 / 分类 / 主题模式入口。
 ///
 /// 2026-11 重做后不再有搜索胶囊和热搜轮换，热搜词留在搜索页；这里钉住
-/// 身份文案、两个入口的回调与占位、以及窄屏大字号不溢出。
+/// 身份文案、搜索与分类的回调与占位、以及窄屏大字号不溢出。
 void main() {
   Future<void> pump(
     WidgetTester tester,

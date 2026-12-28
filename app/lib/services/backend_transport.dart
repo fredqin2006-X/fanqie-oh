@@ -7,6 +7,7 @@ import 'package:http/http.dart' as http;
 import '../src/rust/api.dart' as rust;
 import '../src/rust/frb_generated.dart';
 import 'app_log.dart';
+import 'core_library_manager.dart';
 import 'rust_bootstrap.dart';
 import 'secure_key_provider.dart';
 
@@ -16,11 +17,17 @@ import 'secure_key_provider.dart';
 /// business contract - including "HTTP 200 with a business error code" - is
 /// expressed that way by the Rust core.
 class BackendResponse {
-  const BackendResponse(this.statusCode, this.body, this.contentType);
+  const BackendResponse(
+    this.statusCode,
+    this.body,
+    this.contentType, {
+    this.resourceBase,
+  });
 
   final int statusCode;
   final Uint8List body;
   final String contentType;
+  final String? resourceBase;
 }
 
 /// Raised when a call was cancelled, or exceeded its deadline.
@@ -120,6 +127,11 @@ abstract class BackendTransport {
   /// Only callers that cross the socket must present it - FFI calls stay in
   /// process and are never gated.
   String get capability => '';
+
+  /// Monotonic routing generation bumped whenever the active backend route or
+  /// fallback configuration changes so request de-duplication never shares an
+  /// in-flight response across a route flip.
+  int get routeEpoch => 0;
 
   Future<BackendResponse> send(
     String method,
@@ -238,36 +250,70 @@ class RustBackendTransport implements BackendTransport {
     if (cached != null) return cached;
     if (runtimeInitialized()) return _runtimeReady = Future<void>.value();
     late final Future<void> attempt;
-    attempt = Future<void>.sync(runtimeInitializer).catchError((
-      Object error,
-      StackTrace stack,
-    ) {
-      if (identical(_runtimeReady, attempt)) _runtimeReady = null;
-      if (runtimeInitialized()) {
-        try {
-          disposeRuntime();
-        } catch (resetError, resetStack) {
-          // FRB could not release the half-initialized state. There is no
-          // other reset entry point, so the process cannot retry cleanly;
-          // make that actionable instead of looping on the same StateError.
+    attempt = Future<void>.sync(() async {
+      try {
+        await runtimeInitializer();
+      } catch (error, stack) {
+        if (runtimeInitialized()) {
+          try {
+            disposeRuntime();
+          } catch (resetError, resetStack) {
+            AppLog.e(
+              'backend',
+              'Flutter Rust Bridge 运行时复位失败，需要重启应用',
+              error: resetError,
+              stack: resetStack,
+            );
+          }
+        }
+        final coreLibrary = CoreLibraryManager.instance;
+        if (!coreLibrary.startupUsesImportedCore) {
+          if (identical(_runtimeReady, attempt)) _runtimeReady = null;
           AppLog.e(
             'backend',
-            'Flutter Rust Bridge 运行时复位失败，需要重启应用',
-            error: resetError,
-            stack: resetStack,
+            'Flutter Rust Bridge 运行时初始化失败',
+            error: error,
+            stack: stack,
           );
+          Error.throwWithStackTrace(error, stack);
+        }
+        AppLog.w('backend', '导入核心初始化失败，正在回退内置核心');
+        try {
+          await coreLibrary.rollBackImportedCore();
+          await runtimeInitializer();
+        } catch (fallbackError, fallbackStack) {
+          if (identical(_runtimeReady, attempt)) _runtimeReady = null;
+          AppLog.e(
+            'backend',
+            '内置核心初始化也失败',
+            error: fallbackError,
+            stack: fallbackStack,
+          );
+          Error.throwWithStackTrace(fallbackError, fallbackStack);
         }
       }
-      AppLog.e(
-        'backend',
-        'Flutter Rust Bridge 运行时初始化失败，下次启动重试',
-        error: error,
-        stack: stack,
-      );
-      Error.throwWithStackTrace(error, stack);
     });
     _runtimeReady = attempt;
     return attempt;
+  }
+
+  /// Disposes an imported runtime that initialized but failed backend startup,
+  /// disables its file, and loads the bundled library for one same-launch
+  /// retry. Returns false when this process did not start from an import.
+  Future<bool> fallbackToBundledCore() async {
+    final coreLibrary = CoreLibraryManager.instance;
+    if (!coreLibrary.startupUsesImportedCore) return false;
+    return _serialize(() async {
+      if (!coreLibrary.startupUsesImportedCore) return false;
+      final session = _session;
+      if (session != null) await _retire(session);
+      _runtimeReady = null;
+      if (runtimeInitialized()) disposeRuntime();
+      await coreLibrary.rollBackImportedCore();
+      await runtimeInitializer();
+      _runtimeReady = Future<void>.value();
+      return true;
+    });
   }
 
   /// The loader [ensureRuntime] runs on first use; production always uses
@@ -311,6 +357,9 @@ class RustBackendTransport implements BackendTransport {
 
   @override
   String get capability => _capability;
+
+  @override
+  int get routeEpoch => 0;
 
   /// Process-wide monotonic id source.
   ///
@@ -703,6 +752,9 @@ class HttpBackendTransport implements BackendTransport {
   /// Mutable because the FFI transport only learns it once the core is up.
   @override
   String capability;
+
+  @override
+  int get routeEpoch => 0;
 
   @override
   Future<BackendResponse> send(

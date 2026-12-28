@@ -1,16 +1,28 @@
+import '../widgets/app_popup_menu.dart';
+import '../widgets/tablet_layout.dart';
+
 import 'package:flutter/gestures.dart';
 
 import '../services/desktop_platform.dart';
 import '../services/audio_floating_routes.dart';
 import '../widgets/desktop_chapter_sidebar.dart';
 import '../widgets/desktop_shell_scope.dart';
+import '../widgets/reader/desktop_reader_top_bar.dart';
+import '../widgets/reader/desktop_reader_layout.dart';
+import '../widgets/reader/reader_tap_zone_sheet.dart';
+import '../widgets/audio/default_voice_sheet.dart';
+import 'legado_http_tts_page.dart';
+import 'system_tts_settings_page.dart';
+import '../widgets/reader/settings/reader_font_picker_sheet.dart';
 
 import 'dart:async';
 import 'dart:collection';
 import 'dart:math' as math;
+import 'dart:ui' show ColorFilter, ImageFilter;
 
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/scheduler.dart' show SchedulerBinding;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
@@ -30,23 +42,39 @@ import '../models/media_id.dart';
 import '../services/backend_transport.dart' show BackendRequest;
 import '../services/platform_capabilities.dart';
 import '../services/player_history.dart';
+import '../services/plugin_manager.dart';
+import '../services/video_catalogue.dart';
+import '../widgets/reader/reader_book_end_sheet.dart';
 import '../widgets/reader/reader_video_button.dart';
 import '../widgets/reader/reader_listen_button.dart';
+import '../widgets/reader/txt_toc_resplit_sheet.dart';
 import 'player_page.dart';
 import '../services/api_client.dart';
+import '../services/user_facing_error.dart';
 import '../services/app_theme.dart';
+import '../services/theme_package.dart';
+import '../widgets/theme_backdrop.dart';
+import '../services/app_links.dart';
 import '../services/chapter_cache_store.dart';
 import '../services/chapter_request_tracker.dart';
+import '../services/ai_reading/ai_chapter_snapshot.dart';
+import '../services/ai_reading/ai_comment_hints.dart';
 import '../services/ai_reading/ai_controller.dart';
 import '../services/ai_reading/ai_coordinator.dart';
+import '../services/ai_reading/ai_feedback.dart';
 import '../services/ai_reading/ai_models.dart';
 import '../services/chapter_text_formatter.dart';
 import '../services/text_replacement_engine.dart';
 import '../services/text_replacement_store.dart';
 import '../services/imported_book_store.dart';
+import '../services/local_txt_resplitter.dart';
 import '../services/library_store.dart';
+import '../services/legado_http_tts_rule.dart';
+import '../services/legado_http_tts_store.dart';
 import '../services/listening_session.dart';
 import '../services/reader_device.dart';
+import '../services/reader_background_store.dart';
+import '../services/reader_background_textures.dart';
 import '../services/reader_follow_poll.dart';
 import '../widgets/reader/eink_reading.dart';
 import '../widgets/reader/reader_player_pill.dart';
@@ -60,10 +88,34 @@ import '../services/volume_key.dart';
 import '../services/reader_bookmark_store.dart';
 import '../services/playlet_share.dart';
 import '../services/reader_full_search.dart';
+import '../services/reader_search_options.dart';
 import '../services/reader_history.dart';
+import '../services/reader_chapter_order.dart';
 import '../services/audio_preferences.dart';
 import '../services/drama_feature_preferences.dart';
 import '../services/reader_preferences.dart';
+import '../services/reader_menu_settings.dart';
+import '../services/reader_style_store.dart';
+import '../services/reader_highlight_rules.dart';
+import '../services/reader_content_config.dart';
+import '../services/reader_characters.dart';
+import '../services/reader_ai_features.dart';
+import '../services/reader_config_values.dart';
+import '../services/reader_epub_document.dart';
+import '../services/reader_epub_projection.dart';
+import '../widgets/reader/reader_epub_surface.dart';
+import '../widgets/reader/reader_character_sheet.dart';
+import '../widgets/reader/reader_ai_features_sheet.dart';
+import '../models/text_replacement_rule.dart';
+import '../widgets/reader/reader_presets_sheet.dart';
+import '../widgets/reader/reader_advanced_style_sheet.dart';
+import '../widgets/reader/reader_configurable_tips.dart';
+import '../widgets/reader/reader_more_config_sheet.dart';
+import '../widgets/reader/reader_menu_settings_sheet.dart';
+import '../widgets/reader/reader_floating_rail.dart';
+import '../widgets/reader/reader_content_settings_sheet.dart';
+import '../widgets/reader/settings/reader_turn_settings.dart';
+import '../services/reader_auto_read.dart';
 import '../services/reader_tap_zones.dart';
 import '../services/reader_underline_store.dart';
 import '../services/shelf_store.dart';
@@ -72,14 +124,15 @@ import '../services/shelf_toggle.dart';
 import '../services/system_tts.dart';
 import '../widgets/app_ui/app_ui_scope.dart';
 import '../widgets/chapter_cache_sheet.dart';
+import '../widgets/system_insets_scope.dart';
 import '../widgets/reader/reader_appearance_sheet.dart';
 import '../widgets/reader/reader_bubble.dart';
 import '../widgets/reader/reader_chapter_layout.dart';
 import '../widgets/reader/reader_joined_scroll.dart';
 import '../widgets/reader/cue_index.dart';
 import '../widgets/reader/reader_bookmarks_panel.dart';
-import '../widgets/reader/reader_book_panel.dart';
 import '../widgets/reader/reader_book_notes.dart';
+import '../widgets/reader/reader_underline_editor.dart';
 import '../widgets/reader/reader_chrome.dart';
 import '../widgets/reader/reader_classic_chrome.dart';
 import '../widgets/reader/reader_classic_more_sheet.dart';
@@ -92,8 +145,14 @@ import '../widgets/reader/reader_controls.dart';
 import '../widgets/reader/reader_cutout_insets.dart';
 import '../widgets/reader/reader_directory_sheet.dart';
 import '../widgets/reader/reader_illustration.dart';
+import '../widgets/reader/reader_rule_rendering.dart';
+import '../widgets/reader/reader_ideas_panel.dart';
 import '../widgets/reader/reader_ideas_sheet.dart';
+import '../widgets/reader/reader_page_curl.dart';
+import '../widgets/reader/reader_page_ripple.dart';
 import '../widgets/reader/reader_paged_view.dart';
+import '../widgets/reader/reader_auto_read_sheet.dart';
+import '../services/reader_auto_read_speed.dart';
 import '../widgets/reader/reader_paragraph_menu.dart';
 import 'ai_reading/ai_edit_detail_sheet.dart';
 import 'ai_reading/feedback/ai_missed_sheet.dart';
@@ -102,6 +161,7 @@ import '../widgets/ai_reading/ai_ui.dart';
 import '../widgets/reader/reader_status_bar.dart';
 import '../widgets/reader/reader_text_selection.dart';
 import '../widgets/reader/reader_theme.dart';
+import '../widgets/reader/reader_custom_background.dart';
 import '../widgets/reader/settings/reader_settings_widgets.dart';
 import '../widgets/wenku/wenku_ui.dart';
 import 'audio_page.dart';
@@ -109,18 +169,26 @@ import 'text_replacement_page.dart';
 import 'detail_page.dart';
 
 part 'reader/reader_page_fields.dart';
+part 'reader/reader_page_toc.dart';
 part 'reader/reader_page_listening.dart';
+part 'reader/reader_page_auto_read.dart';
 part 'reader/reader_page_listening_launch.dart';
 part 'reader/reader_page_selection.dart';
 part 'reader/reader_page_selection_overlay.dart';
 part 'reader/reader_page_chapter_loading.dart';
 part 'reader/reader_page_ideas.dart';
 part 'reader/reader_page_preferences.dart';
+part 'reader/reader_page_configuration.dart';
+part 'reader/reader_page_epub.dart';
 part 'reader/reader_page_navigation.dart';
 part 'reader/reader_page_book_panel.dart';
+part 'reader/reader_page_book_end.dart';
 part 'reader/reader_page_full_search.dart';
 part 'reader/reader_page_progress.dart';
 part 'reader/reader_page_build.dart';
+part 'reader/reader_page_desktop.dart';
+part 'reader/reader_page_desktop_history.dart';
+part 'reader/reader_page_desktop_settings.dart';
 part 'reader/reader_page_content.dart';
 part 'reader/reader_page_joined_content.dart';
 part 'reader/reader_page_video.dart';
@@ -141,13 +209,6 @@ typedef ParagraphCommentResolver =
       String? cursor,
     );
 
-/// 朗读句高亮的底色要不要画。
-///
-/// 用户要求单独验证「双击 / 中键跳到那一段」这件事，先把暖黄底色关掉：
-/// 底色会盖住正文，也容易让人把"跳转生效"误认成"高亮亮了"。关掉之后
-/// 跳转链路（字幕 → 时间 → seek）完全不变，见 `_seekToTappedSentence`。
-const bool kReaderHighlightWash = false;
-
 class ReaderPage extends StatefulWidget {
   final String bookId;
   final String title;
@@ -155,12 +216,21 @@ class ReaderPage extends StatefulWidget {
   final List<Chapter> chapters;
   final int startIndex;
 
+  /// Start narration once, after restoring the first visible reading position.
+  final bool listenOnOpen;
+
   /// Disable Fanqie-specific online reader actions (comments, listening/video,
   /// manual downloads and share). This is not a source identifier or a blanket
   /// disk-cache switch: imported files stay local, while Shuqi uses its own
   /// loader and source-scoped encrypted automatic cache.
   final bool localOnly;
   final ChapterTextLoader? chapterLoader;
+
+  /// Whether the current source loader can explicitly refetch online content.
+  /// Defaults to the built-in online reader policy. Other online sources opt
+  /// in independently from [localOnly], which controls Fanqie-only actions.
+  /// Offline entry points must pass false even if they reuse an online ID.
+  final bool? canRefreshChapter;
   final ReaderStore? readerStore;
   final ReaderBookmarkStore? bookmarkStore;
   final ChapterCache? chapterCache;
@@ -195,7 +265,9 @@ class ReaderPage extends StatefulWidget {
     required this.chapters,
     required this.startIndex,
     this.localOnly = false,
+    this.listenOnOpen = false,
     this.chapterLoader,
+    this.canRefreshChapter,
     this.readerStore,
     this.bookmarkStore,
     this.chapterCache,
@@ -218,10 +290,7 @@ class ReaderPage extends StatefulWidget {
 // Note: 菜单覆盖层与正文布局分离；见
 // .agents/notes/implemented/feature/2026-09-10-reader-interface.md
 class _ReaderPageState extends State<ReaderPage>
-    with
-        SingleTickerProviderStateMixin,
-        WidgetsBindingObserver,
-        _ReaderPageFields {
+    with TickerProviderStateMixin, WidgetsBindingObserver, _ReaderPageFields {
   /// Calls [setState] on behalf of the logic split into the `reader/` parts.
   ///
   /// Those extensions are methods of this State at runtime, but the analyzer
@@ -229,8 +298,39 @@ class _ReaderPageState extends State<ReaderPage>
   /// member use, so they call through here instead.
   void _setState(VoidCallback fn) => setState(fn);
 
+  @visibleForTesting
+  ReaderPreferences get debugPreferences => _preferences;
+
+  @visibleForTesting
+  bool get debugPreferencesReady => _preferencesReady;
+
+  @visibleForTesting
+  ReaderPreferences get debugDisplayPreferences => _displayPreferences;
+
+  @visibleForTesting
+  Color get debugEffectiveBackgroundColor => _effectiveBackgroundColor;
+
+  bool _autoReadDisposed = false;
+  late final VoidCallback _desktopFullscreenListener = _syncDesktopImmersion;
+  late final VoidCallback _autoReadChangedListener = _onAutoReadChanged;
+  late final VoidCallback _ruleConfigurationChangedListener =
+      _onRuleConfigurationChanged;
+  late final VoidCallback _readerAiFeaturesChangedListener =
+      _onReaderAiFeaturesChanged;
+  late final VoidCallback _underlineStoreChangedListener =
+      _onUnderlineStoreChanged;
+
+  late final ReaderAutoReadEngine _autoRead = ReaderAutoReadEngine(
+    vsync: this,
+    viewportHeight: _autoReadViewportHeight,
+    canAdvance: _canAutoReadAdvance,
+    onAdvance: _advanceAutoRead,
+    onDiscretePage: _autoReadDiscretePage,
+  )..addListener(_autoReadChangedListener);
+
   Future<void> _onReplacementChanged() async {
     if (!mounted || _loading || _error != null) return;
+    _closeSearchSession();
     final generation = ++_replacementGeneration;
     final loadGeneration = _loadGeneration;
     final chapter = _chapter;
@@ -347,7 +447,7 @@ class _ReaderPageState extends State<ReaderPage>
     if (!session.matchesChapter(_chapter.itemId)) {
       // 真人讲书会按时间轴把当前音频章节别名成原著章节；跟随要翻到的是
       // 原著那一章，而不是音频章节 id。
-      final next = widget.chapters.indexWhere(
+      final next = _chapters.indexWhere(
         (c) => c.itemId == session.readerChapterId,
       );
       // 控制栏展开 / 自动翻页中的闸门由 [_jumpToChapter] 自己再查一遍。
@@ -368,6 +468,12 @@ class _ReaderPageState extends State<ReaderPage>
   @override
   void initState() {
     super.initState();
+    _sourceChapters = widget.chapters;
+    _chapters = _sourceChapters;
+    _index = _chapters.isEmpty
+        ? 0
+        : widget.startIndex.clamp(0, _chapters.length - 1);
+    DramaFeaturePreferences.visibility.addListener(_onDramaChanged);
     _chrome = AnimationController(
       vsync: this,
       duration: WenkuMotion.enter,
@@ -403,19 +509,25 @@ class _ReaderPageState extends State<ReaderPage>
     _appActive =
         WidgetsBinding.instance.lifecycleState == null ||
         WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
+    _deviceActive =
+        _appActive ||
+        WidgetsBinding.instance.lifecycleState == AppLifecycleState.inactive;
     _followPoll.sync();
-    _index = widget.chapters.isEmpty
-        ? 0
-        : widget.startIndex.clamp(0, widget.chapters.length - 1);
-    _lastEinkRefreshChapterId = widget.chapters.isEmpty
-        ? null
-        : widget.chapters[_index].itemId;
+    _lastEinkRefreshChapterId = _chapters.isEmpty ? null : _chapter.itemId;
     EinkRefreshService.instance.flashRequest.addListener(_onEinkFlashRequest);
+    einkModeNotifier.addListener(_onEinkModeChanged);
     _scrollController.addListener(_onScroll);
     _bookmarkStore.changes.addListener(_refreshPageBookmarks);
+    _listenedUnderlineStore = _underlineStore;
+    _listenedUnderlineStore!.changes.addListener(
+      _underlineStoreChangedListener,
+    );
     unawaited(_refreshPageBookmarks());
     _preferencesFuture = _loadPreferences();
-    if (widget.chapters.isEmpty) {
+    if (isMediaDesktop) {
+      ShelfStore.instance.listenable.addListener(_onDesktopShelfChanged);
+    }
+    if (_sourceChapters.isEmpty) {
       _loading = false;
       _error = '暂无可阅读章节';
     } else {
@@ -423,32 +535,49 @@ class _ReaderPageState extends State<ReaderPage>
       if (_usesChapterDiskCache) {
         unawaited(_ensureCatalog().catchError((_) {}));
       }
-      _load();
+      unawaited(_initializeChapterOrder());
     }
   }
 
   @override
   void didUpdateWidget(covariant ReaderPage oldWidget) {
     super.didUpdateWidget(oldWidget);
+    final oldUnderlineStore =
+        oldWidget.underlineStore ?? ReaderUnderlineStore.instance;
+    final nextUnderlineStore = _underlineStore;
+    if (!identical(oldUnderlineStore, nextUnderlineStore)) {
+      oldUnderlineStore.changes.removeListener(_underlineStoreChangedListener);
+      _listenedUnderlineStore = nextUnderlineStore;
+      nextUnderlineStore.changes.addListener(_underlineStoreChangedListener);
+    }
+    if (oldWidget.bookId != widget.bookId) {
+      _desktopComments = null;
+      _resetDesktopNavigation();
+      _stopAutoTurn();
+      _tocWordCounts.clear();
+    }
     if (identical(oldWidget.chapters, widget.chapters) ||
         widget.chapters.isEmpty ||
         oldWidget.chapters.isEmpty) {
       return;
     }
-    final chapterId = oldWidget.chapters[_index].itemId;
-    final next = widget.chapters.indexWhere((c) => c.itemId == chapterId);
-    _index = next < 0 ? _index.clamp(0, widget.chapters.length - 1) : next;
+    _sourceChapters = widget.chapters;
     _catalogFuture = null;
+    _tocCachedIdsFuture = null;
+    _tocAiStatusesFuture = null;
+    _tocWordCounts.clear();
     if (_usesChapterDiskCache) unawaited(_ensureCatalog().catchError((_) {}));
-    if (next < 0) unawaited(_load());
+    unawaited(_applyChapterOrder());
   }
+
+  bool get _reduceReaderMotion =>
+      _effectivePreset.isEink || _ambientReduceReaderMotion;
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
     AudioFloatingRouteScope.configure(context, hidden: true);
-    _reduceReaderMotion =
-        _effectivePreset.isEink ||
+    _ambientReduceReaderMotion =
         MediaQuery.disableAnimationsOf(context) ||
         MediaQuery.accessibleNavigationOf(context) ||
         !PerformanceScope.of(context).motion;
@@ -458,9 +587,16 @@ class _ReaderPageState extends State<ReaderPage>
       _dismissReaderNotice();
     }
     final current = ModalRoute.isCurrentOf(context) ?? true;
+    _device.updateOrientationRoute(context, (settings) {
+      if (!mounted) return;
+      if (settings != null) setState(() => _menuSettings = settings);
+      _syncOrientation();
+    });
     if (_routeCurrent != current) {
       _routeCurrent = current;
       if (!current) {
+        ++_chapterPrefetchGeneration;
+        _pauseAutoTurn();
         _cancelVideoOpen();
         _dismissReaderNotice();
       }
@@ -472,9 +608,12 @@ class _ReaderPageState extends State<ReaderPage>
       if (current) {
         _ideasSheetOpen = false;
         _readerPanelOpen = false;
+        _leavingForChildRoute = false;
+        _resumeAutoReadAfterMenu();
       }
       _syncSystemBars();
       _syncVolumeKeyEnabled();
+      _syncEinkRefreshMode();
     }
     _syncDesktopShell();
   }
@@ -487,18 +626,70 @@ class _ReaderPageState extends State<ReaderPage>
     _addressToPlayback();
   }
 
+  void _onDramaChanged() {
+    if (!DramaFeaturePreferences.visible) {
+      _videoMatchRequest?.cancel();
+      _videoMatchRequest = null;
+      _videoMatchAttempt = null;
+      _cancelVideoOpen();
+    } else if (_controlsVisible) {
+      unawaited(_loadVideoMatch());
+    }
+    _setState(() {});
+  }
+
   @override
   void dispose() {
-    if (isWindowsDesktop) {
-      DesktopShellState.clearReaderChrome(_desktopShellOwner);
+    _keepLightTimer?.cancel();
+    ReaderHighlightRuleStore.instance.removeListener(
+      _ruleConfigurationChangedListener,
+    );
+    ReaderCharacterStore.instance.removeListener(
+      _ruleConfigurationChangedListener,
+    );
+    ReaderAiFeaturesStore.instance.removeListener(
+      _readerAiFeaturesChangedListener,
+    );
+    ReaderCharacterStore.instance.setActiveWork(null);
+    _unsubscribeChapterOrder?.call();
+    _autoReadDisposed = true;
+    _autoRead.removeListener(_autoReadChangedListener);
+    DramaFeaturePreferences.visibility.removeListener(_onDramaChanged);
+    _desktopReturnTimer?.cancel();
+    _desktopFontHint?.cancel();
+    _desktopExitHint?.cancel();
+    if (_desktopImmersive) {
+      DesktopPlatform.fullscreen.removeListener(_desktopFullscreenListener);
+      if (!_desktopImmersion!.fullscreen) {
+        unawaited(DesktopPlatform.instance.setFullscreen(false));
+      }
     }
+    _desktopHover.dispose();
+    if (isMediaDesktop) {
+      ShelfStore.instance.listenable.removeListener(_onDesktopShelfChanged);
+      if (isWindowsDesktop) {
+        DesktopShellState.clearReaderChrome(_desktopShellOwner);
+      }
+      if (DesktopPlatform.miniWindowMode.value ==
+          DesktopMiniWindowMode.reader) {
+        unawaited(DesktopPlatform.instance.exitMiniWindow());
+      }
+    }
+    _desktopFocusNode.dispose();
     _bookmarkStore.changes.removeListener(_refreshPageBookmarks);
+    (_listenedUnderlineStore ?? _underlineStore).changes.removeListener(
+      _underlineStoreChangedListener,
+    );
+    _listenedUnderlineStore = null;
+    _underlineLoadGeneration++;
     _pageBookmarksGeneration++;
     _readerToastTimer?.cancel();
     _chrome.dispose();
     _locationHighlightTimer?.cancel();
     _progressPreviewActive = false;
     _pendingChapterPreview = null;
+    _pagePreviewIndex = null;
+    _pagePreviewStartPage = null;
     _videoMatchRequest?.cancel();
     _videoOpenRequest?.cancel();
     _controlsVisibility.dispose();
@@ -522,7 +713,8 @@ class _ReaderPageState extends State<ReaderPage>
     ++_replacementGeneration;
     _unregisterFairMemoryFlush?.call();
     _unregisterFairMemoryFlush = null;
-    _autoTurnTimer?.cancel();
+    _autoRead.dispose();
+    _autoReadProgress.dispose();
     WidgetsBinding.instance.removeObserver(this);
     ++_deviceGeneration;
     unawaited(_deviceSubscription?.cancel());
@@ -534,12 +726,15 @@ class _ReaderPageState extends State<ReaderPage>
     _saveTimer?.cancel();
     _settleReadTime();
     _sessionActive = false;
-    unawaited(_persistProgress());
+    unawaited(_persistProgress(lifecycleFlush: true));
     EinkRefreshService.instance.flashRequest.removeListener(
       _onEinkFlashRequest,
     );
+    einkModeNotifier.removeListener(_onEinkModeChanged);
     _einkFlashTimer?.cancel();
+    _releaseEinkRefreshMode();
     _scrollController.dispose();
+    _fullPageTurnController.dispose();
     super.dispose();
   }
 
@@ -547,6 +742,7 @@ class _ReaderPageState extends State<ReaderPage>
   void didChangeMetrics() {
     // Keyboard and orientation changes invalidate a transient notice's margin.
     _dismissReaderNotice();
+    _resetAutoRead();
   }
 
   @override
@@ -557,21 +753,22 @@ class _ReaderPageState extends State<ReaderPage>
         desktopInactiveStillVisible(state)) {
       return;
     }
+    debugPrint(
+      '[reader-system-bars] lifecycle=${state.name} '
+      'focused=$_appActive windowSession=$_deviceActive',
+    );
     final resumed = state == AppLifecycleState.resumed;
+    final focusRegained = resumed && !_appActive;
     if (!resumed && _appActive) {
       _finishChapterPreview();
       _cancelVideoOpen();
       _stopAutoTurn();
-      ++_deviceGeneration;
-      unawaited(_device.suspend());
       _settleReadTime();
       _sessionActive = false;
       _appActive = false;
-      unawaited(_persistProgress());
+      unawaited(_persistProgress(lifecycleFlush: true));
     } else if (resumed && !_appActive) {
       _appActive = true;
-      _syncSystemBars();
-      unawaited(_refreshDevice());
       if (!_loading && _content.isNotEmpty) {
         _readStart = DateTime.now();
         _sessionActive = true;
@@ -580,16 +777,42 @@ class _ReaderPageState extends State<ReaderPage>
         }
       }
     }
+    // Android's immersive confirmation takes focus (inactive), but the reader
+    // is still visible. Suspending here restores the bars, dismisses that
+    // confirmation mid-gesture, then recreates it when focus returns.
+    if (!resumed && state != AppLifecycleState.inactive && _deviceActive) {
+      _deviceActive = false;
+      ++_deviceGeneration;
+      debugPrint('[reader-system-bars] suspend: reader hidden');
+      unawaited(_device.suspend());
+    } else if (resumed && !_deviceActive) {
+      _deviceActive = true;
+      _syncOrientation();
+      // Actual backgrounding may restore Android's bars. Reacquire once;
+      // temporary system-window focus loss must not resend immersive mode.
+      _syncSystemBars(force: true);
+    }
+    // Status broadcasts can arrive while inactive, and Android's brightness
+    // slider lives in the notification shade. Refresh that snapshot on focus
+    // return without releasing/reacquiring the system bars.
+    if (focusRegained) unawaited(_refreshDevice());
     // 前台/后台切换不影响原生层音量键拦截（在 Activity 层，与 Flutter 生命周期
     // 无关），故此处无需重挂监听；仅同步一次状态即可。
     _followPoll.sync();
     _syncVolumeKeyEnabled();
+    _syncEinkRefreshMode();
+  }
+
+  void _onEinkModeChanged() {
+    if (!mounted) return;
+    _syncEinkRefreshMode();
+    setState(() {});
   }
 
   /// 软件白闪：盖一张全屏白帧 150ms 再撤掉。白帧本身就是一次可见闪烁，
   /// 墨水屏上这正是全刷的观感；连续请求进来时重计时，不叠加多闪。
   void _onEinkFlashRequest() {
-    if (!mounted) return;
+    if (!mounted || !_einkEpdActive || !einkModeNotifier.value) return;
     _einkFlashTimer?.cancel();
     if (!_einkFlashVisible) setState(() => _einkFlashVisible = true);
     _einkFlashTimer = Timer(const Duration(milliseconds: 150), () {
@@ -600,18 +823,21 @@ class _ReaderPageState extends State<ReaderPage>
 
   @override
   Widget build(BuildContext context) {
-    if (widget.chapters.isEmpty) {
+    if (_sourceChapters.isEmpty) {
       return Scaffold(
         appBar: AppBar(title: Text(widget.title)),
         body: _errorView(),
       );
     }
+    final reader = MediaQuery(
+      data: readerMediaQueryWithCutoutInsets(
+        StableSystemInsetsScope.rawMediaQueryOf(context),
+      ),
+      child: Builder(builder: _buildReader),
+    );
     return DisplaySafeBackground(
       color: _effectivePreset.backgroundColor,
-      child: MediaQuery(
-        data: readerMediaQueryWithCutoutInsets(MediaQuery.of(context)),
-        child: Builder(builder: _buildReader),
-      ),
+      child: reader,
     );
   }
 }

@@ -7,6 +7,7 @@ import 'package:fqapp/models/home_cell.dart';
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/pages/home_provider.dart';
 import 'package:fqapp/services/api_client.dart';
+import 'package:fqapp/services/app_theme.dart';
 import 'package:fqapp/services/home_feed_cache.dart';
 import 'package:hive_ce_flutter/hive_ce_flutter.dart';
 
@@ -23,12 +24,47 @@ void main() {
     HomeFeedCache.hiveReady = false;
   });
 
+  test('漫画首页按书城类型 9 翻页，排除混入的小说与漫剧', () async {
+    final requested = <(int, int)>[];
+    final provider = NotifierProvider<HomeNotifier, HomeState>(
+      () => HomeNotifier(
+        usesLocalTabs: true,
+        initialTabIndex: HomeNotifier.tabs.indexOf('漫画'),
+        homepageLoader:
+            ({int tabType = 2, int offset = 0, String? sessionId}) async {
+              requested.add((tabType, offset));
+              return HomepagePage(
+                items: [
+                  _item('novel'),
+                  _item('animation', kind: 'manju'),
+                  if (offset != 0) _item('comic-$offset', kind: 'manga'),
+                ],
+                nextOffset: offset < 20 ? offset + 10 : null,
+                sessionId: 'comic',
+              );
+            },
+        mangaSearchLoader: ({int offset = 0}) async => fail('不应走搜索'),
+      ),
+    );
+    final container = ProviderContainer();
+    addTearDown(container.dispose);
+    final notifier = container.read(provider.notifier);
+    await notifier.load();
+    await notifier.loadMore();
+    expect(requested, [(9, 0), (9, 10), (9, 20)]);
+    expect(container.read(provider).items.map((item) => item.id), [
+      'comic-10',
+      'comic-20',
+    ]);
+  });
+
   test(
     'legacy manga search stops on duplicates without a real cursor',
     () async {
       final offsets = <int>[];
       final provider = NotifierProvider<HomeNotifier, HomeState>(
         () => HomeNotifier(
+          homepageLoader: _emptyHomepage,
           mangaSearchLoader: ({int offset = 0}) async {
             offsets.add(offset);
             return [
@@ -118,6 +154,7 @@ void main() {
         final offsets = <int>[];
         final provider = NotifierProvider<HomeNotifier, HomeState>(
           () => HomeNotifier(
+            homepageLoader: _emptyHomepage,
             mangaSearchLoader: ({int offset = 0}) async {
               offsets.add(offset);
               return [
@@ -142,32 +179,39 @@ void main() {
     );
   }
 
-  test('manga continues after an empty first page', () async {
-    final offsets = <int>[];
-    final provider = NotifierProvider<HomeNotifier, HomeState>(
-      () => HomeNotifier(
-        mangaSearchLoader: ({int offset = 0}) async {
-          offsets.add(offset);
-          return [
-            SearchTab(
-              title: '漫画',
-              items: offset == 0 ? [] : [_item('a', kind: 'manga')],
-              hasMore: offset == 0,
-              nextOffset: 17,
-            ),
-          ];
-        },
-      ),
-    );
-    final container = ProviderContainer();
-    addTearDown(container.dispose);
-    final notifier = container.read(provider.notifier);
-    await _loadTab(notifier, HomeNotifier.tabs.indexOf('漫画'));
-    expect(container.read(provider).hasMore, isTrue);
-    await notifier.loadMore();
-    expect(offsets, [0, 17]);
-    expect(container.read(provider).items.map((item) => item.id), ['a']);
-  });
+  test(
+    'manga continues after a failed feed and empty first search page',
+    () async {
+      final offsets = <int>[];
+      final provider = NotifierProvider<HomeNotifier, HomeState>(
+        () => HomeNotifier(
+          usesLocalTabs: true,
+          homepageLoader:
+              ({int tabType = 2, int offset = 0, String? sessionId}) async =>
+                  throw const ApiException('书城不可用'),
+          mangaSearchLoader: ({int offset = 0}) async {
+            offsets.add(offset);
+            return [
+              SearchTab(
+                title: '漫画',
+                items: offset == 0 ? [] : [_item('a', kind: 'manga')],
+                hasMore: offset == 0,
+                nextOffset: 17,
+              ),
+            ];
+          },
+        ),
+      );
+      final container = ProviderContainer();
+      addTearDown(container.dispose);
+      final notifier = container.read(provider.notifier);
+      await _loadTab(notifier, HomeNotifier.tabs.indexOf('漫画'));
+      expect(container.read(provider).hasMore, isTrue);
+      await notifier.loadMore();
+      expect(offsets, [0, 17]);
+      expect(container.read(provider).items.map((item) => item.id), ['a']);
+    },
+  );
 
   for (final recommendationAvailable in [true, false]) {
     test('manju follows search cursors across duplicate and filtered-empty '
@@ -483,6 +527,147 @@ void main() {
     expect(container.read(provider).items.map((item) => item.id), ['novel']);
   });
 
+  test('墨水屏翻页与快照保留短剧区块归属，不误伤重复出现在书籍区块的卡片', () async {
+    HomeFeedCache.hiveReady = true;
+    final cache = HomeFeedCache();
+    final provider = NotifierProvider<HomeNotifier, HomeState>(
+      () => HomeNotifier(
+        feedCache: cache,
+        homepageLoader:
+            ({int tabType = 2, int offset = 0, String? sessionId}) async {
+              final items = offset == 0
+                  ? [_item('first')]
+                  : [_item('drama'), _item('both')];
+              return HomepagePage(
+                items: items,
+                cells: [
+                  HomeCell(
+                    showType: 384,
+                    name: offset == 0 ? '推荐' : '漫剧',
+                    id: '',
+                    style: const {},
+                    items: items,
+                    children: const [],
+                  ),
+                  if (offset != 0)
+                    HomeCell(
+                      showType: 385,
+                      name: '小说',
+                      id: '',
+                      style: const {},
+                      items: [items.last],
+                      children: const [],
+                    ),
+                ],
+                nextOffset: offset == 0 ? 10 : null,
+                sessionId: null,
+              );
+            },
+        searchLoader: (query, {int page = 1}) async => [],
+      ),
+    );
+    final container = ProviderContainer();
+    addTearDown(container.dispose);
+    final notifier = container.read(provider.notifier);
+    await notifier.load(manualRefresh: true);
+    einkModeNotifier.value = true;
+    addTearDown(() => einkModeNotifier.value = false);
+    await notifier.loadMore();
+    final state = container.read(provider);
+    expect(state.items.map((item) => item.fromDramaCell), [false, true, false]);
+    expect(state.cells.last.items.first.fromDramaCell, isTrue);
+    await cache.save(0, state.items, hasMore: false, cells: state.cells);
+    await Hive.close();
+    final reopened = HomeFeedCache();
+    await reopened.warmUp();
+    final snapshot = reopened.load(0)!;
+    expect(snapshot.cells.last.items.first.fromDramaCell, isTrue);
+    expect(snapshot.items.map((item) => item.fromDramaCell), [
+      false,
+      true,
+      false,
+    ]);
+  });
+
+  for (final fails in [true, false]) {
+    test('请求期间切换墨水屏不再发起漫剧搜索（接口失败 $fails）', () async {
+      final started = Completer<void>();
+      final response = Completer<HomepagePage>();
+      final queries = <String>[];
+      const empty = HomepagePage(items: [], nextOffset: null, sessionId: null);
+      final provider = NotifierProvider<HomeNotifier, HomeState>(
+        () => HomeNotifier(
+          homepageLoader:
+              ({int tabType = 2, int offset = 0, String? sessionId}) async {
+                if (tabType != 24) return empty;
+                started.complete();
+                return response.future;
+              },
+          searchLoader: (query, {int page = 1}) async {
+            queries.add(query);
+            return [];
+          },
+        ),
+      );
+      final container = ProviderContainer();
+      addTearDown(container.dispose);
+      final loading = container
+          .read(provider.notifier)
+          .load(manualRefresh: true);
+      await started.future;
+      einkModeNotifier.value = true;
+      addTearDown(() => einkModeNotifier.value = false);
+      if (fails) {
+        response.completeError(StateError('offline'));
+      } else {
+        response.complete(empty);
+      }
+      await loading;
+      expect(queries, isNot(contains('漫剧')));
+    });
+  }
+
+  test('墨水屏下推荐兜底和翻页不另行请求短剧与漫剧', () async {
+    einkModeNotifier.value = true;
+    addTearDown(() => einkModeNotifier.value = false);
+    final queries = <String>[];
+    final tabs = <int>[];
+    final provider = NotifierProvider<HomeNotifier, HomeState>(
+      () => HomeNotifier(
+        homepageLoader:
+            ({int tabType = 2, int offset = 0, String? sessionId}) async {
+              tabs.add(tabType);
+              return const HomepagePage(
+                items: [],
+                nextOffset: null,
+                sessionId: null,
+              );
+            },
+        searchLoader: (query, {int page = 1}) async {
+          queries.add(query);
+          return [
+            if (query == '漫画')
+              SearchTab(
+                title: query,
+                items: [_item('comic-$page', kind: 'manga')],
+                nextOffset: 10 * page,
+                hasMore: true,
+              ),
+          ];
+        },
+      ),
+    );
+    final container = ProviderContainer();
+    addTearDown(container.dispose);
+    final notifier = container.read(provider.notifier);
+    await notifier.load();
+    await notifier.loadMore();
+    expect(queries.where((query) => query == '漫画'), hasLength(2));
+    expect(queries, isNot(contains('短剧')));
+    expect(queries, isNot(contains('漫剧')));
+    expect(tabs, isNot(contains(24)));
+  });
+
   test('推荐流可用时首页只显示它自己的区块，不再混排其他来源', () async {
     // 官方书城 tab 只渲染自己的 block，不把短剧/漫画/听书交错进来。
     var searchCalls = 0;
@@ -639,6 +824,191 @@ void main() {
     // 已有内容保留（错误页不清空列表）。
     expect(state.items.map((i) => i.id), ['first-1']);
   });
+
+  test('分页失败切分类后仍保留重试，并从失败游标继续', () async {
+    final offsets = <int>[];
+    var failNextPage = true;
+    final provider = NotifierProvider<HomeNotifier, HomeState>(
+      () => HomeNotifier(
+        initialTabIndex: 1,
+        homepageLoader:
+            ({int tabType = 2, int offset = 0, String? sessionId}) async {
+              if (tabType != 2) {
+                return HomepagePage(
+                  items: [_item('other-tab', kind: 'video')],
+                  nextOffset: null,
+                  sessionId: null,
+                );
+              }
+              offsets.add(offset);
+              if (offset == 10 && failNextPage) {
+                failNextPage = false;
+                throw StateError('分页暂时失败');
+              }
+              return HomepagePage(
+                items: offset == 20 ? [] : [_item('novel-$offset')],
+                nextOffset: offset == 20 ? null : offset + 10,
+                sessionId: null,
+              );
+            },
+        searchLoader: (query, {int page = 1}) async => [],
+      ),
+    );
+    final container = ProviderContainer();
+    addTearDown(container.dispose);
+    final notifier = container.read(provider.notifier);
+    await notifier.load();
+    await notifier.loadMore();
+    final failure = container.read(provider).error;
+    expect(failure, isNotNull);
+
+    notifier.selectTab(2);
+    await _flushMicrotasks();
+    expect(container.read(provider).error, isNull);
+    notifier.selectTab(1);
+    await _flushMicrotasks();
+
+    expect(container.read(provider).error, failure);
+    expect(container.read(provider).hasMore, isFalse);
+    expect(container.read(provider).isLoadMore, isFalse);
+    expect(offsets, [0, 10], reason: '切回失败分类不自动重试');
+    await notifier.loadMore();
+    expect(offsets, [0, 10], reason: '只有显式重试才恢复失败分页');
+
+    await notifier.retryLoadMore();
+    expect(offsets, [0, 10, 10], reason: '重试使用失败页的原游标');
+    expect(container.read(provider).error, isNull);
+    expect(container.read(provider).items.map((item) => item.id), [
+      'novel-0',
+      'novel-10',
+    ]);
+    await notifier.loadMore();
+    expect(offsets, [0, 10, 10, 20]);
+    expect(container.read(provider).hasMore, isFalse);
+    expect(container.read(provider).error, isNull);
+  });
+
+  test('切分类取消追加后可继续原游标，迟到响应不能覆盖新分页', () async {
+    final cancelledPage = Completer<HomepagePage>();
+    final offsets = <int>[];
+    var appends = 0;
+    final provider = NotifierProvider<HomeNotifier, HomeState>(
+      () => HomeNotifier(
+        initialTabIndex: 1,
+        homepageLoader:
+            ({int tabType = 2, int offset = 0, String? sessionId}) async {
+              if (tabType != 2) {
+                return HomepagePage(
+                  items: [_item('other-tab', kind: 'video')],
+                  nextOffset: null,
+                  sessionId: null,
+                );
+              }
+              offsets.add(offset);
+              if (offset == 10 && ++appends == 1) return cancelledPage.future;
+              return HomepagePage(
+                items: [_item('novel-$offset')],
+                nextOffset: offset + 10,
+                sessionId: null,
+              );
+            },
+        searchLoader: (query, {int page = 1}) async => [],
+      ),
+    );
+    final container = ProviderContainer();
+    addTearDown(container.dispose);
+    final notifier = container.read(provider.notifier);
+    await notifier.load();
+    final interrupted = notifier.loadMore();
+    expect(container.read(provider).isLoadMore, isTrue);
+
+    notifier.selectTab(2);
+    await _flushMicrotasks();
+    notifier.selectTab(1);
+    expect(container.read(provider).isLoadMore, isFalse);
+    expect(container.read(provider).hasMore, isTrue);
+    expect(container.read(provider).error, isNull);
+
+    await notifier.loadMore();
+    expect(offsets, [0, 10, 10]);
+    cancelledPage.complete(
+      HomepagePage(
+        items: [_item('cancelled-response')],
+        nextOffset: 999,
+        sessionId: null,
+      ),
+    );
+    await interrupted;
+    expect(container.read(provider).items.map((item) => item.id), [
+      'novel-0',
+      'novel-10',
+    ]);
+    await notifier.loadMore();
+    expect(offsets, [0, 10, 10, 20]);
+  });
+
+  for (final cached in [false, true]) {
+    test('首屏失败保留错误并从首页重试（快照=$cached），刷新重新开始', () async {
+      HomeFeedCache.hiveReady = cached;
+      final cache = HomeFeedCache();
+      addTearDown(cache.close);
+      if (cached) {
+        await cache.save(1, [_item('cached-novel')], hasMore: true);
+      }
+      final offsets = <int>[];
+      final retried = Completer<HomepagePage>();
+      final provider = NotifierProvider<HomeNotifier, HomeState>(
+        () => HomeNotifier(
+          initialTabIndex: 1,
+          feedCache: cache,
+          homepageLoader:
+              ({int tabType = 2, int offset = 0, String? sessionId}) async {
+                offsets.add(offset);
+                if (offsets.length == 1) throw StateError('首屏失败');
+                if (offsets.length == 2) return retried.future;
+                return HomepagePage(
+                  items: [_item('refreshed')],
+                  nextOffset: 10,
+                  sessionId: null,
+                );
+              },
+          searchLoader: (query, {int page = 1}) async => [],
+        ),
+      );
+      final container = ProviderContainer();
+      addTearDown(container.dispose);
+      final notifier = container.read(provider.notifier);
+
+      await notifier.load();
+      expect(container.read(provider).error, isNotNull);
+      expect(container.read(provider).isLoading, isFalse);
+      expect(container.read(provider).hasMore, isFalse);
+      expect(container.read(provider).items.map((item) => item.id), [
+        if (cached) 'cached-novel',
+      ]);
+      final retry = notifier.retryLoadMore();
+      expect(container.read(provider).isLoading, isTrue);
+      expect(container.read(provider).isLoadMore, isFalse);
+      expect(container.read(provider).error, isNull);
+      retried.complete(
+        HomepagePage(
+          items: [_item('fresh-novel')],
+          nextOffset: 10,
+          sessionId: null,
+        ),
+      );
+      await retry;
+      expect(offsets, [0, 0]);
+      expect(container.read(provider).items.map((item) => item.id), [
+        'fresh-novel',
+      ]);
+      await notifier.load(manualRefresh: true);
+      expect(offsets, [0, 0, 0]);
+      expect(container.read(provider).isLoading, isFalse);
+      expect(container.read(provider).error, isNull);
+      expect(container.read(provider).items.single.id, 'refreshed');
+    });
+  }
 
   test('连续追加页在全部旧流之后形成唯一尾块，不复制也不前置', () async {
     // 真实 385 把书卡放在 339 children 里；flatten 先取 items。若追加页写进
@@ -1173,6 +1543,42 @@ void main() {
         tabType: 8,
       ));
     });
+
+    test(
+      'split Windows wings can retain manju identity in the short-drama feed',
+      () async {
+        final provider = NotifierProvider<HomeNotifier, HomeState>(
+          () => HomeNotifier(
+            usesLocalTabs: true,
+            initialTabIndex: HomeNotifier.tabs.indexOf('短剧'),
+            keepManjuInVideoFeed: true,
+            homepageLoader:
+                ({int tabType = 2, int offset = 0, String? sessionId}) async =>
+                    HomepagePage(
+                      items: [
+                        _item('live-action', kind: 'video'),
+                        _item('animation', kind: 'manju'),
+                      ],
+                      nextOffset: null,
+                      sessionId: null,
+                    ),
+            searchLoader: (query, {int page = 1}) async => [],
+            mangaSearchLoader: ({int offset = 0}) async => [],
+            manjuSearchLoader: ({int offset = 0}) async => [],
+          ),
+        );
+        final container = ProviderContainer();
+        addTearDown(container.dispose);
+        final notifier = container.read(provider.notifier);
+
+        await notifier.load();
+
+        expect(container.read(provider).items.map((item) => item.kind), [
+          'video',
+          'manju',
+        ]);
+      },
+    );
   });
 
   test('被取消的加载下次进入会回源', () async {
@@ -1338,6 +1744,12 @@ void main() {
     );
   });
 }
+
+Future<HomepagePage> _emptyHomepage({
+  int tabType = 2,
+  int offset = 0,
+  String? sessionId,
+}) async => const HomepagePage(items: [], nextOffset: null, sessionId: null);
 
 Future<void> _loadTab(HomeNotifier notifier, int tabIndex) async {
   if (tabIndex == 0) {

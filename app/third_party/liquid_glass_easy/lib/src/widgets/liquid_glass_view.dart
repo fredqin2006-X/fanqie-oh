@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:ui' as ui;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -9,18 +8,10 @@ import 'package:liquid_glass_easy/src/widgets/lens/liquid_glass_lens_scope.dart'
 import 'package:liquid_glass_easy/src/widgets/lens/liquid_glass_shaders.dart';
 import 'package:liquid_glass_easy/src/widgets/liquid_glass_engine.dart';
 import 'package:liquid_glass_easy/src/widgets/liquid_glass.dart';
-import 'package:liquid_glass_easy/src/widgets/utils/liquid_glass_adaptivity.dart';
 import 'package:liquid_glass_easy/src/widgets/utils/liquid_glass_refresh_rate.dart';
 // Flutter only re-exports `internal` from foundation.dart on newer SDKs.
 // ignore: unnecessary_import
 import 'package:meta/meta.dart';
-
-class _AdaptiveSampleRegion {
-  final Rect rect;
-  final ui.Path? mask;
-
-  const _AdaptiveSampleRegion(this.rect, this.mask);
-}
 
 // Main container that renders LiquidGlass lenses on top of a background
 class LiquidGlassView extends StatefulWidget {
@@ -146,55 +137,8 @@ class LiquidGlassView extends StatefulWidget {
   /// it. Ignored with [batch] off. Library-internal.
   final int? foregroundBatchId;
 
-  /// Per-lens region capture (Skia **sync** path only).
-  ///
-  /// When `true`, each per-frame capture grabs one small sub-image per
-  /// lens (the lens's own rect plus a small safety margin) instead of
-  /// rasterizing the whole [backgroundWidget], and the shader remaps
-  /// each sub-image via `u_imageOffset`/`u_imageSize`. Refraction
-  /// always samples inward, so the lens rect is all the shader needs.
-  ///
-  /// This is a performance optimization for views whose lenses cover a
-  /// small fraction of a large background (e.g. one draggable lens over
-  /// a full-screen photo): the capture cost scales with the captured
-  /// area. With many lenses spread across the view the per-capture
-  /// overhead multiplies, so measure before enabling.
-  ///
-  /// No effect on the Impeller path (which samples the live backdrop
-  /// directly, with no captures at all) or on views with
-  /// `useSync: false` (async captures are always full-frame).
-  final bool regionCapture;
-
-  /// **Internal.** Whether each `children` lens folds the captured
-  /// backdrop's alpha into its coverage (the shader's
-  /// `u_honorBackdropAlpha`), on the Skia capture path only. Defaults to
-  /// `false` — the capture is treated as opaque (matching Impeller), which
-  /// keeps the optical rim and avoids washing the lens body white. Set
-  /// `true` only when the captured `backgroundWidget` carries *authored*
-  /// transparency that must show through the glass — i.e. the
-  /// slider/toggle track. No effect on the Impeller path or on lens-
-  /// anywhere `child` lenses.
   final bool honorBackdropAlpha;
 
-  /// Enables the background-luminance sampler behind
-  /// `LiquidGlassAdaptivity` (see `LiquidGlassStyle.adaptivity`): a tiny
-  /// second capture of [backgroundWidget] at a low pixel ratio and frame
-  /// limit.
-  ///
-  /// `null` (the default) means **no sampling for this view** — adaptive
-  /// descendants fall back to their manual `permanentBrightness` /
-  /// platform brightness. Pass `const LiquidGlassAdaptiveSampling()` to
-  /// opt in with the standard tuning (pixelRatio 0.05, frameLimit 8).
-  /// Even when set, the sampler runs only while at least one descendant
-  /// has adaptivity enabled — otherwise it costs nothing, not even a
-  /// timer. And while it runs, captures are idle-gated: a static screen
-  /// (no rendered frames) triggers no captures at all.
-  final LiquidGlassAdaptiveSampling? adaptiveSampling;
-
-  /// Creates a liquid-glass view: a background-capture / refraction
-  /// provider. Place `LiquidGlassLens` widgets anywhere inside [child] —
-  /// they connect to this view automatically. There is no positioned-lens
-  /// slot in the public API.
   const LiquidGlassView(
       {super.key,
       this.controller,
@@ -205,17 +149,11 @@ class LiquidGlassView extends StatefulWidget {
       this.useSync = true,
       this.refreshRate = LiquidGlassRefreshRate.deviceRefreshRate,
       this.useImpellerBackdrop,
-      this.regionCapture = false,
       this.batch = true,
-      this.foregroundBatchId,
-      this.adaptiveSampling})
+      this.foregroundBatchId})
       : children = const [],
         honorBackdropAlpha = false;
 
-  /// **Internal.** The classic, position-driven path: renders a list of
-  /// [LiquidGlass] lenses ([children]) over [backgroundWidget]. Retained
-  /// for the package's own components (slider, toggle, nav bars, demos);
-  /// app developers use [LiquidGlassLens] placed in [child] instead.
   @internal
   const LiquidGlassView.withPositionedLenses(
       {super.key,
@@ -228,11 +166,9 @@ class LiquidGlassView extends StatefulWidget {
       this.useSync = true,
       this.refreshRate = LiquidGlassRefreshRate.deviceRefreshRate,
       this.useImpellerBackdrop,
-      this.regionCapture = false,
       this.honorBackdropAlpha = false,
       this.batch = true,
-      this.foregroundBatchId,
-      this.adaptiveSampling});
+      this.foregroundBatchId});
 
   @override
   State<LiquidGlassView> createState() => _LiquidGlassViewState();
@@ -312,8 +248,7 @@ class _LiquidGlassViewState extends State<LiquidGlassView>
   /// — a paint-time capture is full-frame, and would leave the per-lens
   /// sub-images (which carry their own rects) frozen at whatever the
   /// pump last produced.
-  bool get _capturesAtPaintTime =>
-      !_useImpeller && widget.useSync && !widget.regionCapture;
+  bool get _capturesAtPaintTime => !_useImpeller && widget.useSync;
 
   @override
   void initState() {
@@ -353,8 +288,6 @@ class _LiquidGlassViewState extends State<LiquidGlassView>
       captureOnce: _captureOnce,
       startRealtime: _startRealtimeCapture,
       stopRealtime: _stopRealtimeCapture,
-      registerAdaptiveClient: _registerAdaptiveClient,
-      unregisterAdaptiveClient: _unregisterAdaptiveClient,
     );
 
     // If the programs were already compiled by a previous view (any
@@ -415,16 +348,6 @@ class _LiquidGlassViewState extends State<LiquidGlassView>
       // Gaining a positioned lens claims the pump; losing the last one
       // releases it.
       _syncFramePump();
-    }
-    // The sampler's cadence is baked into its periodic timer at
-    // registration, so a changed `frameLimit` only lands once the timer
-    // is rebuilt. Every other sampling field is read per tick.
-    if (_adaptiveTimer != null &&
-        widget.adaptiveSampling?.frameLimit !=
-            oldWidget.adaptiveSampling?.frameLimit) {
-      _adaptiveTimer!.cancel();
-      _adaptiveTimer =
-          Timer.periodic(_adaptiveInterval, (_) => _adaptiveSampleTick());
     }
   }
 
@@ -546,60 +469,11 @@ class _LiquidGlassViewState extends State<LiquidGlassView>
         final bool preferSync = widget.useSync && layerReady;
 
         ui.Image? newImage;
-        // Per-lens captures (regionCapture): one small image + its
-        // parent-space rect for EACH lens child, index-aligned with
-        // widget.children. Null → this capture was full-frame.
-        List<ui.Image?>? newImagesPerLens;
-        List<Rect?>? newRegionsPerLens;
 
         if (preferSync) {
           try {
-            // Region-capture (Skia): capture each lens's own rect
-            // (+ margin) as a separate sub-image and bind it directly —
-            // the shader remaps it via u_imageOffset/u_imageSize, so no
-            // full-size recomposite is needed. Opt-in per view via
-            // LiquidGlassView.regionCapture; when false the original
-            // full-frame path runs.
-            // Region capture only updates the per-legacy-lens images,
-            // not the shared full-frame [_image] that lens-anywhere
-            // lenses sample — so force full-frame whenever a `child`
-            // subtree (which may contain such lenses) is present.
-            if (widget.regionCapture && widget.child == null) {
-              // ignore: invalid_use_of_protected_member
-              final layer = boundary.layer as OffsetLayer?;
-              if (layer != null && widget.children.isNotEmpty) {
-                final images = <ui.Image?>[];
-                final regions = <Rect?>[];
-                bool any = false;
-                for (final child in widget.children) {
-                  final Offset tl = child.geometry.position.resolve(
-                      boundary.size,
-                      Size(child.geometry.width, child.geometry.height));
-                  final Rect r =
-                      (tl & Size(child.geometry.width, child.geometry.height))
-                          .inflate(_kRegionCaptureMargin)
-                          .intersect(Offset.zero & boundary.size);
-                  if (r.isEmpty) {
-                    images.add(null);
-                    regions.add(null);
-                    continue;
-                  }
-                  images.add(layer.toImageSync(r, pixelRatio: pixelRatio));
-                  regions.add(r);
-                  any = true;
-                }
-                if (any) {
-                  newImagesPerLens = images;
-                  newRegionsPerLens = regions;
-                }
-              }
-            }
-            if (newImagesPerLens == null) {
-              newImage = boundary.toImageSync(pixelRatio: pixelRatio);
-            }
+            newImage = boundary.toImageSync(pixelRatio: pixelRatio);
           } catch (_) {
-            newImagesPerLens = null;
-            newRegionsPerLens = null;
             try {
               newImage = await boundary.toImage(pixelRatio: pixelRatio);
             } catch (_) {
@@ -614,45 +488,18 @@ class _LiquidGlassViewState extends State<LiquidGlassView>
           }
         }
 
-        if (newImage == null && newImagesPerLens == null) return;
+        if (newImage == null) return;
         if (!context.mounted) return;
 
-        if (newImagesPerLens != null) {
-          _imagesPerLens = newImagesPerLens;
-          _regionsPerLens = newRegionsPerLens;
-        } else {
-          _image = newImage;
-          _imageRegion = null;
-          _imageStale = false;
-          _imagesPerLens = null;
-          _regionsPerLens = null;
-          // Wake the lens-anywhere lenses (scope listeners). Safe here:
-          // captures run from the ticker / post-frame callbacks, never
-          // inside paint.
-          _captureRevision.value++;
-        }
+        _image = newImage;
+        _imageRegion = null;
+        _imageStale = false;
+        _captureRevision.value++;
       }
     } catch (_) {
       // Soft-fail: skip this frame, the UI keeps working.
     }
   }
-
-  // ===== Per-lens region capture (Skia) =====
-  // Opt-in via LiquidGlassView.regionCapture. Each lens gets its own
-  // captured rect, inflated by this safety margin. The shader itself
-  // never samples outside the lens rect (refraction pulls inward) —
-  // the buffer covers a fast-moving lens drifting a few px past the
-  // region between capture and paint, and magnification < 1 (which
-  // scales samples outward).
-  static const double _kRegionCaptureMargin = 24.0;
-
-  /// Per-lens captured images and their parent-space rects, index-
-  /// aligned with `widget.children`. Non-null only while
-  /// `widget.regionCapture` is enabled and the last capture succeeded;
-  /// entries can be null for off-screen lenses (those fall back to
-  /// [_image]).
-  List<ui.Image?>? _imagesPerLens;
-  List<Rect?>? _regionsPerLens;
 
   /// Device pixel ratio, refreshed on every build for use inside
   /// paint-time code (where InheritedWidget lookups are not allowed).
@@ -715,176 +562,6 @@ class _LiquidGlassViewState extends State<LiquidGlassView>
       return img;
     } catch (_) {
       return _image;
-    }
-  }
-
-  // ===== Adaptive background-luminance sampler =====
-  // Powers `LiquidGlassAdaptivity` (see LiquidGlassStyle.adaptivity): a
-  // tiny second capture of the background boundary — separate from the
-  // rendering capture and from the frame loop — that measures mean
-  // perceptual background lightness under each registered lens. Timer-driven at
-  // `adaptiveSampling.frameLimit` Hz, self-paced (a tick is skipped
-  // while the previous readback is still in flight), idle-gated (no
-  // captures while no frames are rendered — see [_adaptiveSawFrame]),
-  // and alive only while at least one lens is registered.
-  // Backend-agnostic: it rasterizes the background RepaintBoundary,
-  // which exists on both the Skia and Impeller paths.
-  final Set<LiquidGlassAdaptiveClient> _adaptiveClients =
-      <LiquidGlassAdaptiveClient>{};
-  Timer? _adaptiveTimer;
-  bool _adaptiveSampleBusy = false;
-
-  /// Idle gate: `true` while at least one frame has been rendered since
-  /// the last successful sample. Pixels can only change through a
-  /// rendered frame, so while this is `false` the screen is guaranteed
-  /// pixel-identical to the previous sample and the tick skips its
-  /// capture entirely — an idle page costs one boolean check per tick,
-  /// no rasterize, no readback. Any frame (scroll, animation, anything)
-  /// re-opens the gate via the post-frame callback armed after each
-  /// sample. Note: on the Skia path with `realTimeCapture` the view's
-  /// own capture loop renders continuously, so the gate stays open
-  /// there — the saving applies to Impeller (and snapshot-mode Skia),
-  /// where an idle screen genuinely produces no frames.
-  bool _adaptiveSawFrame = true;
-
-  Duration get _adaptiveInterval {
-    final double fps = widget.adaptiveSampling?.frameLimit ?? 8;
-    final int ms = fps > 0 ? (1000 / fps).round() : 125;
-    return Duration(milliseconds: ms.clamp(16, 2000));
-  }
-
-  void _registerAdaptiveClient(LiquidGlassAdaptiveClient client) {
-    _adaptiveClients.add(client);
-    _adaptiveTimer ??=
-        Timer.periodic(_adaptiveInterval, (_) => _adaptiveSampleTick());
-    // Serve the newcomer right away instead of waiting a full interval.
-    // Post-frame so the boundary is guaranteed to have painted.
-    WidgetsBinding.instance.addPostFrameCallback((_) => _adaptiveSampleTick());
-  }
-
-  void _unregisterAdaptiveClient(LiquidGlassAdaptiveClient client) {
-    _adaptiveClients.remove(client);
-    if (_adaptiveClients.isEmpty) {
-      _adaptiveTimer?.cancel();
-      _adaptiveTimer = null;
-    }
-  }
-
-  Future<void> _adaptiveSampleTick() async {
-    final LiquidGlassAdaptiveSampling? sampling = widget.adaptiveSampling;
-    if (sampling == null) return;
-    if (_adaptiveSampleBusy || _adaptiveClients.isEmpty || !mounted) return;
-    // Idle gate: no frame has been rendered since the last sample, so
-    // the screen (and every client's region) is pixel-identical — skip
-    // the capture. See [_adaptiveSawFrame].
-    if (!_adaptiveSawFrame) return;
-    final BuildContext? ctx = _repaintKey.currentContext;
-    if (ctx == null) return;
-    final RenderObject? boundary = ctx.findRenderObject();
-    if (boundary is! RenderRepaintBoundary ||
-        !boundary.attached ||
-        boundary.size.isEmpty) {
-      return;
-    }
-    _adaptiveSampleBusy = true;
-    try {
-      final Size bgSize = boundary.size;
-      final Rect backgroundBounds = Offset.zero & bgSize;
-      final Map<LiquidGlassAdaptiveClient, List<_AdaptiveSampleRegion>>
-          sampleRegions =
-          <LiquidGlassAdaptiveClient, List<_AdaptiveSampleRegion>>{};
-      final List<Rect> allVisibleRegions = <Rect>[];
-      for (final LiquidGlassAdaptiveClient client
-          in List<LiquidGlassAdaptiveClient>.of(_adaptiveClients)) {
-        try {
-          final List<_AdaptiveSampleRegion> regions = <_AdaptiveSampleRegion>[];
-          for (final Rect rawRegion in client.adaptiveRegions(boundary)) {
-            final Rect visible = rawRegion.intersect(backgroundBounds);
-            if (visible.isEmpty) continue;
-            regions.add(_AdaptiveSampleRegion(
-              visible,
-              client.adaptiveMaskPath(boundary, rawRegion),
-            ));
-            allVisibleRegions.add(visible);
-          }
-          if (regions.isNotEmpty) sampleRegions[client] = regions;
-        } catch (_) {
-          // A detached client is skipped without starving the others.
-        }
-      }
-      if (sampleRegions.isEmpty) return;
-
-      // Keep the cheap base ratio for large surfaces, but raise it when a
-      // small lens would otherwise be represented by only a few texels.
-      final double ratio =
-          liquidGlassAdaptiveCaptureRatio(sampling, allVisibleRegions);
-
-      final ui.Image img = await boundary.toImage(pixelRatio: ratio);
-      final ByteData? bytes =
-          await img.toByteData(format: ui.ImageByteFormat.rawRgba);
-      final int w = img.width, h = img.height;
-      img.dispose();
-      if (bytes == null || !mounted || w == 0 || h == 0) return;
-
-      // Close the idle gate until the next rendered frame proves the
-      // screen could have changed. Armed only after a successful
-      // readback, so a soft-failed sample retries on the next tick.
-      _adaptiveSawFrame = false;
-      WidgetsBinding.instance
-          .addPostFrameCallback((_) => _adaptiveSawFrame = true);
-
-      final double sx = w / bgSize.width, sy = h / bgSize.height;
-      for (final MapEntry<LiquidGlassAdaptiveClient,
-          List<_AdaptiveSampleRegion>> entry in sampleRegions.entries) {
-        final LiquidGlassAdaptiveClient client = entry.key;
-        if (!_adaptiveClients.contains(client)) continue;
-        double luminanceSum = 0;
-        double lightnessSum = 0;
-        int count = 0;
-        int lightCount = 0;
-        for (final _AdaptiveSampleRegion sampledRegion in entry.value) {
-          final Rect region = sampledRegion.rect;
-          final int x0 = (region.left * sx).floor().clamp(0, w - 1);
-          final int x1 = (region.right * sx).ceil().clamp(x0 + 1, w);
-          final int y0 = (region.top * sy).floor().clamp(0, h - 1);
-          final int y1 = (region.bottom * sy).ceil().clamp(y0 + 1, h);
-
-          for (int y = y0; y < y1; y++) {
-            int o = (y * w + x0) * 4;
-            for (int x = x0; x < x1; x++, o += 4) {
-              final ui.Path? mask = sampledRegion.mask;
-              if (mask != null &&
-                  !mask.contains(Offset((x + 0.5) / sx, (y + 0.5) / sy))) {
-                continue;
-              }
-              if (bytes.getUint8(o + 3) == 0) continue;
-              final double luminance = liquidGlassRelativeLuminanceFromSrgb8(
-                bytes.getUint8(o),
-                bytes.getUint8(o + 1),
-                bytes.getUint8(o + 2),
-              );
-              final double lightness =
-                  liquidGlassPerceptualLightness(luminance);
-              luminanceSum += luminance;
-              lightnessSum += lightness;
-              if (lightness >= 0.5) lightCount++;
-              count++;
-            }
-          }
-        }
-        if (count > 0) {
-          client.onAdaptiveSample(LiquidGlassBackdropSample(
-            meanLuminance: luminanceSum / count,
-            meanLightness: lightnessSum / count,
-            lightFraction: lightCount / count,
-            sampleCount: count,
-          ));
-        }
-      }
-    } catch (_) {
-      // Soft-fail: skip this sample, the next tick retries.
-    } finally {
-      _adaptiveSampleBusy = false;
     }
   }
 
@@ -960,9 +637,6 @@ class _LiquidGlassViewState extends State<LiquidGlassView>
   void dispose() {
     widget.controller?.detach();
     _controller?.dispose();
-    _adaptiveTimer?.cancel();
-    _adaptiveTimer = null;
-    _adaptiveClients.clear();
     _captureRevision.dispose();
     super.dispose();
   }
@@ -1020,15 +694,6 @@ class _LiquidGlassViewState extends State<LiquidGlassView>
             currentImage: _currentImageForLens,
             captureFallback: _capturePaintTimeSync,
             backgroundRenderBox: _backgroundBoxForLens,
-            // Adaptive sampling is opt-in per view: without a config the
-            // scope offers no registration and adaptive descendants fall
-            // back to manual/platform verdicts.
-            registerAdaptiveClient: widget.adaptiveSampling == null
-                ? null
-                : _registerAdaptiveClient,
-            unregisterAdaptiveClient: widget.adaptiveSampling == null
-                ? null
-                : _unregisterAdaptiveClient,
             child: widget.child!,
           ),
         // The lens layout itself is identical on both paths. The
@@ -1061,10 +726,6 @@ class _LiquidGlassViewState extends State<LiquidGlassView>
       currentImage: _currentImageForLens,
       captureFallback: _capturePaintTimeSync,
       backgroundRenderBox: _backgroundBoxForLens,
-      registerAdaptiveClient:
-          widget.adaptiveSampling == null ? null : _registerAdaptiveClient,
-      unregisterAdaptiveClient:
-          widget.adaptiveSampling == null ? null : _unregisterAdaptiveClient,
       child: Stack(
         // Tight constraints for both the captured background and the
         // lens-rendering layer. Without this, in a loose Stack, the
@@ -1118,17 +779,6 @@ class _LiquidGlassViewState extends State<LiquidGlassView>
                       (borderList != null && index < borderList.length)));
 
           if (canRender && indexReady) {
-            // Per-lens region capture: when this lens has its own
-            // captured sub-image, bind that (+ its rect); otherwise
-            // fall back to the shared full-frame capture.
-            final perImgs = _imagesPerLens;
-            final bool hasOwn = perImgs != null &&
-                index < perImgs.length &&
-                perImgs[index] != null;
-            // Use `config.key` when provided, otherwise a stable
-            // index-based key. This prevents Flutter from reusing
-            // a lens `State` across the wrong slot when `children`
-            // change (insert/remove/reorder).
             final Widget lens = LiquidGlassWidget(
               config: child,
               parentSize: resolvedParentSize,
@@ -1138,14 +788,8 @@ class _LiquidGlassViewState extends State<LiquidGlassView>
               border: _usePerLensShaders
                   ? (borderList?[index])
                   : _shaders['liquid_glass_border'] as ui.FragmentShader?,
-              // A retired cache is handed over as null so the painter
-              // falls through to the paint-time capture. Region images
-              // are untouched: they carry their own rect, which the
-              // full-frame fallback would not match.
-              sharedImage:
-                  hasOwn ? perImgs[index] : (_imageStale ? null : _image),
-              sharedImageRegion:
-                  hasOwn ? _regionsPerLens![index] : _imageRegion,
+              sharedImage: _imageStale ? null : _image,
+              sharedImageRegion: _imageRegion,
               captureFallback: _useImpeller ? null : _capturePaintTimeSync,
               useImpellerBackdrop: _useImpeller,
               honorBackdropAlpha: widget.honorBackdropAlpha,

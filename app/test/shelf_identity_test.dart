@@ -43,6 +43,25 @@ void main() {
       );
     });
 
+    test('reverse-domain plugin IDs remain distinct shelf sources', () {
+      const official = 'org.fqapp.novel_official';
+      const thirdParty = 'org.example.reader';
+      expect(ShelfIdentity.isValidSource(official), isTrue);
+      expect(ShelfIdentity.isValidSource(thirdParty), isTrue);
+      expect(
+        ShelfIdentity.contentKeyFor('book', '123', source: official),
+        'org.fqapp.novel_official/book:123',
+      );
+      expect(
+        ShelfIdentity.contentKeyFor('book', '123', source: thirdParty),
+        'org.example.reader/book:123',
+      );
+      expect(
+        ShelfIdentity.parseContentKey('org.example.reader/book:123')?.source,
+        thirdParty,
+      );
+    });
+
     test('seriesId wins over id and local ids keep their shape', () {
       final episode = _item(id: 'episode-7', kind: 'video', seriesId: '9');
       expect(ShelfIdentity.contentKeyOf(episode), 'video:9');
@@ -112,9 +131,12 @@ void main() {
       expect(ShelfIdentity.isValidSource('a'), isTrue);
       expect(ShelfIdentity.isValidSource('a_b-c'), isTrue);
       expect(ShelfIdentity.isValidSource(''), isFalse);
-      expect(ShelfIdentity.isValidSource('1abc'), isFalse);
-      expect(ShelfIdentity.isValidSource('a' * 33), isFalse);
+      // Plugin manifest IDs may start with a digit.
+      expect(ShelfIdentity.isValidSource('1ab'), isTrue);
+      expect(ShelfIdentity.isValidSource('a' * 33), isTrue);
+      expect(ShelfIdentity.isValidSource('a' * 65), isFalse);
       expect(ShelfIdentity.isValidContentId('abc-123_X'), isTrue);
+      expect(ShelfIdentity.isValidContentId('book.version:part-2'), isTrue);
       expect(ShelfIdentity.isValidContentId(''), isFalse);
       expect(ShelfIdentity.isValidContentId('a b'), isFalse);
       expect(ShelfIdentity.isValidContentId('x' * 128), isTrue);

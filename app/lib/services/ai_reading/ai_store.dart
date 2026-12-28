@@ -3,10 +3,10 @@ import 'dart:convert';
 
 import 'package:hive_ce/hive.dart';
 
-import '../encrypted_hive.dart';
 import 'ai_models.dart';
+import '../app_hive.dart';
 
-/// Encrypted persistence for the AI reading feature.
+/// Plaintext persistence for the AI reading feature.
 ///
 /// Formal results, feedback/protection aggregates, prompts, trials and usage
 /// are deliberately separate boxes. A formal cache write can never overwrite a
@@ -50,74 +50,42 @@ class AiStore {
   String? _status;
   final _queues = <String, Future<void>>{};
 
-  bool get isAvailable => _available;
+  bool get isAvailable =>
+      _available &&
+      (_feedback?.isOpen ?? false) &&
+      (_prompts?.isOpen ?? false) &&
+      (_candidates?.isOpen ?? false) &&
+      (_trials?.isOpen ?? false) &&
+      (_trialResults?.isOpen ?? false) &&
+      (_usage?.isOpen ?? false) &&
+      (_pending?.isOpen ?? false);
   String? get status => _status;
 
-  Future<void> init() => _initFuture ??= _init();
+  Future<void> init() {
+    if (_available && !isAvailable) {
+      _available = false;
+      _initFuture = null;
+    }
+    return _initFuture ??= _init().whenComplete(() {
+      if (!isAvailable) _initFuture = null;
+    });
+  }
 
   Future<void> _init() async {
     try {
       final opened = await Future.wait([
-        EncryptedHive.openBox<dynamic>(
-          Hive,
-          formalBoxName,
-          requireEncryption: true,
-        ),
-        EncryptedHive.openBox<dynamic>(
-          Hive,
-          runsBoxName,
-          requireEncryption: true,
-        ),
-        EncryptedHive.openBox<dynamic>(
-          Hive,
-          requestsBoxName,
-          requireEncryption: true,
-        ),
-        EncryptedHive.openBox<dynamic>(
-          Hive,
-          feedbackBoxName,
-          requireEncryption: true,
-        ),
-        EncryptedHive.openBox<dynamic>(
-          Hive,
-          promptsBoxName,
-          requireEncryption: true,
-        ),
-        EncryptedHive.openBox<dynamic>(
-          Hive,
-          candidatesBoxName,
-          requireEncryption: true,
-        ),
-        EncryptedHive.openBox<dynamic>(
-          Hive,
-          trialsBoxName,
-          requireEncryption: true,
-        ),
-        EncryptedHive.openBox<dynamic>(
-          Hive,
-          trialResultsBoxName,
-          requireEncryption: true,
-        ),
-        EncryptedHive.openBox<dynamic>(
-          Hive,
-          usageBoxName,
-          requireEncryption: true,
-        ),
-        EncryptedHive.openBox<dynamic>(
-          Hive,
-          pendingBoxName,
-          requireEncryption: true,
-        ),
-        EncryptedHive.openBox<dynamic>(
-          Hive,
-          chapterStatusBoxName,
-          requireEncryption: true,
-        ),
-        EncryptedHive.openBox<dynamic>(
-          Hive,
-          metaBoxName,
-          requireEncryption: true,
-        ),
+        AppHive.openBox<dynamic>(Hive, formalBoxName),
+        AppHive.openBox<dynamic>(Hive, runsBoxName),
+        AppHive.openBox<dynamic>(Hive, requestsBoxName),
+        AppHive.openBox<dynamic>(Hive, feedbackBoxName),
+        AppHive.openBox<dynamic>(Hive, promptsBoxName),
+        AppHive.openBox<dynamic>(Hive, candidatesBoxName),
+        AppHive.openBox<dynamic>(Hive, trialsBoxName),
+        AppHive.openBox<dynamic>(Hive, trialResultsBoxName),
+        AppHive.openBox<dynamic>(Hive, usageBoxName),
+        AppHive.openBox<dynamic>(Hive, pendingBoxName),
+        AppHive.openBox<dynamic>(Hive, chapterStatusBoxName),
+        AppHive.openBox<dynamic>(Hive, metaBoxName),
       ]);
       _formal = opened[0];
       _runs = opened[1];
@@ -220,11 +188,6 @@ class AiStore {
     return completer.future;
   }
 
-  Future<void> deleteFormal(String bookId, String hash) async {
-    await _bumpHashEpoch(bookId, hash);
-    await _formal?.delete(formalKey(bookId, hash));
-  }
-
   /// Drops every formal correction result for the selected books, together
   /// with the per-chapter status rows that point at those results. Feedback,
   /// protections, prompts and usage ledgers live in other boxes and are left
@@ -307,16 +270,6 @@ class AiStore {
     await _chapterStatus?.put(
       chapterStatusKey(status.bookId, status.chapterId),
       status.toJson(),
-    );
-  }
-
-  Future<AiChapterCheckStatus?> chapterStatus(
-    String bookId,
-    String chapterId,
-  ) async {
-    if (!_available) return null;
-    return AiChapterCheckStatus.fromJson(
-      _chapterStatus?.get(chapterStatusKey(bookId, chapterId)),
     );
   }
 
@@ -546,22 +499,26 @@ class AiStore {
   /// Restores a validated aggregate. Used only by the backup importer after a
   /// full preflight; normal UI writes go through [mutateAggregate].
   Future<void> putAggregate(AiFeedbackAggregate aggregate) async {
+    final box = _feedback;
+    if (!isAvailable || box == null) {
+      throw StateError(_status ?? 'AI 数据箱不可用');
+    }
     _validateAggregate(aggregate);
-    await _feedback?.put(aggregate.key, aggregate.toJson());
-  }
-
-  Future<void> deleteAggregate(AiFeedbackAggregate aggregate) async {
-    await _feedback?.delete(aggregate.key);
+    await box.put(aggregate.key, aggregate.toJson());
   }
 
   // ── Prompts / candidates / trials ───────────────────────────────────────
 
   Future<void> putPrompt(AiPromptRecord prompt) async {
-    await _prompts?.put(prompt.promptId, prompt.toJson());
+    final box = _prompts;
+    if (!isAvailable || box == null) {
+      throw StateError(_status ?? 'AI 提示词存储不可用');
+    }
+    await box.put(prompt.promptId, prompt.toJson());
   }
 
   Future<List<AiPromptRecord>> prompts() async {
-    if (!_available) return const [];
+    if (!isAvailable) return const [];
     return [
       for (final value in _prompts?.values ?? const [])
         ?AiPromptRecord.fromJson(value),
@@ -569,11 +526,15 @@ class AiStore {
   }
 
   Future<void> putCandidate(AiPromptCandidate candidate) async {
-    await _candidates?.put(candidate.candidateId, candidate.toJson());
+    final box = _candidates;
+    if (!isAvailable || box == null) {
+      throw StateError(_status ?? 'AI 候选提示词存储不可用');
+    }
+    await box.put(candidate.candidateId, candidate.toJson());
   }
 
   Future<List<AiPromptCandidate>> candidates() async {
-    if (!_available) return const [];
+    if (!isAvailable) return const [];
     return [
       for (final value in _candidates?.values ?? const [])
         ?AiPromptCandidate.fromJson(value),
@@ -581,11 +542,15 @@ class AiStore {
   }
 
   Future<void> putTrial(AiTrialRecord trial) async {
-    await _trials?.put(trial.trialId, trial.toJson());
+    final box = _trials;
+    if (!isAvailable || box == null) {
+      throw StateError(_status ?? 'AI 试验存储不可用');
+    }
+    await box.put(trial.trialId, trial.toJson());
   }
 
   Future<List<AiTrialRecord>> trials() async {
-    if (!_available) return const [];
+    if (!isAvailable) return const [];
     return [
       for (final value in _trials?.values ?? const [])
         ?AiTrialRecord.fromJson(value),
@@ -599,14 +564,18 @@ class AiStore {
     String trialId,
     String chapterId,
   ) async {
-    if (!_available) return null;
+    if (!isAvailable) return null;
     return AiTrialResultRecord.fromJson(
       _trialResults?.get(trialResultKey(trialId, chapterId)),
     );
   }
 
   Future<void> putTrialResult(AiTrialResultRecord result) async {
-    await _trialResults?.put(
+    final box = _trialResults;
+    if (!isAvailable || box == null) {
+      throw StateError(_status ?? 'AI 试验结果存储不可用');
+    }
+    await box.put(
       trialResultKey(result.trialId, result.chapterId),
       result.toJson(),
     );
@@ -630,14 +599,14 @@ class AiStore {
 
   Future<void> putProjection(AiBudgetProjection projection) async {
     final box = _usage;
-    if (!_available || box == null) {
+    if (!isAvailable || box == null) {
       throw StateError(_status ?? 'AI 用量存储不可用');
     }
     await box.put(projection.key, projection.toJson());
   }
 
   Future<List<AiBudgetProjection>> projections() async {
-    if (!_available) return const [];
+    if (!isAvailable) return const [];
     return [
       for (final value in _usage?.values ?? const [])
         ?AiBudgetProjection.fromJson(value),
@@ -647,7 +616,11 @@ class AiStore {
   // ── Pending local-book bindings ─────────────────────────────────────────
 
   Future<void> putPending(AiPendingBinding binding) async {
-    await _pending?.put(binding.id, binding.toJson());
+    final box = _pending;
+    if (!isAvailable || box == null) {
+      throw StateError(_status ?? 'AI 待绑定存储不可用');
+    }
+    await box.put(binding.id, binding.toJson());
   }
 
   Future<List<AiPendingBinding>> pendingBindings() async {
@@ -679,11 +652,17 @@ class AiStore {
       }
       if (doomed.isNotEmpty) await box.deleteAll(doomed);
     }
+    // Reading the trials box decodes every trial, so index it once instead of
+    // re-reading it for each result.
+    final bookByTrialId = <String, String>{};
+    for (final trial in await trials()) {
+      // Match the previous `where(...).first` behavior.
+      bookByTrialId.putIfAbsent(trial.trialId, () => trial.bookId);
+    }
     final results = await trialResults();
     final byBook = <String, List<AiTrialResultRecord>>{};
     for (final result in results) {
-      final trial = (await trials()).where((t) => t.trialId == result.trialId);
-      final bookId = trial.isEmpty ? '' : trial.first.bookId;
+      final bookId = bookByTrialId[result.trialId] ?? '';
       byBook.putIfAbsent(bookId, () => []).add(result);
     }
     for (final entry in byBook.entries) {

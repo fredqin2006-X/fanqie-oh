@@ -30,12 +30,11 @@ if(NOT NUGET)
   endif()
 endif()
 
-add_custom_target(${PROJECT_NAME}_DEPENDENCIES_DOWNLOAD ALL)
-add_custom_command(
-  TARGET ${PROJECT_NAME}_DEPENDENCIES_DOWNLOAD PRE_BUILD
+add_custom_target(${PROJECT_NAME}_DEPENDENCIES_DOWNLOAD ALL
   COMMAND ${NUGET} install Microsoft.Windows.ImplementationLibrary -Version ${WIL_VERSION} -ExcludeVersion -OutputDirectory ${CMAKE_BINARY_DIR}/packages
   COMMAND ${NUGET} install Microsoft.Web.WebView2 -Version ${WEBVIEW_VERSION} -ExcludeVersion -OutputDirectory ${CMAKE_BINARY_DIR}/packages
   DEPENDS ${NUGET}
+  VERBATIM
 )
 
 add_library(${PLUGIN_NAME} SHARED
@@ -50,6 +49,7 @@ add_library(${PLUGIN_NAME} SHARED
   "util/rohelper.cc"
   "util/string_converter.cc"
 )
+add_dependencies(${PLUGIN_NAME} ${PROJECT_NAME}_DEPENDENCIES_DOWNLOAD)
 
 # Use standard C++20 coroutines on current MSVC; /await selects the retired TS.
 

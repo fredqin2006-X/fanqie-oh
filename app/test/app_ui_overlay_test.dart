@@ -1395,17 +1395,19 @@ void main() {
     // first row must start just below it (single header clearance, not the
     // archive masthead height twice).
     final appBarBottom = tester.getBottomLeft(find.byType(AppBar)).dy;
-    final dot = tester
-        .getTopLeft(find.byKey(const ValueKey('api-status-dot')))
-        .dy;
-    expect(dot, greaterThan(appBarBottom));
-    expect(dot - appBarBottom, lessThan(60));
+    final heading = tester.getTopLeft(find.text('应用线路')).dy;
+    expect(heading, greaterThan(appBarBottom));
+    expect(heading - appBarBottom, lessThan(60));
 
     await store.select(AppThemeStyle.archive);
     await tester.pumpAndSettle();
     expect(find.byType(WenkuPage), findsOneWidget);
-    final archivePanel = tester.getTopLeft(find.byType(ContentPanel).first).dy;
-    expect(archivePanel, closeTo(76, 2));
+    final archiveHeading = tester.getTopLeft(find.text('应用线路')).dy;
+    expect(archiveHeading, closeTo(76, 2));
+    expect(
+      tester.getTopLeft(find.byType(ContentPanel).first).dy,
+      greaterThan(archiveHeading),
+    );
     expect(tester.takeException(), isNull);
   });
 }

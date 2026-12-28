@@ -5,6 +5,8 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/services/book_txt_export.dart';
+import 'package:fqapp/services/chapter_text_formatter.dart';
+import 'package:fqapp/services/txt_text_pipeline.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -84,6 +86,31 @@ void main() {
         const PlatformTxtSink().saveText(fileName: 'a.txt', text: 'x'),
         throwsA(isA<ExportWriteException>()),
       );
+    });
+
+    test('writes caller-supplied bytes without a String re-encode', () async {
+      const channel = MethodChannel('fqapp/downloads');
+      final calls = <MethodCall>[];
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+            calls.add(call);
+            return <String, Object?>{
+              'path': '/downloads/book.txt',
+              'public': true,
+            };
+          });
+      addTearDown(
+        () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(channel, null),
+      );
+      final bytes = Uint8List.fromList([0xff, 0xfe, 0x41, 0x00]);
+
+      await const PlatformTxtSink().saveBytes(
+        fileName: 'book.txt',
+        bytes: bytes,
+      );
+
+      expect(calls.single.arguments, {'fileName': 'book.txt', 'bytes': bytes});
     });
   });
 
@@ -293,6 +320,79 @@ void main() {
 
       expect(export.value.message, contains('应用私有目录'));
     });
+
+    test(
+      'encodes special characters after ordered cross-chapter assembly',
+      () async {
+        final sink = _ByteRecordingSink();
+        final export = BookTxtExport(
+          directoryLoader: (bookId) async => [
+            chapter('1', '第一章 · 😀'),
+            chapter('2', '第二章 & <尾声>'),
+          ],
+          chapterLoader: (chapter) async => chapter.itemId == '1'
+              ? '第一章 · 😀\r\n正文「甲」\u0001乙'
+              : '第二章 & <尾声>\n正文：Café',
+          sink: sink,
+        );
+
+        await export.start(
+          bookId: 'book-1',
+          title: '特殊字符',
+          options: const TxtExportOptions(encoding: TxtEncoding.utf8Bom),
+        );
+
+        expect(sink.byteCalls, hasLength(1));
+        expect(sink.byteCalls.single.take(3), [0xef, 0xbb, 0xbf]);
+        expect(
+          decodeTxtBytes(sink.byteCalls.single),
+          '# 第一章 · 😀\n正文「甲」乙\n\n# 第二章 & <尾声>\n正文：Café\n\n',
+        );
+        expect(export.value.failed, 0);
+      },
+    );
+
+    test('reports an unrepresentable encoding without writing bytes', () async {
+      final sink = _ByteRecordingSink();
+      final export = BookTxtExport(
+        directoryLoader: (bookId) async => [chapter('1', '第一章')],
+        chapterLoader: (chapter) async => '正文 😀',
+        sink: sink,
+      );
+
+      await export.start(
+        bookId: 'book-1',
+        title: '书',
+        options: const TxtExportOptions(encoding: TxtEncoding.gbk),
+      );
+
+      expect(sink.byteCalls, isEmpty);
+      expect(sink.calls, isEmpty);
+      expect(export.value.message, contains('无法完整表示'));
+      expect(export.value.message, contains('未写入文件'));
+    });
+
+    test(
+      'reading export uses transformed body while original mode stays raw',
+      () async {
+        final sink = _ByteRecordingSink();
+        final export = BookTxtExport(
+          directoryLoader: (bookId) async => [chapter('1', '第一章')],
+          chapterLoader: (chapter) async => '原始正文',
+          readingBodyTransformer: (chapter, rawText) async =>
+              ChapterContent.fromPlainText(rawText.replaceAll('原始', '阅读')),
+          sink: sink,
+        );
+
+        await export.start(
+          bookId: 'book-1',
+          title: '书',
+          options: const TxtExportOptions(body: TxtExportBody.reading),
+        );
+
+        expect(sink.calls.single.text, '# 第一章\n阅读正文\n\n');
+      },
+    );
   });
 }
 
@@ -311,6 +411,21 @@ class _RecordingSink implements TxtSink {
     final failure = error;
     if (failure != null) throw failure;
     calls.add((fileName: fileName, text: text));
+    return overrideTarget ??
+        ExportTarget(path: '/sdcard/Download/$fileName', isPublic: true);
+  }
+}
+
+class _ByteRecordingSink extends _RecordingSink implements ByteTxtSink {
+  final List<Uint8List> byteCalls = [];
+
+  @override
+  Future<ExportTarget> saveBytes({
+    required String fileName,
+    required Uint8List bytes,
+  }) async {
+    byteCalls.add(bytes);
+    calls.add((fileName: fileName, text: decodeTxtBytes(bytes)));
     return overrideTarget ??
         ExportTarget(path: '/sdcard/Download/$fileName', isPublic: true);
   }

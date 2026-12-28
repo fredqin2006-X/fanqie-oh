@@ -1,4 +1,5 @@
 import 'platform_channel.dart';
+
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -7,22 +8,60 @@ import 'package:flutter/services.dart';
 
 import 'app_log.dart';
 import 'backend_service.dart';
-import 'desktop_platform.dart' show isIOSPlatform;
+import 'desktop_platform.dart'
+    show isAndroidPlatform, isIOSPlatform, isMediaDesktop, isWindowsDesktop;
 import 'ios_audio_session.dart';
 import 'audio_preferences.dart';
 import 'linux_platform.dart' show isLinuxDesktop;
 import 'player_preferences.dart';
 
-// Codec metadata only: never log the whole platform payload or exception text.
+// Codec metadata only; exception chains are logged separately with URL redaction.
 final _decoderToken = RegExp(r'^[A-Za-z0-9_.+/-]{1,160}$');
+final _nativeDiagnosticUrl = RegExp(
+  r'''\b(?:https?|file)://[^\s"'<>]+''',
+  caseSensitive: false,
+);
+
+String _nativeExceptionDetails(Object? value) {
+  if (value is! List) return '';
+  String text(Object? raw, int limit) {
+    if (raw is! String) return '';
+    final safe = raw.replaceAll(_nativeDiagnosticUrl, '<redacted-url>');
+    return safe.length <= limit ? safe : safe.substring(0, limit);
+  }
+
+  return [
+    for (final cause in value.take(8))
+      if (cause is Map)
+        '${text(cause['type'], 200)}: ${text(cause['message'], 2048)}\n'
+            '${text(cause['stackTrace'], 16384)}',
+  ].join('\nCaused by: ');
+}
 
 Map<String, Object> _safeDecoderDiagnostics(Object? value) {
   if (value is! Map) return const {};
+  String diagnosticText(String raw) {
+    final safe = raw.replaceAll(_nativeDiagnosticUrl, '<redacted-url>');
+    return safe.substring(0, safe.length.clamp(0, 512));
+  }
+
   String? token(Object? raw) =>
       raw is String && _decoderToken.hasMatch(raw) ? raw : null;
   return {
-    for (final key in ['name', 'mimeType', 'diagnosticInfo'])
+    for (final key in ['name', 'mimeType', 'reason', 'phase', 'surfaceId'])
       if (token(value[key]) case final String safe) key: safe,
+    if (value['diagnosticInfo'] case final String diagnostic)
+      'diagnosticInfo': diagnosticText(diagnostic),
+    for (final key in ['isRecoverable', 'isTransient'])
+      if (value[key] case final bool flag) key: flag,
+    for (final key in [
+      'codecErrorCode',
+      'nativeTimestampMs',
+      'elapsedRealtimeMs',
+      'generation',
+      'requestedGeneration',
+    ])
+      if (value[key] case final int number) key: number,
     if (value['fallbackDecoders'] case final List fallbacks)
       'fallbackDecoders': [
         for (final name in fallbacks.take(8))
@@ -35,11 +74,23 @@ class NativePlaybackException implements Exception {
   final String message;
   final int? errorCode;
   final int? httpStatusCode;
+  final int? positionMs;
+  final bool? playWhenReady;
+  final double? playbackRate;
+  final double? volume;
+  final String? videoDecoderName;
+  final bool isVideoDecoderError;
 
   const NativePlaybackException(
     this.message, {
     this.errorCode,
     this.httpStatusCode,
+    this.positionMs,
+    this.playWhenReady,
+    this.playbackRate,
+    this.volume,
+    this.videoDecoderName,
+    this.isVideoDecoderError = false,
   });
 
   factory NativePlaybackException.fromEvent(Object? value) {
@@ -52,6 +103,25 @@ class NativePlaybackException implements Exception {
         httpStatusCode: value['httpStatusCode'] is int
             ? value['httpStatusCode'] as int
             : null,
+        positionMs:
+            value['positionMs'] is int && (value['positionMs'] as int) >= 0
+            ? value['positionMs'] as int
+            : null,
+        playWhenReady: value['playWhenReady'] is bool
+            ? value['playWhenReady'] as bool
+            : null,
+        playbackRate: value['playbackRate'] is num
+            ? (value['playbackRate'] as num).toDouble()
+            : null,
+        volume: value['volume'] is num
+            ? (value['volume'] as num).toDouble()
+            : null,
+        videoDecoderName:
+            value['videoDecoderName'] is String &&
+                _decoderToken.hasMatch(value['videoDecoderName'] as String)
+            ? value['videoDecoderName'] as String
+            : null,
+        isVideoDecoderError: value['isVideoDecoderError'] == true,
       );
     }
     // Creation/probe errors and older hosts still send a plain string.
@@ -102,6 +172,10 @@ class NativePlaybackStatistics {
 class NativePlayer {
   NativePlayer({this.audioOnly = false});
 
+  /// A one-player override. Unlike the saved preference this forbids hardware
+  /// fallback when a runtime recovery requires a software decoder.
+  String? decoderOverride;
+
   static const _channel = AppMethodChannel('fqapp/native_player');
   static const _events = AppEventChannel('fqapp/native_player/events');
   static const _methodTimeout = Duration(seconds: 10);
@@ -111,12 +185,89 @@ class NativePlayer {
   /// generation below cancels a pending play if another player pauses it.
   static Future<void> Function(NativePlayer)? beforePlay;
 
+  // Videos are eligible only while their playback UI owns a control handler.
+  static NativePlayer? _desktopPlaybackTarget;
+  Object? _desktopPlaybackOwner;
+  Future<void> Function()? _desktopPlaybackAction;
+
+  void setDesktopPlaybackHandler(Object owner, Future<void> Function() action) {
+    _desktopPlaybackOwner = owner;
+    _desktopPlaybackAction = action;
+    if (isMediaDesktop && _playWhenReady && !_disposed) {
+      _desktopPlaybackTarget = this;
+    }
+  }
+
+  void clearDesktopPlaybackHandler(Object owner) {
+    if (!identical(_desktopPlaybackOwner, owner)) return;
+    _desktopPlaybackOwner = null;
+    _desktopPlaybackAction = null;
+    if (identical(_desktopPlaybackTarget, this)) _desktopPlaybackTarget = null;
+  }
+
+  static Future<void> toggleActivePlayback() async {
+    final target = _desktopPlaybackTarget;
+    if (target != null) {
+      final action = target._desktopPlaybackAction;
+      if (!target._disposed && target.isCreated && action != null) {
+        await action();
+        return;
+      }
+      _desktopPlaybackTarget = null;
+    }
+    _remoteHandlers[_remoteOwner]?.action?.call('playPause');
+  }
+
   static Future<void> pauseOthers([NativePlayer? active]) async {
     for (final player in _instances.values.toList(growable: false)) {
       if (!identical(player, active) && player._playWhenReady) {
         await player.pause();
       }
     }
+  }
+
+  static int? _floatingHandlerOwner;
+  static void Function(String action)? _onFloatingAction;
+  static final Map<int, ({NativePlayer player, bool stopped})>
+  _startingFloating = {};
+  static ({int owner, NativePlayer player})? _floatingBinding;
+  static int _floatingMove = 0;
+
+  bool get isFloating =>
+      identical(_floatingBinding?.player, this) ||
+      _startingFloating.values.any(
+        (start) => !start.stopped && identical(start.player, this),
+      );
+
+  static void _bindFloating(int owner, int playerId) {
+    final current = _floatingBinding;
+    if (current != null && current.owner > owner) return;
+    final player = _instances[playerId];
+    if (player != null) _floatingBinding = (owner: owner, player: player);
+  }
+
+  static void _clearFloatingBinding(int owner) {
+    if (_floatingBinding?.owner != owner) return;
+    ++_floatingMove;
+    _floatingBinding = null;
+  }
+
+  static void setFloatingCommandHandler({
+    required int owner,
+    required void Function(String action) onAction,
+  }) {
+    if (_floatingHandlerOwner case final int current when current > owner) {
+      return;
+    }
+    _floatingHandlerOwner = owner;
+    _onFloatingAction = onAction;
+    _channel.setMethodCallHandler(_handleMethodCall);
+  }
+
+  static void clearFloatingCommandHandler(int owner) {
+    if (_floatingHandlerOwner != owner) return;
+    _floatingHandlerOwner = null;
+    _onFloatingAction = null;
   }
 
   static void Function(String action)? _onRemoteAction;
@@ -127,6 +278,9 @@ class NativePlayer {
   static String? _remoteChapterId;
   static int _foregroundGeneration = 0;
   static bool ownsRemoteOwner(String owner) => _remoteOwner == owner;
+
+  static bool ownsRemoteChapter(String owner, String chapterId) =>
+      ownsRemoteOwner(owner) && _remoteChapterId == chapterId;
   static final _remoteHandlers =
       <
         String,
@@ -178,6 +332,8 @@ class NativePlayer {
   static void claimRemoteOwner(String owner) {
     final handler = _remoteHandlers[owner];
     if (handler == null) return;
+    if (isAndroidPlatform && owner != _remoteOwner) _remoteChapterId = null;
+    if (isMediaDesktop) _desktopPlaybackTarget = null;
     _remoteOwner = owner;
     _onRemoteAction = handler.action;
     _onRemoteSeek = handler.seek;
@@ -195,49 +351,6 @@ class NativePlayer {
   }
 
   static VoidCallback? _onBecomingNoisy;
-  static int? _floatingHandlerOwner;
-  static void Function(String action)? _onFloatingAction;
-  static final Map<int, ({NativePlayer player, bool stopped})>
-  _startingFloating = {};
-  static ({int owner, NativePlayer player})? _floatingBinding;
-  static int _floatingMove = 0;
-
-  bool get isFloating =>
-      identical(_floatingBinding?.player, this) ||
-      _startingFloating.values.any(
-        (start) => !start.stopped && identical(start.player, this),
-      );
-
-  static void _bindFloating(int owner, int playerId) {
-    final current = _floatingBinding;
-    if (current != null && current.owner > owner) return;
-    final player = _instances[playerId];
-    if (player != null) _floatingBinding = (owner: owner, player: player);
-  }
-
-  static void _clearFloatingBinding(int owner) {
-    if (_floatingBinding?.owner != owner) return;
-    ++_floatingMove;
-    _floatingBinding = null;
-  }
-
-  static void setFloatingCommandHandler({
-    required int owner,
-    required void Function(String action) onAction,
-  }) {
-    if (_floatingHandlerOwner case final int current when current > owner) {
-      return;
-    }
-    _floatingHandlerOwner = owner;
-    _onFloatingAction = onAction;
-    _channel.setMethodCallHandler(_handleMethodCall);
-  }
-
-  static void clearFloatingCommandHandler(int owner) {
-    if (_floatingHandlerOwner != owner) return;
-    _floatingHandlerOwner = null;
-    _onFloatingAction = null;
-  }
 
   static void setRemoteCommandHandler({
     void Function(String action)? onAction,
@@ -332,8 +445,12 @@ class NativePlayer {
             : raw is String
             ? raw
             : null;
-        if (isLinuxDesktop) {
-          if (raw is! Map || raw['owner'] != _remoteOwner) return null;
+        if (isLinuxDesktop || (isAndroidPlatform && action == 'seekTo')) {
+          if (raw is! Map ||
+              _remoteOwner == null ||
+              raw['owner'] != _remoteOwner) {
+            return null;
+          }
           final chapterId = raw['chapterId'];
           if (action == 'seekTo' &&
               (chapterId is! String || chapterId != _remoteChapterId)) {
@@ -374,6 +491,27 @@ class NativePlayer {
     final rawPlayerId = event['playerId'];
     if (rawPlayerId is! num) return;
     final playerId = rawPlayerId.toInt();
+    // Teardown retires the Dart owner before Media3 releases its decoder.
+    // Keep diagnostics observable without delivering stale playback callbacks.
+    final type = event['type'];
+    if (type == 'decoderInitialized' ||
+        type == 'decoderReleased' ||
+        type == 'surface') {
+      AppLog.d(
+        'player-decoder',
+        jsonEncode({
+          'playerId': playerId,
+          'event': type,
+          'phase': type == 'decoderInitialized'
+              ? 'initialized'
+              : type == 'decoderReleased'
+              ? 'released'
+              : 'surface',
+          ..._safeDecoderDiagnostics(event['value']),
+        }),
+      );
+      if (type != 'decoderInitialized') return;
+    }
     if (_retiredExpiry.containsKey(playerId)) return;
     final instance = _instances[playerId];
     if (instance != null) {
@@ -446,6 +584,7 @@ class NativePlayer {
   /// 仍用 Media3 内建的 Sonic，否则视频倍速会跟着变（音频处理与视频渲染
   /// 必须同步走同一套计时）。见 issue #129。
   bool audioOnly;
+  AudioRateEngine? _audioRateEngine;
 
   int? get textureId => _textureId;
   int? get playerId => _playerId;
@@ -533,6 +672,7 @@ class NativePlayer {
 
   Future<int> _create(String cdnUrl, String keyHex, int? startMs) async {
     _ensureGlobalListener();
+    _audioRateEngine = audioOnly ? AudioRateEngineCache.current : null;
     // An early native error can finish this future before the reply supplies an
     // id; observe it now, the await below still rethrows to create's caller.
     _createdCompleter.future.ignore();
@@ -549,12 +689,13 @@ class NativePlayer {
             // 解码器偏好必须是**已解析的值**：create 在起播关键路径上，await 读盘会让没有
             // 初始化插件的测试与冷启动挂住；由 `DecoderPreferenceCache` 在启动/变更时维护。
             'videoDecoder': DecoderPreferenceCache.current.name,
+            if (decoderOverride != null) 'decoderOverride': decoderOverride,
             // 纯音频播放器才带上变速引擎：视频用内建 Sonic（音频与视频必须同步计时），
             // 只有听书能选系统混音器变速（issue #129）。值同样取内存里的偏好（启动时
             // load 过），理由与解码器偏好相同：起播路径上不能 await 读盘。
             if (audioOnly) ...{
               'audioOnly': true,
-              'audioRateEngine': AudioRateEngineCache.current.name,
+              'audioRateEngine': _audioRateEngine!.name,
             },
           })
           .then((result) async {
@@ -638,6 +779,11 @@ class NativePlayer {
           }
         }
       }
+      // Desktop play acknowledgments can advance the intent generation before
+      // invoke returns. Claim here, after beforePlay's cancellation check.
+      if (value && isMediaDesktop && _desktopPlaybackAction != null) {
+        _desktopPlaybackTarget = this;
+      }
       await _invoke(value ? 'play' : 'pause');
       if (!_disposed && generation == _playWhenReadyGeneration) {
         await IosAudioSession.setPlaying(owner: iosMediaOwner, playing: value);
@@ -649,6 +795,9 @@ class NativePlayer {
       if (!_disposed && generation == _playWhenReadyGeneration) {
         _updatePlayWhenReady(previous);
       }
+      if (value && !previous && identical(_desktopPlaybackTarget, this)) {
+        _desktopPlaybackTarget = null;
+      }
       rethrow;
     }
   }
@@ -657,6 +806,7 @@ class NativePlayer {
     if (_playWhenReady == value) return;
     _playWhenReady = value;
     _playWhenReadyCtrl.add(value);
+    _syncWindowsAwake();
   }
 
   /// 复用同一个 native 播放器打开新的音源（iOS 后台切章专用）。
@@ -707,6 +857,7 @@ class NativePlayer {
     _position = position;
     _completed = false;
     _positionCtrl.add(position);
+    _syncWindowsAwake();
   }
 
   Future<void> setVolume(double volume) async {
@@ -735,7 +886,76 @@ class NativePlayer {
         .timeout(_methodTimeout);
   }
 
-  static Future<void> setKeepScreenOn(bool on) async {
+  static bool _windowsAwakeWanted = false;
+  static bool? _windowsAwakeApplied = false;
+  static Future<void>? _windowsAwakeFlight;
+  static Timer? _windowsAwakeRetry;
+
+  static void _syncWindowsAwake() {
+    if (!isWindowsDesktop) return;
+    final active = _instances.values.where(
+      (player) =>
+          !player.audioOnly &&
+          !player._disposed &&
+          player._playWhenReady &&
+          !player._completed &&
+          player._lastError == null,
+    );
+    final on = active.isNotEmpty;
+    if (on != _windowsAwakeWanted) {
+      AppLog.d(
+        'player-awake',
+        'playback vote on=$on players=${active.map((p) => p.playerId).join(',')}',
+      );
+    }
+    unawaited(setKeepScreenOn(on));
+  }
+
+  /// Windows owns one player vote across full-page, inline and pooled players.
+  /// A failed acknowledgement leaves OS state unknown, including on release.
+  static Future<void> setKeepScreenOn(bool on) {
+    if (!isWindowsDesktop) return _sendKeepScreenOn(on);
+    _windowsAwakeWanted = on;
+    final flight = _windowsAwakeFlight;
+    if (flight != null) return flight;
+    if (_windowsAwakeApplied == on) return Future<void>.value();
+    _windowsAwakeRetry?.cancel();
+    _windowsAwakeRetry = null;
+    return _windowsAwakeFlight = _applyWindowsAwake(on);
+  }
+
+  static Future<void> _applyWindowsAwake(bool on) async {
+    try {
+      await _sendKeepScreenOn(on);
+      _windowsAwakeApplied = on;
+    } catch (error, stack) {
+      _windowsAwakeApplied = null;
+      AppLog.w(
+        'player-awake',
+        'Windows keep screen on failed on=$on; retry in 2s',
+        error: error,
+        stack: stack,
+      );
+    } finally {
+      _windowsAwakeFlight = null;
+      if (_windowsAwakeWanted != _windowsAwakeApplied) {
+        if (_windowsAwakeWanted != on) {
+          unawaited(setKeepScreenOn(_windowsAwakeWanted));
+        } else {
+          _windowsAwakeRetry = Timer(const Duration(seconds: 2), () {
+            _windowsAwakeRetry = null;
+            unawaited(setKeepScreenOn(_windowsAwakeWanted));
+          });
+        }
+      }
+    }
+  }
+
+  static Future<void> _sendKeepScreenOn(bool on) async {
+    AppLog.d(
+      'player-awake',
+      'native_player send on=$on adapter=${PlatformChannels.invoke != null}',
+    );
     await _channel
         .invokeMethod<void>('setKeepScreenOn', {'on': on})
         .timeout(_methodTimeout);
@@ -754,19 +974,24 @@ class NativePlayer {
     required String chapterId,
     String coverUrl = '',
     bool playing = true,
+    bool? playWhenReady,
     bool hasPrev = true,
     bool hasNext = true,
     int positionMs = 0,
     int durationMs = 0,
     double speed = 1,
+    int? textProgressPercent,
     String? owner,
     bool seeked = false,
+    bool seekEnabled = true,
     int? linuxPlayerId,
+    // Keep MPRIS at the session level between players (e.g. HTTP sentences).
+    double linuxVolumeFallback = 1,
     bool linuxTts = false,
     double minimumRate = 0.5,
     double maximumRate = 3,
   }) async {
-    if ((isLinuxDesktop || isIOSPlatform) &&
+    if ((isLinuxDesktop || isIOSPlatform || isAndroidPlatform) &&
         (owner == null || owner != _remoteOwner)) {
       return;
     }
@@ -790,14 +1015,19 @@ class NativePlayer {
       // pending 10s timer that breaks widget tests under FakeAsync when
       // the fire-and-forget call is still in flight at test end.
       await _channel.invokeMethod<void>('startListenForeground', {
-        if (isIOSPlatform) 'owner': owner,
-        if (isLinuxDesktop) ...{
+        if (isIOSPlatform || isLinuxDesktop || isAndroidPlatform)
           'owner': owner,
+        if (isLinuxDesktop || isAndroidPlatform) ...{
           'chapterId': chapterId,
+          'seekSupported': seekEnabled && _onRemoteSeek != null,
+        },
+        if (isAndroidPlatform && textProgressPercent != null)
+          'textProgressPercent': textProgressPercent,
+        if (isAndroidPlatform) 'playWhenReady': playWhenReady ?? playing,
+        if (isLinuxDesktop) ...{
           'transportV2': true,
-          'seekSupported': _onRemoteSeek != null,
           'seeked': seeked,
-          'volume': settings?['volume'] ?? 1.0,
+          'volume': settings?['volume'] ?? linuxVolumeFallback,
           'minimumRate': minimumRate,
           'maximumRate': maximumRate,
         },
@@ -819,6 +1049,12 @@ class NativePlayer {
   }
 
   static Future<void> stopListenForeground({String? owner}) async {
+    if (isAndroidPlatform) {
+      if (owner != null && _remoteOwner != null && owner != _remoteOwner) {
+        return;
+      }
+      _remoteChapterId = null;
+    }
     try {
       // Same as startListenForeground: no .timeout(), see above.
       await _channel.invokeMethod<void>(
@@ -1014,6 +1250,10 @@ class NativePlayer {
       unawaited(IosAudioSession.stop(owner: iosMediaOwner));
     }
     _disposed = true;
+    _syncWindowsAwake();
+    _desktopPlaybackOwner = null;
+    _desktopPlaybackAction = null;
+    if (identical(_desktopPlaybackTarget, this)) _desktopPlaybackTarget = null;
     _resetPlaybackStatistics();
     final reopen = _reopenCompleter;
     _reopenCompleter = null;
@@ -1052,6 +1292,7 @@ class NativePlayer {
 
   Future<void> _disposeNative(int playerId) async {
     _instances.remove(playerId);
+    _syncWindowsAwake();
     _retire(playerId);
     try {
       await _channel
@@ -1072,6 +1313,7 @@ class NativePlayer {
   void _handleChannelError(Object error, StackTrace stackTrace) {
     if (_disposed) return;
     _lastError = error;
+    _syncWindowsAwake();
     if (!_createdCompleter.isCompleted) {
       _createdCompleter.completeError(error, stackTrace);
     }
@@ -1130,6 +1372,19 @@ class NativePlayer {
         }
         final error = NativePlaybackException.fromEvent(event['value']);
         final value = event['value'];
+        final exceptionDetails = _nativeExceptionDetails(
+          value is Map ? value['exceptionChain'] : null,
+        );
+        if (exceptionDetails.isNotEmpty) {
+          AppLog.w(
+            audioOnly ? 'audio' : 'player-decoder',
+            'event=native_failed player_id=$_playerId '
+            'native=${error.errorCode} http=${error.httpStatusCode} '
+            'rate_engine=${_audioRateEngine?.name ?? 'builtIn'} '
+            'position_ms=${error.positionMs ?? _position.inMilliseconds} duration_ms=${_duration.inMilliseconds}\n'
+            '$exceptionDetails',
+          );
+        }
         AppLog.d(
           'player-decoder',
           jsonEncode({
@@ -1137,10 +1392,13 @@ class NativePlayer {
             'phase': 'failed',
             'errorCode': error.errorCode,
             'httpStatusCode': error.httpStatusCode,
+            'positionMs': error.positionMs,
+            'videoDecoderName': error.videoDecoderName,
             ..._safeDecoderDiagnostics(value is Map ? value['decoder'] : null),
           }),
         );
         _lastError = error;
+        _syncWindowsAwake();
         if (!_createdCompleter.isCompleted) {
           _createdCompleter.completeError(error);
         }
@@ -1158,14 +1416,6 @@ class NativePlayer {
             _decoderToken.hasMatch(name)) {
           _decoderName = name;
         }
-        AppLog.d(
-          'player-decoder',
-          jsonEncode({
-            'playerId': _playerId,
-            'phase': 'initialized',
-            ..._safeDecoderDiagnostics(event['value']),
-          }),
-        );
       case 'position':
         final value = event['value'];
         if (value is! num) return;
@@ -1195,6 +1445,7 @@ class NativePlayer {
         if (value is! bool) return;
         _completed = value;
         _completedCtrl.add(_completed);
+        _syncWindowsAwake();
       case 'buffering':
         final value = event['value'];
         if (value is! bool) return;

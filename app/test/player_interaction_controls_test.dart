@@ -1,8 +1,8 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_test/flutter_test.dart';
 
 import 'package:fqapp/services/player_style_config.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -11,6 +11,7 @@ import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/widgets/video_player_chrome.dart';
 
 import 'support/fakes.dart';
+import 'support/flutter_test_compat.dart';
 
 void main() {
   late List<MethodCall> nativeCalls;
@@ -640,6 +641,11 @@ Future<void> _mount(
   double textScale = 1,
   bool shortSeries = false,
 }) async {
+  // 横屏手势走鸿蒙的窗口亮度租约与播放器自身音量。
+  if (landscape) {
+    debugDefaultTargetPlatformOverride = TargetPlatform.ohos;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+  }
   await tester.binding.setSurfaceSize(
     landscape ? const Size(800, 450) : const Size(400, 800),
   );

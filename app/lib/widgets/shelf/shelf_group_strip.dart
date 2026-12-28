@@ -5,12 +5,11 @@ import '../../models/shelf_categories.dart';
 import '../home/home_design.dart';
 import 'shelf_design.dart';
 
-/// Horizontal group switcher above the bookshelf (issue #3): one tap opens a
-/// group instead of going through the category sheet. Adapted from upstream
-/// `shelf_group_strip.dart` (ch6vip/novel-sound dd59977).
+/// Top-bar horizontal group switcher strip for the bookshelf tab.
 ///
-/// Labels include counts (`全部 · N`, `<name> · N`, `未分组 · N`) so they never
-/// collide with the bare labels inside the groups sheet.
+/// Labels intentionally include counts (`全部 · N`, `<name> · N`, `未分组 · N`)
+/// so they never collide with bare group labels (`全部书籍`, `未分类`, `<name>`)
+/// inside the non-opaque [showShelfGroupsSheet] modal.
 class ShelfGroupStrip extends StatelessWidget {
   const ShelfGroupStrip({
     super.key,
@@ -34,12 +33,13 @@ class ShelfGroupStrip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
-    final accent = palette.eink ? palette.ink : HomePalette.accent;
+    final accent = palette.eink ? palette.ink : HomePalette.accentOf(context);
     final tabs = <({String id, String label})>[
       (id: ShelfCategory.all, label: '全部 · $totalCount'),
       for (final entry in groups.entries)
         (id: entry.key, label: '${entry.value} · ${counts[entry.key] ?? 0}'),
-      (id: ShelfCategory.unfiled, label: '未分组 · $unfiledCount'),
+      if (groups.isNotEmpty || selected == ShelfCategory.unfiled)
+        (id: ShelfCategory.unfiled, label: '未分组 · $unfiledCount'),
     ];
     return MediaQuery.withClampedTextScaling(
       maxScaleFactor: 1.4,

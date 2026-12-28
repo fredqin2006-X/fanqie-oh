@@ -1,12 +1,15 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/services/desktop_platform.dart';
+import 'package:fqapp/services/episode_source_cache.dart';
 import 'package:fqapp/services/native_player.dart';
+import 'package:fqapp/services/player_preferences.dart';
 import 'package:fqapp/widgets/video_player_chrome.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+import 'support/flutter_test_compat.dart';
 
 class _PortraitPlayer extends NativePlayer {
   @override
@@ -74,6 +77,9 @@ void main() {
     int episodeCount = 10,
     int currentIndex = 0,
     String seriesTitle = '测试作品',
+    List<EpisodeVariant> qualityVariants = const [],
+    ValueChanged<EpisodeVariant>? onQualitySelected,
+    Future<void> Function(int)? onSelectEpisode,
   }) async {
     debugDefaultTargetPlatformOverride = TargetPlatform.windows;
     tester.view.physicalSize = size;
@@ -99,10 +105,12 @@ void main() {
               Chapter(itemId: '$i', title: '第 $i 集', volumeName: ''),
           ],
           currentIndex: currentIndex,
+          qualityVariants: qualityVariants,
+          onQualitySelected: onQualitySelected,
           duration: const Duration(minutes: 2),
           playing: false,
           enabled: false,
-          onSelectEpisode: (_) async {},
+          onSelectEpisode: onSelectEpisode ?? (_) async {},
           onError: (_) {},
           child: const ColoredBox(
             key: Key('portrait-frame'),
@@ -114,6 +122,109 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
   }
+
+  for (final full in [false, true]) {
+    testWidgets('short desktop menus stay above controls, fullscreen=$full', (
+      tester,
+    ) async {
+      final variants = [
+        for (final height in [1080, 720, 540, 480, 360])
+          EpisodeVariant(
+            name: '${height}P',
+            url: 'https://example.invalid/$height',
+            keyHex: '',
+            height: height,
+          ),
+      ];
+      EpisodeVariant? selected;
+      DesktopPlatform.fullscreen.value = full;
+      addTearDown(() => DesktopPlatform.fullscreen.value = false);
+      await pumpChrome(
+        tester,
+        size: const Size(900, 260),
+        qualityVariants: variants,
+        onQualitySelected: (value) => selected = value,
+      );
+
+      Future<void> openAndScroll(String tooltip, String lastLabel) async {
+        final trigger = find.byTooltip(tooltip);
+        final triggerRect = tester.getRect(trigger);
+        await tester.tap(trigger);
+        await tester.pumpAndSettle();
+        final scroll = find
+            .ancestor(
+              of: find.text(lastLabel),
+              matching: find.byType(SingleChildScrollView),
+            )
+            .first;
+        final viewport = tester.getRect(scroll);
+        expect(viewport.top, greaterThanOrEqualTo(8));
+        expect(viewport.bottom, lessThanOrEqualTo(triggerRect.top));
+        final scrollable = tester.state<ScrollableState>(
+          find.descendant(of: scroll, matching: find.byType(Scrollable)),
+        );
+        expect(scrollable.position.maxScrollExtent, greaterThan(0));
+        await tester.drag(scroll, const Offset(0, -500));
+        await tester.pumpAndSettle();
+        final lastButton = find
+            .ancestor(of: find.text(lastLabel), matching: find.byType(InkWell))
+            .first;
+        final lastRect = tester.getRect(lastButton);
+        expect(lastRect.top, greaterThanOrEqualTo(viewport.top));
+        expect(lastRect.bottom, lessThanOrEqualTo(viewport.bottom));
+        await tester.tap(find.text(lastLabel));
+        await tester.pumpAndSettle();
+        expect(
+          find.ancestor(
+            of: find.text(lastLabel),
+            matching: find.byType(SingleChildScrollView),
+          ),
+          findsNothing,
+        );
+        expect(tester.takeException(), isNull);
+      }
+
+      await openAndScroll('清晰度', '360P');
+      expect(selected, same(variants.last));
+      await openAndScroll('倍速', '3.0x');
+      expect(await PlayerPreferences.loadPlaybackRate(), 3);
+      DesktopPlatform.fullscreen.value = false;
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
+  testWidgets(
+    'short catalog keeps a long header scrollable and episodes usable',
+    (tester) async {
+      int? selected;
+      await pumpChrome(
+        tester,
+        size: const Size(900, 300),
+        episodeCount: 619,
+        synopsis: '简介' * 100,
+        onSelectEpisode: (index) async => selected = index,
+      );
+      await tester.tap(find.byTooltip('选集'));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      final headerScroll = find
+          .ancestor(
+            of: find.text('601-619'),
+            matching: find.byType(SingleChildScrollView),
+          )
+          .first;
+      await tester.drag(headerScroll, const Offset(0, -1000));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('601-619'));
+      await tester.pumpAndSettle();
+      final gridRect = tester.getRect(find.byType(GridView));
+      expect(gridRect.contains(tester.getCenter(find.text('601'))), isTrue);
+      await tester.tap(find.text('601'));
+      await tester.pumpAndSettle();
+      expect(selected, 600);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
 
   testWidgets('wide window docks the catalog with synopsis; toggle collapses', (
     tester,

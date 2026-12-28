@@ -10,6 +10,13 @@ mixin _LibraryShelfChrome on _LibraryPageActions {
       const Expanded(
         child: ArchiveMasthead(title: '书架', code: '01 / LIBRARY ARCHIVE'),
       ),
+      if (_tab != 1 && _tab != _cachedTabIndex)
+        GlassIconButton(
+          key: const Key('shelf-in-search-toggle'),
+          icon: Icons.manage_search,
+          label: '架内搜索',
+          onPressed: _toggleShelfSearch,
+        ),
       GlassIconButton(
         key: const Key('library-search-button'),
         icon: CupertinoIcons.search,
@@ -69,6 +76,17 @@ mixin _LibraryShelfChrome on _LibraryPageActions {
                       ),
                     ),
                     const SizedBox(width: 12),
+                    if (_tab != 1 && _tab != _cachedTabIndex) ...[
+                      _desktopShelfAction(
+                        key: const Key('shelf-in-search-toggle'),
+                        icon: Icons.manage_search,
+                        label: '架内搜索',
+                        showLabel: showLabels,
+                        palette: palette,
+                        onPressed: _toggleShelfSearch,
+                      ),
+                      const SizedBox(width: 8),
+                    ],
                     _desktopShelfAction(
                       key: const Key('library-import-button'),
                       icon: CupertinoIcons.arrow_down_doc,
@@ -138,7 +156,7 @@ mixin _LibraryShelfChrome on _LibraryPageActions {
     return Tooltip(message: label, child: button);
   }
 
-  /// 一级 tab：上游 `WenkuControls.segments` 三段（书架 / 浏览历史 / 收藏）。
+  /// 一级 tab：书架 / 浏览历史 / 收藏 / 已缓存共用同一切换器。
   ///
   /// dense（issue #478）：这一行只是切换器，不是阅读内容；矮 6dp 换给宫格，
   /// 与经典主题下的一级 tab 行同一套紧凑口径。
@@ -147,7 +165,9 @@ mixin _LibraryShelfChrome on _LibraryPageActions {
     key: const Key('library-tabs'),
     groupValue: _tab,
     dense: true,
-    children: const {0: Text('书架'), 1: Text('浏览历史'), 2: Text('收藏')},
+    children: {
+      for (var i = 0; i < _tabTitles.length; i++) i: Text(_tabTitles[i]),
+    },
     onValueChanged: (value) {
       if (value != null) _selectTab(value);
     },
@@ -182,6 +202,7 @@ mixin _LibraryShelfChrome on _LibraryPageActions {
               selected: _collectionFilter,
               onChanged: (value) => setState(() => _collectionFilter = value),
             ),
+            _buildShelfSearchBar(2),
             _cacheStatus(),
           ],
         );
@@ -207,11 +228,12 @@ mixin _LibraryShelfChrome on _LibraryPageActions {
       );
       // 浏览历史不筛来源，不需要缓存扫描状态。
       if (_tab != 0) return toolbar;
-      final kindFilter = _ShelfKindFilter(
+      final kindFilter = ShelfKindFilter(
         selected: _shelfKindFilter,
         onChanged: (value) => setState(() => _shelfKindFilter = value),
       );
       final groupStrip = _buildShelfGroupStrip(0);
+      final searchBar = _buildShelfSearchBar(0);
       if (!narrow) {
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -220,6 +242,7 @@ mixin _LibraryShelfChrome on _LibraryPageActions {
             groupStrip,
             const SizedBox(height: 8),
             kindFilter,
+            searchBar,
             _cacheStatus(),
           ],
         );
@@ -236,6 +259,7 @@ mixin _LibraryShelfChrome on _LibraryPageActions {
           groupStrip,
           const SizedBox(height: 8),
           kindFilter,
+          searchBar,
           _cacheStatus(),
         ],
       );
@@ -271,12 +295,12 @@ mixin _LibraryShelfChrome on _LibraryPageActions {
           key: const Key('shelf-select-all'),
           compact: true,
           onPressed: _toggleSelectAll,
-          child: const AppText('全选'),
+          child: AppText(_allSelected ? '取消全选' : '全选'),
         ),
         Expanded(
           child: Center(
             child: AppText(
-              '已选择 ${_selected.length} ${_tab == 2 ? '部' : '本'}',
+              '已选择 ${_selected.length} $_selectionUnit',
               style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
             ),
           ),
@@ -292,66 +316,72 @@ mixin _LibraryShelfChrome on _LibraryPageActions {
   );
 
   /// 三个 tab 共用分类归属；移出书架可撤销，删除历史仍需确认。
-  Widget _editBottomBar(BuildContext context) {
+  Widget _editBottomBar(HomePalette palette) {
     final removing = _tab != 1;
-    final scheme = Theme.of(context).colorScheme;
-    final style = AppStyleTokens.of(context);
-    return SafeArea(
-      top: false,
-      child: DecoratedBox(
-        decoration: BoxDecoration(
-          color: scheme.surface,
-          border: Border(
-            top: BorderSide(color: scheme.outlineVariant, width: .6),
-          ),
-        ),
+    final enabled = _selected.isNotEmpty && !_assigningCategory;
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: palette.surface,
+        border: Border(top: BorderSide(color: palette.line, width: .6)),
+      ),
+      child: SafeArea(
+        top: false,
         child: Padding(
-          padding: EdgeInsets.symmetric(
-            horizontal: style.pageGutter,
-            vertical: 8,
+          padding: const EdgeInsets.symmetric(
+            horizontal: 4,
+            vertical: ShelfTokens.spaceXS,
           ),
-          child: Wrap(
-            spacing: 16,
-            runSpacing: 8,
+          child: Row(
             children: [
-              GlassTextButton(
-                key: const Key('shelf-move-category-action'),
-                compact: true,
-                onPressed: _selected.isEmpty || _assigningCategory
-                    ? null
-                    : _moveToCategory,
-                child: const Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    ArchiveIcon(CupertinoIcons.folder, size: 20),
-                    SizedBox(width: 8),
-                    AppText('移至分类'),
-                  ],
+              if (removing)
+                _ShelfBottomAction(
+                  key: const Key('shelf-pin-action'),
+                  icon: _allSelectedPinned
+                      ? LucideIcons.pin_off
+                      : LucideIcons.pin,
+                  label: _allSelectedPinned ? '取消置顶' : '置顶',
+                  color: palette.ink,
+                  onTap: enabled ? () => unawaited(_togglePinSelected()) : null,
                 ),
+              if (removing)
+                _ShelfBottomAction(
+                  key: const Key('shelf-edit-info-action'),
+                  icon: LucideIcons.pencil,
+                  label: '编辑信息',
+                  color: palette.ink,
+                  onTap: enabled && _selected.length == 1
+                      ? () => unawaited(_editSelectedBookInfo())
+                      : null,
+                ),
+              if (removing)
+                _ShelfBottomAction(
+                  key: const Key('shelf-export-action'),
+                  icon: LucideIcons.share,
+                  label: _selected.length > 1 ? '批量导出' : '导出',
+                  color: palette.ink,
+                  onTap: enabled && _canExportSelected
+                      ? () => unawaited(_exportSelectedBooks())
+                      : null,
+                ),
+              _ShelfBottomAction(
+                key: const Key('shelf-move-category-action'),
+                icon: LucideIcons.folder,
+                label: '移至分类',
+                color: palette.ink,
+                onTap: enabled ? _moveToCategory : null,
               ),
-              GlassTextButton(
+              _ShelfBottomAction(
                 key: Key(
                   removing ? 'shelf-remove-action' : 'history-delete-action',
                 ),
-                compact: true,
-                onPressed: _selected.isEmpty || _assigningCategory
+                icon: removing ? LucideIcons.bookmark_x : LucideIcons.trash,
+                label: removing ? '移出书架' : '删除',
+                color: ShelfTokens.deleteRed,
+                onTap: !enabled
                     ? null
-                    : () {
-                        unawaited(
-                          removing ? _removeFromShelf() : _deleteHistory(),
-                        );
-                      },
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    ArchiveIcon(
-                      removing ? CupertinoIcons.bookmark : CupertinoIcons.trash,
-                      size: 20,
-                    ),
-                    const SizedBox(width: 8),
-                    AppText(removing ? '移出书架' : '删除'),
-                  ],
-                ),
+                    : removing
+                    ? _removeFromShelf
+                    : _deleteHistory,
               ),
             ],
           ),

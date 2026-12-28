@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../services/short_series_font_scale.dart';
+import 'drama_orientation_row.dart';
 import 'playlet_danmaku_settings.dart';
 import 'playlet_font_scale_sheet.dart';
 import 'player_side_panel.dart';
@@ -26,6 +27,7 @@ class PlayletSideSettingsFlow extends StatefulWidget {
     this.onDanmakuReset,
     this.fontScaleLabel,
     this.fontScale = false,
+    this.showOrientation = false,
     this.onFontScaleSelected,
     this.statisticsEnabled = false,
     this.onToggleStatistics,
@@ -55,6 +57,7 @@ class PlayletSideSettingsFlow extends StatefulWidget {
 
   /// 字号出口可用时才出现「字体大小」行。
   final bool fontScale;
+  final bool showOrientation;
   final VoidCallback? onFontScaleSelected;
 
   /// 当前详细统计浮层状态；回调非空时点击切换并关闭整串设置。
@@ -116,6 +119,7 @@ class _PlayletSideSettingsFlowState extends State<PlayletSideSettingsFlow> {
       danmakuSettings: widget.danmakuSettings != null,
       fontScaleLabel: _fontScaleLabel,
       fontScale: widget.fontScale,
+      showOrientation: widget.showOrientation,
       fillScreen: _fill,
       onFillScreenChanged: widget.onFillScreenChanged == null
           ? null
@@ -184,6 +188,7 @@ class PlayletMorePanelSide extends StatelessWidget {
     this.danmakuSettings = false,
     this.fontScaleLabel,
     this.fontScale = false,
+    this.showOrientation = false,
     this.statisticsEnabled = false,
     this.onToggleStatistics,
     this.fillScreen = false,
@@ -205,6 +210,7 @@ class PlayletMorePanelSide extends StatelessWidget {
 
   final String? fontScaleLabel;
   final bool fontScale;
+  final bool showOrientation;
 
   final bool statisticsEnabled;
   final VoidCallback? onToggleStatistics;
@@ -312,6 +318,7 @@ class PlayletMorePanelSide extends StatelessWidget {
           onToggle: onToggleStatistics,
           switchKey: 'player-more-statistics-switch',
         ),
+      if (showOrientation) const DramaOrientationRow(dark: true),
     ];
     return SafeArea(
       // 面板贴右缘：左边那条安全区属于屏幕另一侧的挖孔，让开会把整列右推。

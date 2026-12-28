@@ -6,7 +6,7 @@ import '../home/home_design.dart';
 ///
 /// E-ink has no brand orange; the primary pill becomes solid black there.
 Color detailAccentFill(HomePalette palette) =>
-    palette.eink ? palette.ink : HomePalette.accent;
+    palette.eink ? palette.ink : palette.accentFill;
 
 /// Text/icon colour that sits on [detailAccentFill].
 Color detailOnAccent(HomePalette palette) =>
@@ -31,7 +31,7 @@ Color detailProgressTrack(HomePalette palette) => palette.soft;
 
 /// Progress bar fill: brand accent, solid black on e-ink.
 Color detailProgressFill(HomePalette palette) =>
-    palette.eink ? palette.ink : HomePalette.accent;
+    palette.eink ? palette.ink : palette.accentFill;
 
 /// Primary action: a solid accent pill. This is the only filled style on the
 /// detail page.

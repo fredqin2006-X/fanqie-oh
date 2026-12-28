@@ -274,13 +274,11 @@ class _LiquidGlassSegmentedState extends State<LiquidGlassSegmented>
     vsync: this,
     duration: widget.pillStyle.duration,
     value: 1, // start settled on the initial selection
-  )..addListener(_onTick);
+  );
 
   /// Endpoints of the current slide, in fractional segment-index units.
   late double _from = widget.selectedIndex.toDouble();
   late double _to = widget.selectedIndex.toDouble();
-
-  void _onTick() => setState(() {});
 
   Color _labelColor(int index) {
     final color = widget.labelStyle.colorFor(
@@ -371,31 +369,6 @@ class _LiquidGlassSegmentedState extends State<LiquidGlassSegmented>
     final cellW = (w - pad * 2) / n;
     final cellH = widget.height - pad * 2;
 
-    final pill = widget.pillStyle;
-    final idx = _animatedIndex;
-
-    // Morph growth (glass pill only). Keeps the rest pill's w:h ratio so
-    // it reads as a bigger version of the same capsule.
-    final growH = pill.glass ? pill.growHeight * _morph : 0.0;
-    final growW = growH * (cellW / cellH);
-    final pillH = cellH + growH;
-    final pillW = cellW + growW;
-    final pillLeft = pad + idx * cellW - growW / 2;
-    final pillTop = pad - growH / 2;
-
-    // Hand-off cross-fade (glass + animated only): a tinted rest pill sits
-    // at the committed selection; the glass pill fades IN as it lifts off
-    // and travels, then fades OUT into the rest pill at the destination —
-    // so the costly glass lens only lives while the pill is moving.
-    final glassOpacity = _glassOpacity;
-    final restOpacity = _restOpacity;
-
-    // When the tinted pill is the *only* indicator (glass off) it slides
-    // itself; with the glass pill on it's the static rest pill, parked at
-    // the committed selection while the glass pill carries the motion.
-    final double restIndex = pill.glass ? widget.selectedIndex.toDouble() : idx;
-    final double restLeft = pad + restIndex * cellW;
-
     return Stack(
       clipBehavior: Clip.none,
       children: [
@@ -404,37 +377,12 @@ class _LiquidGlassSegmentedState extends State<LiquidGlassSegmented>
           child: LiquidGlassLens(style: _capsuleStyle()),
         ),
 
-        // ── the tinted rest pill (static hand-off target, or the sole
-        //    sliding indicator when the glass pill is off) ──
-        if (restOpacity > 0.001)
-          Positioned(
-            left: restLeft,
-            top: pad,
-            width: cellW,
-            height: cellH,
-            child: Opacity(
-              opacity: restOpacity,
-              child: _tintedPill(pill.resolveRest(cellH / 2)),
-            ),
+        Positioned.fill(
+          child: AnimatedBuilder(
+            animation: _controller,
+            builder: (context, _) => _indicator(cellW, cellH, pad),
           ),
-
-        // ── the moving glass pill (only built while it's visible) ──
-        // The fade is folded into the lens STYLE (distortion / tint / blur
-        // / rim scaled toward 0), NOT an `Opacity` wrapper: an Opacity
-        // layer isolates the live Impeller backdrop the lens samples, so
-        // the glass would render broken. Dissolving via shader uniforms is
-        // backdrop-safe on every renderer.
-        if (pill.glass && glassOpacity > 0.001)
-          Positioned(
-            left: pillLeft,
-            top: pillTop,
-            width: pillW,
-            height: pillH,
-            child: LiquidGlassLens(
-              style: _fadeStyle(pill.resolveGlass(pillH / 2), glassOpacity),
-            ),
-          ),
-
+        ),
         // ── labels (on top, tappable) ──
         Positioned.fill(
           child: Padding(
@@ -493,6 +441,66 @@ class _LiquidGlassSegmentedState extends State<LiquidGlassSegmented>
         ),
       ],
     );
+  }
+
+  Widget _indicator(double cellW, double cellH, double pad) {
+    final pill = widget.pillStyle;
+    final idx = _animatedIndex;
+
+    // Morph growth (glass pill only). Keeps the rest pill's w:h ratio so
+    // it reads as a bigger version of the same capsule.
+    final growH = pill.glass ? pill.growHeight * _morph : 0.0;
+    final growW = growH * (cellW / cellH);
+    final pillH = cellH + growH;
+    final pillW = cellW + growW;
+    final pillLeft = pad + idx * cellW - growW / 2;
+    final pillTop = pad - growH / 2;
+
+    // Hand-off cross-fade (glass + animated only): a tinted rest pill sits
+    // at the committed selection; the glass pill fades IN as it lifts off
+    // and travels, then fades OUT into the rest pill at the destination —
+    // so the costly glass lens only lives while the pill is moving.
+    final glassOpacity = _glassOpacity;
+    final restOpacity = _restOpacity;
+
+    // When the tinted pill is the *only* indicator (glass off) it slides
+    // itself; with the glass pill on it's the static rest pill, parked at
+    // the committed selection while the glass pill carries the motion.
+    final double restIndex = pill.glass ? widget.selectedIndex.toDouble() : idx;
+    final double restLeft = pad + restIndex * cellW;
+
+    return Stack(clipBehavior: Clip.none, children: [
+      // ── the tinted rest pill (static hand-off target, or the sole
+      //    sliding indicator when the glass pill is off) ──
+      if (restOpacity > 0.001)
+        Positioned(
+          left: restLeft,
+          top: pad,
+          width: cellW,
+          height: cellH,
+          child: Opacity(
+            opacity: restOpacity,
+            child: _tintedPill(pill.resolveRest(cellH / 2)),
+          ),
+        ),
+
+      // ── the moving glass pill (only built while it's visible) ──
+      // The fade is folded into the lens STYLE (distortion / tint / blur
+      // / rim scaled toward 0), NOT an `Opacity` wrapper: an Opacity
+      // layer isolates the live Impeller backdrop the lens samples, so
+      // the glass would render broken. Dissolving via shader uniforms is
+      // backdrop-safe on every renderer.
+      if (pill.glass && glassOpacity > 0.001)
+        Positioned(
+          left: pillLeft,
+          top: pillTop,
+          width: pillW,
+          height: pillH,
+          child: LiquidGlassLens(
+            style: _fadeStyle(pill.resolveGlass(pillH / 2), glassOpacity),
+          ),
+        ),
+    ]);
   }
 
   /// The capsule look — the tuned default overlaid by [widget.style].

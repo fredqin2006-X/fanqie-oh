@@ -126,6 +126,8 @@ class DockAutoHideSlide extends StatefulWidget {
 }
 
 class _DockAutoHideSlideState extends State<DockAutoHideSlide> {
+  late bool _parked = widget.hide.value;
+
   static int _nextInstance = 0;
 
   /// 本实例序号：只用于给两屏蔽层的 Key 去重。
@@ -136,6 +138,9 @@ class _DockAutoHideSlideState extends State<DockAutoHideSlide> {
     return ValueListenableBuilder<bool>(
       valueListenable: widget.hide,
       builder: (context, hidden, child) {
+        final instant =
+            MediaQuery.disableAnimationsOf(context) || widget.reduceMotion;
+        if (!hidden || instant) _parked = hidden;
         // AnimatedSlide 只平移绘制/命中区，Semantics 节点仍然挂在语义树里；
         // TalkBack/VoiceOver 用户可读到并激活「看不见」的 tab 按钮，产生无
         // 视觉来源的页面切换。hidden 时一并屏蔽语义与指针命中，只保留布局
@@ -149,12 +154,22 @@ class _DockAutoHideSlideState extends State<DockAutoHideSlide> {
             child: AnimatedSlide(
               offset: Offset(0, hidden ? 1 : 0),
               // 系统「减弱动态效果」或墨水屏下直接落位，不跑 500ms 滑出。
-              duration:
-                  MediaQuery.disableAnimationsOf(context) || widget.reduceMotion
+              duration: instant
                   ? Duration.zero
                   : DockAutoHideSlide.slideDuration,
               curve: Curves.easeInOutCubicEmphasized,
-              child: child,
+              onEnd: instant
+                  ? null
+                  : () {
+                      if (mounted && widget.hide.value && !_parked) {
+                        setState(() => _parked = true);
+                      }
+                    },
+              // Binary opacity preserves the slot and skips paint completely at zero.
+              child: TickerMode(
+                enabled: !_parked,
+                child: Opacity(opacity: _parked ? 0 : 1, child: child!),
+              ),
             ),
           ),
         );

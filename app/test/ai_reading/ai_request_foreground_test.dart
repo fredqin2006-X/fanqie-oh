@@ -108,15 +108,55 @@ void main() {
     final updates = <String>[];
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(channel, (call) async {
+          if (call.method == 'acquire') return 'single';
           if (call.method == 'updateNotification') {
             updates.add((call.arguments as Map)['text'] as String);
           }
           return null;
         });
 
-    await AiRequestForeground.updateNotification('正在思考…');
-    await AiRequestForeground.updateNotification('正在生成修改…');
-    expect(updates, ['正在思考…', '正在生成修改…']);
+    final lease = await AiRequestForeground.acquire();
+    lease.update('正在思考…');
+    lease.update('正在生成修改…');
+    lease.update('正在生成修改…');
+    lease.finish();
+    await lease.release();
+    lease.update('迟到的消息');
+    expect(updates, ['正在连接模型…', '正在思考…', '正在生成修改…', '任务已完成']);
+  });
+
+  test('batch owns progress while child and concurrent tasks run', () async {
+    final updates = <Map>[];
+    var next = 0;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async {
+          if (call.method == 'acquire') return 'lease-${++next}';
+          if (call.method == 'updateNotification') {
+            updates.add(call.arguments as Map);
+          }
+          return null;
+        });
+    final batch = await AiRequestForeground.acquire(
+      bookId: 'private-id',
+      batch: true,
+    );
+    batch.update('正在校对…', completed: 1, total: 4, live: true);
+    final chapter = await AiRequestForeground.acquire();
+    chapter.update('正在生成…');
+    final other = await AiRequestForeground.acquire();
+    other.update('正在思考…');
+    await chapter.release();
+    expect(updates.single, containsPair('completed', 1));
+    expect(updates.single, containsPair('total', 4));
+    expect(updates.single, containsPair('live', true));
+    expect(updates.single.toString(), isNot(contains('private-id')));
+    await batch.release();
+    expect(updates.last['text'], '正在思考…');
+    expect(updates.last['live'], isFalse);
+    expect(updates.last.containsKey('total'), isFalse);
+    await other.release();
+    expect(updates.last['finished'], isTrue);
+    expect(updates.last['text'], '任务失败');
   });
 
   test(

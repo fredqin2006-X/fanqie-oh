@@ -1,13 +1,13 @@
 import 'package:flutter/material.dart';
 
+import '../../services/desktop_platform.dart';
 import '../app_ui/app_ui_scope.dart';
 import '../home/home_design.dart';
+import '../settings/settings_widgets.dart';
 import '../wenku/wenku_ui.dart';
 
-/// 短剧详情里统一的区块头：经典主题回到版式稿的「15sp 标题 + 右端 12sp
-/// 动作」；档案主题沿用上游 `ArchiveSection` 的编号、分隔线与 18sp 标题。
-///
-/// 两种分支都保留同一套动作和基线，行为与既有测试不变。
+/// 短剧详情里统一的区块头：经典/极简主题为简洁 15sp w600 标题 + 右端 12sp 动作；
+/// 档案主题沿用上游 `ArchiveSection` 的编号、分隔线与 18sp 标题。
 class SeriesSectionHeader extends StatelessWidget {
   const SeriesSectionHeader({super.key, required this.title, this.action});
 
@@ -27,22 +27,21 @@ class SeriesSectionHeader extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
+    final classic = AppUiScope.isClassic(context);
     return Padding(
       padding: const EdgeInsets.only(bottom: 10),
       child: Row(
         children: [
           Expanded(
-            child: AppUiScope.isClassic(context)
+            child: classic
                 ? Text(
                     title,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                       fontSize: 15,
-                      // 版式稿渲染出的 `.sh` 行盒是 24（浏览器按字体度量把
-                      // 15sp 撑到 1.6 倍），不是名义上的 1.5。
-                      height: 1.6,
-                      fontWeight: FontWeight.w700,
+                      height: 1.35,
+                      fontWeight: FontWeight.w600,
                       color: palette.ink,
                     ),
                   )
@@ -55,7 +54,7 @@ class SeriesSectionHeader extends StatelessWidget {
   }
 }
 
-/// 区块外距：左右 16、上 20（版式稿 `.sec`）。
+/// 区块容器：经典/极简手机端包进纯白分组卡片；档案与桌面保持原外距。
 class SeriesSection extends StatelessWidget {
   const SeriesSection({super.key, required this.child, this.bottom = 0});
 
@@ -63,8 +62,18 @@ class SeriesSection extends StatelessWidget {
   final double bottom;
 
   @override
-  Widget build(BuildContext context) =>
-      Padding(padding: EdgeInsets.fromLTRB(16, 20, 16, bottom), child: child);
+  Widget build(BuildContext context) {
+    if (!isWindowsDesktop && AppUiScope.isClassic(context)) {
+      return Padding(
+        padding: EdgeInsets.fromLTRB(16, 12, 16, bottom),
+        child: SurfacePanel(padding: const EdgeInsets.all(16), child: child),
+      );
+    }
+    return Padding(
+      padding: EdgeInsets.fromLTRB(16, 20, 16, bottom),
+      child: child,
+    );
+  }
 }
 
 /// 区块骨架屏：两行灰条，等宽 + 定宽。

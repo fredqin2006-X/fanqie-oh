@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:typed_data';
 import 'package:xml/xml.dart';
 import '../platform_channel.dart';
+import '../webdav_http_client.dart';
 import 'sync_document.dart';
 
 /// Storage only. Merge semantics are independent of the hosting service.
@@ -27,10 +28,14 @@ void checkSlotName(String name) {
 }
 
 class WebDavSyncTransport implements SyncTransport {
-  WebDavSyncTransport(String endpoint, String username, String password)
-    : root = Uri.parse(endpoint.endsWith('/') ? endpoint : '$endpoint/'),
-      authorization =
-          'Basic ${base64Encode(utf8.encode('$username:$password'))}' {
+  WebDavSyncTransport(
+    String endpoint,
+    String username,
+    String password, {
+    this.allowInsecureTls = false,
+  }) : root = Uri.parse(endpoint.endsWith('/') ? endpoint : '$endpoint/'),
+       authorization =
+           'Basic ${base64Encode(utf8.encode('$username:$password'))}' {
     if (!{'https', 'http'}.contains(root.scheme) ||
         root.host.isEmpty ||
         root.userInfo.isNotEmpty ||
@@ -38,11 +43,12 @@ class WebDavSyncTransport implements SyncTransport {
         root.hasFragment) {
       throw const SyncFailure('请输入完整的 WebDAV 文件夹地址');
     }
-    client.connectionTimeout = const Duration(seconds: 20);
+    client = createWebDavHttpClient(root, allowInsecureTls: allowInsecureTls);
   }
   final Uri root;
   final String authorization;
-  final HttpClient client = HttpClient();
+  final bool allowInsecureTls;
+  late final HttpClient client;
   Future<({int status, Uint8List bytes})> request(
     String method,
     Uri uri, {
@@ -70,6 +76,10 @@ class WebDavSyncTransport implements SyncTransport {
       return (status: response.statusCode, bytes: data.takeBytes());
     } on SyncFailure {
       rethrow;
+    } on TlsException {
+      throw const SyncFailure(
+        'WebDAV HTTPS 证书验证失败；如使用内网自签证书，可在同步设置中开启“跳过 HTTPS 证书验证”',
+      );
     } catch (_) {
       throw const SyncFailure('WebDAV 连接失败，请检查地址、网络和证书');
     }
@@ -81,7 +91,7 @@ class WebDavSyncTransport implements SyncTransport {
     // arbitrary missing parent paths or touch files outside that folder.
     final r = await request('MKCOL', root);
     if (![200, 201, 204, 405].contains(r.status)) {
-      throw SyncFailure('WebDAV 文件夹不可用（HTTP ${r.status}）');
+      throw SyncFailure(webDavFailure('新建目录', r.status));
     }
   }
 
@@ -97,7 +107,7 @@ class WebDavSyncTransport implements SyncTransport {
         ),
       ),
     );
-    if (r.status != 207) throw SyncFailure('WebDAV 列表失败（HTTP ${r.status}）');
+    if (r.status != 207) throw SyncFailure(webDavFailure('读取目录', r.status));
     try {
       final xml = XmlDocument.parse(utf8.decode(r.bytes));
       final names = <String>{};
@@ -124,7 +134,7 @@ class WebDavSyncTransport implements SyncTransport {
     checkSlotName(name);
     final r = await request('GET', root.resolve(name));
     if (r.status == 404) return null;
-    if (r.status != 200) throw SyncFailure('WebDAV 读取失败（HTTP ${r.status}）');
+    if (r.status != 200) throw SyncFailure(webDavFailure('读取', r.status));
     return r.bytes;
   }
 
@@ -138,7 +148,7 @@ class WebDavSyncTransport implements SyncTransport {
       headers: {'Content-Type': 'application/json; charset=utf-8'},
     );
     if (![200, 201, 204].contains(r.status)) {
-      throw SyncFailure('WebDAV 写入失败（HTTP ${r.status}）');
+      throw SyncFailure(webDavFailure('写入', r.status));
     }
   }
 

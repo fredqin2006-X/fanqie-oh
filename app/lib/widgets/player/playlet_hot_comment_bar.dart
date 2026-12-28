@@ -117,15 +117,18 @@ class _PlayletHotCommentBarState extends State<PlayletHotCommentBar>
     return LayoutBuilder(
       builder: (context, constraints) {
         final maxWidth = constraints.maxWidth;
+        final previous = _previous;
+        final previousRow = previous == null ? null : _row(previous, maxWidth);
         return Align(
           alignment: Alignment.centerLeft,
           child: AnimatedBuilder(
             animation: _controller,
-            builder: (context, _) {
+            child: _row(current, maxWidth),
+            builder: (context, currentRow) {
               final t = _controller.isAnimating || _controller.isCompleted
                   ? _controller.value
                   : 1.0;
-              final previous = _previous;
+
               return ClipRect(
                 child: Stack(
                   alignment: Alignment.centerLeft,
@@ -136,7 +139,7 @@ class _PlayletHotCommentBarState extends State<PlayletHotCommentBar>
                           opacity: 1 - t,
                           child: Transform.translate(
                             offset: Offset(0, -_offset * t),
-                            child: _row(previous, maxWidth),
+                            child: previousRow,
                           ),
                         ),
                       ),
@@ -147,7 +150,7 @@ class _PlayletHotCommentBarState extends State<PlayletHotCommentBar>
                           0,
                           previous == null ? 0 : _offset * (1 - t),
                         ),
-                        child: _row(current, maxWidth),
+                        child: currentRow,
                       ),
                     ),
                   ],
@@ -217,7 +220,9 @@ class _PlayletHotCommentBarState extends State<PlayletHotCommentBar>
         textDirection: TextDirection.ltr,
         textScaler: scaler,
       )..layout();
-      return painter.width;
+      final width = painter.width;
+      painter.dispose();
+      return width;
     }
 
     const fixed = 16.0 + 2.0 + 13.0;
@@ -228,7 +233,9 @@ class _PlayletHotCommentBarState extends State<PlayletHotCommentBar>
       textScaler: scaler,
       maxLines: 1,
     )..layout(maxWidth: math.max(1.0, maxWidth - reserved));
-    return painter.didExceedMaxLines;
+    final overflow = painter.didExceedMaxLines;
+    painter.dispose();
+    return overflow;
   }
 
   /// 行首已有「热评」，正文只保留演员/主演的特殊前缀，避免重复标签。

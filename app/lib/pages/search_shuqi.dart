@@ -1,8 +1,11 @@
 import '../models/media_item.dart';
 import '../models/shuqi_book.dart';
+import '../services/backend_transport.dart';
 
 /// 书旗搜索的加载函数。
 typedef ShuqiSearchLoader = Future<Map<String, dynamic>> Function(String key);
+typedef CancellableShuqiSearchLoader =
+    Future<Map<String, dynamic>> Function(String key, BackendRequest request);
 
 /// 书旗搜索：单次返回全量结果，按 `kind:id` 去重。
 ///
@@ -13,6 +16,21 @@ Future<List<MediaItem>> loadShuqiSearch(
   String query,
 ) async {
   final payload = await loader(query);
+  return parseShuqiSearchPayload(payload);
+}
+
+/// Shuqi variant used by aggregate search to bind only this endpoint's
+/// backend work to its stop/input-change request handle.
+Future<List<MediaItem>> loadCancellableShuqiSearch(
+  CancellableShuqiSearchLoader loader,
+  String query,
+  BackendRequest request,
+) async {
+  final payload = await loader(query, request);
+  return parseShuqiSearchPayload(payload);
+}
+
+List<MediaItem> parseShuqiSearchPayload(Map<String, dynamic> payload) {
   final data = payload['data'];
   final items = <MediaItem>[];
   final seen = <String>{};

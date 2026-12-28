@@ -5,6 +5,8 @@ import 'package:flutter/foundation.dart';
 import '../models/media_item.dart';
 import 'chapter_text_formatter.dart';
 import 'text_replacement_engine.dart';
+import 'reader_search_options.dart';
+import 'reader_search_isolate.dart';
 
 typedef ReaderFullSearchLoader =
     Future<TextReplacementResult> Function(Chapter chapter);
@@ -21,6 +23,7 @@ class ReaderFullSearchCancellation {
   ReaderFullSearchCancellation._(this._pacer);
 
   final _ReaderFullSearchNetworkPacer _pacer;
+  final regex = ReaderSearchCancellation();
   final Completer<void> _cancelled = Completer<void>();
   bool get cancelled => _cancelled.isCompleted;
 
@@ -31,7 +34,10 @@ class ReaderFullSearchCancellation {
   Future<void> beforeNetworkFetch() => _pacer.acquire(this);
 
   void _cancel() {
-    if (!cancelled) _cancelled.complete();
+    if (!cancelled) {
+      _cancelled.complete();
+      regex.cancel();
+    }
   }
 }
 
@@ -158,6 +164,7 @@ class ReaderFullSearchController extends ChangeNotifier {
     Duration Function()? networkElapsed,
     this.maxHitsPerChapter = 100,
     this.maxVisibleHits = 2000,
+    this.options = const ReaderSearchOptions(),
   }) : chapters = List.unmodifiable(chapters),
        _networkPacer = _ReaderFullSearchNetworkPacer(networkElapsed),
        assert(maxHitsPerChapter > 0),
@@ -169,13 +176,15 @@ class ReaderFullSearchController extends ChangeNotifier {
   final _ReaderFullSearchNetworkPacer _networkPacer;
   ReaderFullSearchCancellation? _cancellation;
   final int maxHitsPerChapter, maxVisibleHits;
+  ReaderSearchOptions options;
   ReaderFullSearchState get state => _state;
   ReaderFullSearchState _state = const ReaderFullSearchState();
   Future<void>? _pending;
   int _generation = 0;
   bool _disposed = false;
 
-  Future<void> search(String query) {
+  Future<void> search(String query, {ReaderSearchOptions? searchOptions}) {
+    if (searchOptions != null) options = searchOptions;
     _cancellation?._cancel();
     final cancellation = _cancellation = ReaderFullSearchCancellation._(
       _networkPacer,
@@ -229,14 +238,21 @@ class ReaderFullSearchController extends ChangeNotifier {
           chapterIndex: index,
           replacement: replacement,
           query: query,
+          options: options,
           limit: (maxVisibleHits - visibleCount).clamp(0, maxHitsPerChapter),
         );
         final size = replacement.content.blocks.fold<int>(
           0,
-          (sum, block) =>
-              sum + (block is ChapterParagraph ? block.text.length : 1),
+          (sum, block) => sum + block.readerText.length,
         );
-        final group = size > 64 * 1024
+        final group = input.options.regularExpression
+            ? await runReaderSearchBounded<ReaderFullSearchGroup>(
+                _scanChapterIsolate,
+                input,
+                deadline: const Duration(seconds: 2),
+                cancellation: cancellation.regex,
+              )
+            : size > 64 * 1024
             ? await compute(_scanChapter, input)
             : _scanChapter(input);
         if (!_current(generation)) return;
@@ -304,8 +320,12 @@ typedef _ScanInput = ({
   int chapterIndex,
   TextReplacementResult replacement,
   String query,
+  ReaderSearchOptions options,
   int limit,
 });
+
+Object? _scanChapterIsolate(Object? input) =>
+    _scanChapter(input! as _ScanInput);
 
 ReaderFullSearchGroup _scanChapter(_ScanInput input) {
   final replacement = input.replacement;
@@ -316,11 +336,7 @@ ReaderFullSearchGroup _scanChapter(_ScanInput input) {
   final indices = {
     for (var i = 0; i < source.blocks.length; i++) source.blocks[i]: i,
   };
-  final pattern = RegExp(
-    RegExp.escape(input.query),
-    caseSensitive: false,
-    unicode: true,
-  );
+  final pattern = compileReaderSearchPattern(input.query, input.options);
   final hits = <ReaderFullSearchHit>[];
   var count = 0;
   // Same source coordinate system as ReaderChapterLayout: synthetic title,
@@ -331,23 +347,24 @@ ReaderFullSearchGroup _scanChapter(_ScanInput input) {
   for (final block in body.blocks) {
     final i = indices[block]!;
     final display = replacement.content.blocks[i];
-    if (block is ChapterParagraph && display is ChapterParagraph) {
+    if (block is! ChapterImage && display is! ChapterImage) {
+      final text = display.readerText;
       final map = replacement.paragraphMaps[i];
-      final hash = display.text.hashCode;
-      for (final match in pattern.allMatches(display.text)) {
+      final hash = text.hashCode;
+      for (final match in pattern.allMatches(text)) {
+        if (match.start == match.end) continue;
         ++count;
         if (hits.length >= input.limit) continue;
-        var from = (match.start - 32).clamp(0, display.text.length);
-        var to = (match.end + 48).clamp(0, display.text.length);
+        var from = (match.start - 32).clamp(0, text.length);
+        var to = (match.end + 48).clamp(0, text.length);
         // Do not cut a surrogate pair in a snippet.
-        if (from > 0 && _lowSurrogate(display.text.codeUnitAt(from))) --from;
-        if (to < display.text.length &&
-            _lowSurrogate(display.text.codeUnitAt(to))) {
+        if (from > 0 && _lowSurrogate(text.codeUnitAt(from))) --from;
+        if (to < text.length && _lowSurrogate(text.codeUnitAt(to))) {
           ++to;
         }
         final prefix = from > 0 ? '…' : '';
         final excerpt =
-            '$prefix${display.text.substring(from, to)}${to < display.text.length ? '…' : ''}';
+            '$prefix${text.substring(from, to)}${to < text.length ? '…' : ''}';
         hits.add(
           ReaderFullSearchHit(
             chapterIndex: input.chapterIndex,
@@ -365,7 +382,7 @@ ReaderFullSearchGroup _scanChapter(_ScanInput input) {
                     match.end),
             localStart: match.start,
             localEnd: match.end,
-            paragraphLength: display.text.length,
+            paragraphLength: text.length,
             paragraphHash: hash,
             matchedText: match.group(0)!,
             excerpt: excerpt,
@@ -375,7 +392,7 @@ ReaderFullSearchGroup _scanChapter(_ScanInput input) {
         );
       }
     }
-    sourceOffset += (block is ChapterParagraph ? block.text.length : 1) + 1;
+    sourceOffset += block.readerText.length + 1;
   }
   return ReaderFullSearchGroup(
     chapterIndex: input.chapterIndex,

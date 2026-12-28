@@ -1,5 +1,11 @@
+import '../widgets/app_popup_menu.dart';
+import '../widgets/desktop_volume_control.dart';
+import '../widgets/tablet_layout.dart';
 import '../widgets/video_player_chrome.dart';
-import '../widgets/player/native_video_surface.dart';
+import '../widgets/windows_hongguo_home.dart';
+import '../widgets/desktop_shell_scope.dart';
+import 'category_page.dart';
+import 'rank_page.dart';
 import '../services/desktop_platform.dart';
 
 import 'dart:async';
@@ -34,17 +40,24 @@ import '../services/library_store.dart';
 import '../services/native_player.dart';
 import '../services/playback_format.dart';
 import '../services/player_history.dart';
+import '../services/plugin_manager.dart';
+import '../services/reading_progress.dart';
 import '../services/video_catalogue.dart';
 import '../services/player_style_config.dart';
 import '../services/shelf_store.dart';
+import '../services/series_detail_cache.dart';
 import '../services/short_series_font_scale.dart';
 import '../services/swipe_guide_store.dart';
 import '../services/user_facing_error.dart';
 import '../services/media_history_store.dart';
+import '../widgets/book_source_error.dart';
+import '../widgets/book_source_switcher.dart';
 import '../widgets/drama_pull_refresh_hint.dart';
 import '../widgets/home/classic_home_tab_bar.dart';
 import '../widgets/home/home_design.dart';
 import '../widgets/home/home_media_card.dart';
+import '../widgets/player/drama_feed_orientation.dart';
+import '../widgets/player/native_video_surface.dart';
 import '../widgets/player/playlet_comment_panel.dart';
 import '../widgets/player/playlet_danmaku_layer.dart';
 import '../widgets/player/playlet_danmaku_loader.dart';
@@ -58,12 +71,16 @@ import '../widgets/player/playlet_quick_catalog_sheet.dart';
 import '../widgets/player/player_statistics_overlay.dart';
 import '../widgets/player/player_toast.dart';
 import '../widgets/player/player_video_layout.dart';
+import '../widgets/plugin_capability_degraded.dart';
+import '../widgets/real_drama_channel_view.dart';
 import '../widgets/tab_swipe_area.dart';
 import 'detail_page.dart';
 import 'drama_download_sheet.dart';
 import 'home_provider.dart';
 import 'listen_mode_page.dart';
 import 'player_page.dart';
+import 'plugin_source_pages.dart';
+import 'real_drama_provider.dart';
 import 'search_page.dart';
 import 'series_detail_page.dart';
 import 'series_pager_physics.dart';
@@ -86,7 +103,7 @@ import 'series_pager_physics.dart';
 ///
 /// Note: 频道映射与取证的完整理由 — 见
 /// .agents/notes/implemented/feature/2026-09-20-official-drama-tab.md
-enum DramaChannelSource { feed, history, shelf }
+enum DramaChannelSource { feed, realDrama, history, shelf }
 
 class DramaChannel {
   final String label;
@@ -123,6 +140,16 @@ class DramaChannel {
       serverType != kChannelVideo;
 }
 
+/// 「真人剧」频道定义：复用 `/api/v1/recommend/series-feed` 的真人短剧榜单源
+/// （`cell_id=7470092475068071998`, `tab_type=26`, `selected_items=playlet`）。
+const DramaChannel kRealDramaChannel = DramaChannel(
+  label: '真人剧',
+  tabIndex: 0,
+  kind: 'video',
+  source: DramaChannelSource.realDrama,
+  serverType: kChannelRealDrama,
+);
+
 final dramaChannels = <DramaChannel>[
   DramaChannel(
     label: '推荐',
@@ -142,6 +169,7 @@ final dramaChannels = <DramaChannel>[
     kind: 'manju',
     serverType: kChannelDynamicComic,
   ),
+  kRealDramaChannel,
   const DramaChannel(
     label: '最近',
     tabIndex: 0,
@@ -315,6 +343,7 @@ List<GlobalKey> syncChannelTabKeys(List<GlobalKey> current, int count) {
 class DramaPage extends ConsumerStatefulWidget {
   const DramaPage({
     super.key,
+    this.pluginSource,
     this.directoryLoader,
     this.contentLoader,
     this.playerFactory,
@@ -327,6 +356,11 @@ class DramaPage extends ConsumerStatefulWidget {
     this.bottomInset,
     this.shellIndex = 1,
   });
+
+  /// Active WASM book-source plugin when running under strict source
+  /// separation. Non-null routes catalog, episodes, search, and detail through
+  /// [PluginManager] without touching legacy direct Fanqie endpoints.
+  final InstalledPlugin? pluginSource;
 
   /// 本页在壳层里的下标，用来判断 [shellVisibleTab] 是否指向自己。
   final int shellIndex;
@@ -416,6 +450,7 @@ class _DramaPageState extends ConsumerState<DramaPage>
   final Set<int> _channelPointers = <int>{};
 
   int _channel = 0;
+  bool _windowsOrbit = true;
 
   /// The live horizontal swipe progress, handed from the swipe area to the
   /// channel strip so the indicator follows the finger.
@@ -448,6 +483,7 @@ class _DramaPageState extends ConsumerState<DramaPage>
 
   /// True between the feed's scroll start and end notifications.
   bool _paging = false;
+  bool _screenChanged = false;
 
   /// 上次滚轮切剧的时刻（桌面 feed）：一格滚轮常连发多个信号事件，
   /// 冷却内的都丢弃，保证一次滚动只切一条。
@@ -532,6 +568,123 @@ class _DramaPageState extends ConsumerState<DramaPage>
 
   late final InlineVideoPlayback _inline;
 
+  /// Plugin-backed per-channel feed state when [widget.pluginSource] is set.
+  final Map<int, HomeState> _pluginStates = {};
+  final Map<int, Object> _pluginErrors = {};
+  final Map<int, int> _pluginOffsets = {};
+  int _pluginGeneration = 0;
+
+  bool get _isPluginMode => widget.pluginSource != null;
+
+  String _pluginChannelIdFor(DramaChannel channel) =>
+      channel.kind == 'manju' ? 'motion_comic' : 'drama';
+
+  bool _pluginSupportsChannel(DramaChannel channel) {
+    final plugin = widget.pluginSource;
+    if (plugin == null) return true;
+    if (channel.kind == 'manju') return plugin.supportsMotionComic;
+    return plugin.supportsDrama || plugin.supportsDiscover;
+  }
+
+  Future<List<List<Chapter>>> Function(String id, String tab)?
+  get _effectiveDirectoryLoader {
+    if (widget.directoryLoader != null) return widget.directoryLoader;
+    final plugin = widget.pluginSource;
+    if (plugin == null) return null;
+    return (id, tab) async {
+      final chapters = await PluginManager.instance.chapters(plugin, id);
+      final mapped = chapters
+          .map(
+            (c) => Chapter(
+              itemId: c.chapterId,
+              title: c.title,
+              volumeName: c.volume,
+            ),
+          )
+          .toList(growable: false);
+      return mapped.isEmpty ? const <List<Chapter>>[] : [mapped];
+    };
+  }
+
+  HomeState _readChannelState(DramaChannel channel) {
+    if (_isPluginMode) {
+      return _pluginStates[channel.tabIndex] ??
+          HomeState(tabIndex: channel.tabIndex);
+    }
+    return ref.read(dramaProvider);
+  }
+
+  Future<void> _loadPluginFeed(
+    DramaChannel channel, {
+    bool refresh = false,
+    bool loadMore = false,
+  }) async {
+    final plugin = widget.pluginSource;
+    if (plugin == null || !channel.isFeed) return;
+    if (!_pluginSupportsChannel(channel)) return;
+    final key = channel.tabIndex;
+    final prev = _pluginStates[key] ?? HomeState(tabIndex: key);
+    if (loadMore &&
+        (prev.isLoading ||
+            prev.isLoadMore ||
+            !prev.hasMore ||
+            prev.error != null)) {
+      return;
+    }
+    if (!refresh && !loadMore && (prev.items.isNotEmpty || prev.isLoading)) {
+      return;
+    }
+    final gen = _pluginGeneration;
+    final offset = loadMore ? (_pluginOffsets[key] ?? prev.items.length) : 0;
+    final stage = loadMore ? HomeLoadStage.append : HomeLoadStage.initial;
+    setState(() {
+      _pluginErrors.remove(key);
+      _pluginStates[key] = prev.copyWith(
+        pagination: HomePaginationLoading(stage),
+      );
+    });
+    try {
+      final rawItems = await PluginManager.instance.home(
+        plugin,
+        channel: _pluginChannelIdFor(channel),
+        offset: offset,
+      );
+      if (!mounted || gen != _pluginGeneration) return;
+      final incoming = rawItems
+          .map((raw) => raw.toMediaItem(kind: channel.kind, source: plugin.id))
+          .toList(growable: false);
+      final merged = loadMore ? <MediaItem>[...prev.items] : <MediaItem>[];
+      final seen = merged.map((e) => e.id).toSet();
+      var added = 0;
+      for (final item in incoming) {
+        if (seen.add(item.id)) {
+          merged.add(item);
+          added++;
+        }
+      }
+      _pluginOffsets[key] = offset + incoming.length;
+      final pagination = incoming.isEmpty || (loadMore && added == 0)
+          ? const HomePaginationExhausted()
+          : const HomePaginationReady();
+      setState(() {
+        _pluginStates[key] = HomeState(
+          items: merged,
+          tabIndex: key,
+          pagination: pagination,
+        );
+      });
+      _scheduleInlineSync();
+    } catch (e) {
+      if (!mounted || gen != _pluginGeneration) return;
+      setState(() {
+        _pluginErrors[key] = e;
+        _pluginStates[key] = prev.copyWith(
+          pagination: HomePaginationFailed(userFacingError(e), stage: stage),
+        );
+      });
+    }
+  }
+
   /// 弹幕取数调度器（与播放页同款单飞 + seek 优先语义）。取数实现把
   /// seriesId 按 vid 回查，切剧的旧请求由调度器代际作废。
   late final DanmakuLoader _feedDanmakuLoader = DanmakuLoader(
@@ -539,18 +692,16 @@ class _DramaPageState extends ConsumerState<DramaPage>
     onLoad: (page) {
       if (!mounted) return;
       final focus = _inline.position.value.inMilliseconds;
-      setState(() {
-        final retention = _feedDanmaku.load(page, focusMs: focus);
-        if (retention.dropped) {
-          _feedDanmakuLoader.noteRetainedRange(
-            minOffsetMs: retention.minOffsetMs,
-            maxOffsetMs: retention.maxOffsetMs,
-            droppedBehind: retention.droppedBehind,
-            droppedAhead: retention.droppedAhead,
-            emptied: retention.emptied,
-          );
-        }
-      });
+      final retention = _feedDanmaku.load(page, focusMs: focus);
+      if (retention.dropped) {
+        _feedDanmakuLoader.noteRetainedRange(
+          minOffsetMs: retention.minOffsetMs,
+          maxOffsetMs: retention.maxOffsetMs,
+          droppedBehind: retention.droppedBehind,
+          droppedAhead: retention.droppedAhead,
+          emptied: retention.emptied,
+        );
+      }
     },
   );
 
@@ -578,12 +729,16 @@ class _DramaPageState extends ConsumerState<DramaPage>
     });
     if (isWindowsDesktop) {
       DesktopPlatform.fullscreen.addListener(_desktopFullscreenChanged);
+      DesktopPlatform.miniWindowMode.addListener(_desktopFullscreenChanged);
+      DesktopShellState.playerCleanScreen.addListener(
+        _desktopFullscreenChanged,
+      );
     }
     WidgetsBinding.instance.addObserver(this);
     // 壳层可见性：切走时暂停播放，切回时恢复，但都不触发整页重建。
     shellVisibleTab.addListener(_syncTickerMode);
     _inline = InlineVideoPlayback(
-      directoryLoader: widget.directoryLoader,
+      directoryLoader: _effectiveDirectoryLoader,
       contentLoader: widget.contentLoader,
       playerFactory: widget.playerFactory,
       historyStore: widget.historyStore,
@@ -612,30 +767,57 @@ class _DramaPageState extends ConsumerState<DramaPage>
       // 官方不变量：只挂载选中频道的流（SeriesMallFragment.Fh/Gh 只
       // attach selectIndex 那个 fragment，Xg 在响应前一直 loading），
       // 这里对齐为"只加载选中频道的流"。
-      if (mounted) {
-        final notifier = ref.read(dramaProvider.notifier);
-        final tabIndex = ref.read(dramaProvider).tabIndex;
+      if (mounted && !(isWindowsDesktop && _windowsOrbit)) {
         final channel = _current;
-        if (channel.isFeed) {
-          if (tabIndex == channel.tabIndex) {
-            // selectTab 对同下标是 no-op（重进页面时 provider 已停在本
-            // 频道 tab）：直接补加载，保留旧的"重进即刷新"行为。
-            unawaited(notifier.load());
-          } else {
-            // 目标 tab 尚未加载时 selectTab 内部会触发 load()。
-            notifier.selectTab(channel.tabIndex);
+        if (_isPluginMode) {
+          if (channel.isFeed) {
+            unawaited(_loadPluginFeed(channel));
+          }
+        } else {
+          final notifier = ref.read(dramaProvider.notifier);
+          final tabIndex = ref.read(dramaProvider).tabIndex;
+          if (channel.isFeed) {
+            if (tabIndex == channel.tabIndex) {
+              // selectTab 对同下标是 no-op（重进页面时 provider 已停在本
+              // 频道 tab）：直接补加载，保留旧的"重进即刷新"行为。
+              unawaited(notifier.load());
+            } else {
+              // 目标 tab 尚未加载时 selectTab 内部会触发 load()。
+              notifier.selectTab(channel.tabIndex);
+            }
           }
         }
       }
-      if (mounted) unawaited(_loadChannels());
+      if (mounted && !_isPluginMode) unawaited(_loadChannels());
       if (mounted) _showGuide();
     });
+  }
+
+  @override
+  void didUpdateWidget(covariant DramaPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.pluginSource?.id != widget.pluginSource?.id ||
+        oldWidget.pluginSource?.version != widget.pluginSource?.version) {
+      _pluginGeneration++;
+      _pluginStates.clear();
+      _pluginErrors.clear();
+      _pluginOffsets.clear();
+      _channelStates.clear();
+      _screenIndices.clear();
+      if (_isPluginMode && _current.isFeed) {
+        unawaited(_loadPluginFeed(_current, refresh: true));
+      }
+    }
   }
 
   @override
   void dispose() {
     if (isWindowsDesktop) {
       DesktopPlatform.fullscreen.removeListener(_desktopFullscreenChanged);
+      DesktopPlatform.miniWindowMode.removeListener(_desktopFullscreenChanged);
+      DesktopShellState.playerCleanScreen.removeListener(
+        _desktopFullscreenChanged,
+      );
     }
     WidgetsBinding.instance.removeObserver(this);
     shellVisibleTab.removeListener(_syncTickerMode);
@@ -644,6 +826,7 @@ class _DramaPageState extends ConsumerState<DramaPage>
     _feedDanmakuTimer?.cancel();
     _feedDanmakuFlight?.cancel();
     _feedDanmakuLoader.dispose();
+    _feedDanmaku.dispose();
     unawaited(_inline.dispose());
     _guideFadeIn?.cancel();
     _guideTick?.cancel();
@@ -679,14 +862,22 @@ class _DramaPageState extends ConsumerState<DramaPage>
     ChannelTable table;
     try {
       final current = _current;
+      final requestTabType =
+          current.serverType == null || current.serverType == kChannelRealDrama
+          ? kChannelVideoFeed
+          : current.serverType!;
+      final savedLastType = DramaChannelPreferences.lastType;
+      final requestLastType = savedLastType == kChannelRealDrama
+          ? -1
+          : savedLastType;
       table =
           await (widget.channelLoader?.call() ??
               ApiClient.instance.channelTabs(
                 // 官方 SeriesMallVM：tabType 传当前频道、lastTabType 传上次
                 // 选中的频道（SP last_tab_type，无值 -1），服务端据此算
                 // tab_index。当前频道在 initState 已按 SP 恢复，两者不是一回事。
-                tabType: current.serverType ?? kChannelVideoFeed,
-                lastTabType: DramaChannelPreferences.lastType,
+                tabType: requestTabType,
+                lastTabType: requestLastType,
               ));
     } catch (_) {
       return;
@@ -703,6 +894,19 @@ class _DramaPageState extends ConsumerState<DramaPage>
           channel.serverType == kChannelVideoFeed && channel.label == '推荐',
     );
     if (mapped.length < 2 || !isSeriesmallStrip) return;
+    // 服务端短剧条带不包含独立的「真人剧」榜单入口，插在首个本地频道（最近/收藏）前。
+    if (!mapped.any((c) => c.source == DramaChannelSource.realDrama)) {
+      final localIdx = mapped.indexWhere(
+        (c) =>
+            c.source == DramaChannelSource.history ||
+            c.source == DramaChannelSource.shelf,
+      );
+      if (localIdx >= 0) {
+        mapped.insert(localIdx, kRealDramaChannel);
+      } else {
+        mapped.add(kRealDramaChannel);
+      }
+    }
     final previous = _channels.isEmpty ? null : _channels[_channel];
     // 频道换了之后下标可能越界。默认选中按三级取：tab_type 对等续接
     // （title 是服务端文案会变，类型才是频道的身份）→ label+source 兜底 →
@@ -738,7 +942,7 @@ class _DramaPageState extends ConsumerState<DramaPage>
     // 规则，不另开分支。
     final current = _channels[_channel];
     dramaLightPageNotifier.value = !current.playsInline;
-    if (current.isFeed) {
+    if (current.isFeed && !(isWindowsDesktop && _windowsOrbit)) {
       ref.read(dramaProvider.notifier).selectTab(current.tabIndex);
     }
     if (!current.playsInline) {
@@ -842,8 +1046,15 @@ class _DramaPageState extends ConsumerState<DramaPage>
     }
   }
 
+  /// 视频流/看剧频道允许保留被精准识别为 `manju`（如 `content_type == 1004`）的
+  /// 可播条目，让页面展示清晰 AI/漫剧标识而不静默丢卡；漫剧频道仍只展示 `manju`。
+  bool _matchesChannelKind(DramaChannel channel, MediaItem item) =>
+      channel.kind == 'video'
+      ? isVideoKind(item.kind)
+      : item.kind == channel.kind;
+
   List<MediaItem> _visibleItems(HomeState state) => state.items
-      .where((item) => item.kind == _current.kind)
+      .where((item) => _matchesChannelKind(_current, item))
       .toList(growable: false);
 
   /// The feed reacts to its own builds: items arrive asynchronously, and a
@@ -865,13 +1076,17 @@ class _DramaPageState extends ConsumerState<DramaPage>
   /// decoding behind a list.
   MediaItem? _currentItem() {
     if (!_current.playsInline) return null;
-    final items = _visibleItems(ref.read(dramaProvider));
+    final items = _visibleItems(_readChannelState(_current));
     if (items.isEmpty) return null;
     final item = items[_screenIndex.clamp(0, items.length - 1)];
     return isVideoKind(item.kind) ? item : null;
   }
 
   void _syncInline() {
+    if (isWindowsDesktop && _windowsOrbit) {
+      if (_inline.activeId.value != null) unawaited(_inline.release());
+      return;
+    }
     // A refresh that swaps the feed out mid-drag never sends ScrollEnd, so the
     // latch is also cleared whenever the pager is demonstrably idle.
     final scrolling =
@@ -897,9 +1112,36 @@ class _DramaPageState extends ConsumerState<DramaPage>
     // playing (or starting) is never kicked off again.
     if (_inline.activeId.value == item.id) return;
     unawaited(_inline.activate(item));
-    final items = _visibleItems(ref.read(dramaProvider));
-    if (widget.directoryLoader == null && _screenIndex + 1 < items.length) {
+    final items = _visibleItems(_readChannelState(_current));
+    if (!_isPluginMode &&
+        widget.directoryLoader == null &&
+        _screenIndex + 1 < items.length) {
       unawaited(_inline.prefetchNextDrama(items[_screenIndex + 1]));
+      // 一屏 5 部剧的详情一次批量取回（官方 `multi_video_detail/v1`，核心
+      // `/api/v1/series/batch`）。只有列表级字段，播放页 band 仍走单条。
+      unawaited(
+        SeriesDetailCache.instance.warm(
+          _upcomingSeriesIds(items, _screenIndex),
+        ),
+      );
+    }
+  }
+
+  /// 当前屏及之后若干部剧的 series id，用于批量预热详情。
+  Iterable<String> _upcomingSeriesIds(
+    List<MediaItem> items,
+    int from, {
+    int count = 5,
+  }) sync* {
+    for (
+      var index = from;
+      index < items.length && index < from + count;
+      index++
+    ) {
+      final item = items[index];
+      if (!isVideoKind(item.kind)) continue;
+      final seriesId = item.seriesId;
+      yield (seriesId == null || seriesId.isEmpty) ? item.id : seriesId;
     }
   }
 
@@ -939,7 +1181,14 @@ class _DramaPageState extends ConsumerState<DramaPage>
     // Local channels read this device's own data; switching the provider would
     // silently load a feed nobody asked for.
     if (channel.isFeed) {
-      ref.read(dramaProvider.notifier).selectTab(channel.tabIndex);
+      if (_isPluginMode) {
+        unawaited(_loadPluginFeed(channel));
+      } else {
+        ref.read(dramaProvider.notifier).selectTab(channel.tabIndex);
+      }
+    } else if (channel.source == DramaChannelSource.realDrama &&
+        !_isPluginMode) {
+      unawaited(ref.read(realDramaProvider.notifier).ensureLoaded());
     }
     // 每个视频频道保留独立的竖向页码，横滑不会把旧控制器跳回第一页。
     // 下面两件都不影响这一帧的画面（新内容由上面的 setState 重建），却都不
@@ -958,6 +1207,55 @@ class _DramaPageState extends ConsumerState<DramaPage>
         unawaited(_inline.releaseAll());
       }
     });
+  }
+
+  int _browseAllChannelIndex() {
+    for (final type in [kChannelVideoEpisode, kChannelVideo]) {
+      final index = _channels.indexWhere(
+        (channel) => channel.isFeed && channel.serverType == type,
+      );
+      if (index >= 0) return index;
+    }
+    final labelled = _channels.indexWhere(
+      (channel) => channel.isFeed && channel.label == '看剧',
+    );
+    if (labelled >= 0) return labelled;
+    return _channels.indexWhere((channel) => channel.isFeed);
+  }
+
+  void _showWindowsChannel(int index) {
+    final wasOrbit = isWindowsDesktop && _windowsOrbit;
+    final channel = _channels[index];
+    if (wasOrbit) setState(() => _windowsOrbit = false);
+    if (index != _channel) {
+      _selectChannel(index);
+    }
+    if (wasOrbit && channel.isFeed) {
+      if (_isPluginMode) {
+        unawaited(_loadPluginFeed(channel));
+      } else {
+        // The orbit does not load the legacy feed. Select it even when the
+        // channel strip already points at this channel; `selectTab` also starts
+        // loading when leaving the provider on a different initial tab.
+        final notifier = ref.read(dramaProvider.notifier);
+        notifier.selectTab(channel.tabIndex);
+        final state = ref.read(dramaProvider);
+        // `selectTab` is a no-op when the chosen tab already matches the
+        // provider's initial index, so start that first request if it is still
+        // an empty, not-yet-loaded state.
+        if (state.tabIndex == channel.tabIndex &&
+            state.items.isEmpty &&
+            !state.isLoading &&
+            state.hasMore &&
+            state.error == null) {
+          unawaited(notifier.load());
+        }
+      }
+    } else if (wasOrbit &&
+        channel.source == DramaChannelSource.realDrama &&
+        !_isPluginMode) {
+      unawaited(ref.read(realDramaProvider.notifier).ensureLoaded());
+    }
   }
 
   /// 排横滑切频道看门狗：从最近一次频道 pager 活动重新计时。收到 ScrollEnd
@@ -1007,6 +1305,7 @@ class _DramaPageState extends ConsumerState<DramaPage>
     }
     if (notification is ScrollStartNotification) {
       _paging = true;
+      _screenChanged = false;
       unawaited(_inline.pause());
     } else if (notification is ScrollEndNotification) {
       final shouldRefresh = _pullDistance.value >= kDramaPullRefreshTrigger;
@@ -1015,6 +1314,10 @@ class _DramaPageState extends ConsumerState<DramaPage>
         unawaited(_refresh());
       }
       _paging = false;
+      if (_screenChanged) {
+        _screenChanged = false;
+        setState(() {});
+      }
       // A drag that snaps back to the same card only needs its playback back;
       // a drag that landed elsewhere starts the new card.
       if (_currentItem()?.id == _inline.activeId.value) {
@@ -1028,7 +1331,20 @@ class _DramaPageState extends ConsumerState<DramaPage>
 
   Future<void> _refresh() {
     _gridAutoFillForCount.clear();
+    if (_current.source == DramaChannelSource.realDrama) {
+      return ref.read(realDramaProvider.notifier).refresh();
+    }
+    if (_isPluginMode) {
+      return _loadPluginFeed(_current, refresh: true);
+    }
     return ref.read(dramaProvider.notifier).load(manualRefresh: true);
+  }
+
+  Future<void> _loadMoreCurrent() {
+    if (_isPluginMode) {
+      return _loadPluginFeed(_current, loadMore: true);
+    }
+    return ref.read(dramaProvider.notifier).loadMore();
   }
 
   /// 官方单击语义：**暂停 / 继续当前这条视频**，不跳任何界面。
@@ -1092,6 +1408,15 @@ class _DramaPageState extends ConsumerState<DramaPage>
     } finally {
       _modalOpen = false;
       if (mounted && _tickerEnabled) _resumeInline();
+    }
+  }
+
+  Future<void> _pushWindowsAuxiliaryRoute(Future<void> Function() push) async {
+    DesktopShellState.enterWindowsAuxiliaryRoute();
+    try {
+      await _pushOverFeed(push);
+    } finally {
+      DesktopShellState.exitWindowsAuxiliaryRoute();
     }
   }
 
@@ -1352,6 +1677,7 @@ class _DramaPageState extends ConsumerState<DramaPage>
       await DramaDownloadSheet.show(
         context,
         seriesId: item.seriesId ?? item.id,
+        kind: item.kind,
         title: item.title,
         cover: item.cover,
         episodes: episodes,
@@ -1504,6 +1830,9 @@ class _DramaPageState extends ConsumerState<DramaPage>
   /// `business_param.book_id`，时间毫秒）。seriesId 按 vid 回查：在飞的
   /// 旧请求在切剧后完成时也不会误挂新剧的 id。
   Future<PlayletCommentPage> _fetchFeedDanmaku(DanmakuFetchRequest request) {
+    if (_isPluginMode) {
+      return Future.value(const PlayletCommentPage());
+    }
     final flight = BackendRequest();
     _feedDanmakuFlight = flight;
     return ApiClient.instance.withCancellation(flight, () {
@@ -1520,6 +1849,7 @@ class _DramaPageState extends ConsumerState<DramaPage>
   /// 在屏卡的热评列表。官方在 holder 绑定时按剧请求（评论列表与计数
   /// 同源），这里只在剧首次上屏时请求一次，失败留空（行不显示）。
   Future<void> _loadFeedHotComments(MediaItem item) async {
+    if (_isPluginMode && widget.hotCommentsLoader == null) return;
     if (_feedHotComments.containsKey(item.id)) return;
     _feedHotComments[item.id] = const [];
     try {
@@ -1569,10 +1899,41 @@ class _DramaPageState extends ConsumerState<DramaPage>
 
   @override
   Widget build(BuildContext context) {
-    final state = ref.watch(dramaProvider);
+    if (isWindowsDesktop && _windowsOrbit) {
+      return WindowsHongguoHome(
+        channels: _channels.map((c) => c.label).toList(),
+        onChannel: _showWindowsChannel,
+        onBrowseAll: () {
+          final index = _browseAllChannelIndex();
+          if (index >= 0) _showWindowsChannel(index);
+        },
+        onSearch: () => _openSearch(category: SearchCategory.general),
+        onRank: () => unawaited(
+          _pushWindowsAuxiliaryRoute(
+            () => Navigator.of(
+              context,
+            ).push(MaterialPageRoute<void>(builder: (_) => const RankPage())),
+          ),
+        ),
+        onCategory: () => unawaited(
+          _pushWindowsAuxiliaryRoute(
+            () => Navigator.of(context).push(
+              MaterialPageRoute<void>(builder: (_) => const CategoryPage()),
+            ),
+          ),
+        ),
+        onOpen: _openSeriesDetail,
+      );
+    }
     final channel = _current;
+    final state = _isPluginMode
+        ? (_pluginStates[channel.tabIndex] ??
+              HomeState(tabIndex: channel.tabIndex))
+        : ref.watch(dramaProvider);
     // 数据快照按分类归属保存，保活页不借用当前频道的数据。
-    if (channel.isFeed && state.tabIndex == channel.tabIndex) {
+    if (!_isPluginMode &&
+        channel.isFeed &&
+        state.tabIndex == channel.tabIndex) {
       _channelStates[channel.tabIndex] = state;
     }
     // 浅色页（看剧/漫剧/最近/收藏）跟随外观色板：深色 / OLED 下不能再用
@@ -1587,183 +1948,217 @@ class _DramaPageState extends ConsumerState<DramaPage>
     // 图标亮度跟着页面走。
     final isVideoFlow = channel.playsInline;
     final lightPage = !isVideoFlow;
-    return DisplaySafeBackground(
-      color: lightPage ? palette.canvas : Colors.black,
-      child: AnnotatedRegion<SystemUiOverlayStyle>(
-        // 深色外观下浅色页也是深色画布，状态栏图标要跟着换成浅色。
-        value:
-            (lightPage && !palette.dark
-                    ? SystemUiOverlayStyle.dark
-                    : SystemUiOverlayStyle.light)
-                .copyWith(
-                  // 预设样式把导航栏写成纯黑：浅色页底部要跟画布同色，
-                  // 否则壳层 dock 换成浅色了，最底下还压着一条黑带。
-                  systemNavigationBarColor: lightPage
-                      ? palette.canvas
-                      : Colors.black,
-                  systemNavigationBarDividerColor: lightPage
-                      ? palette.canvas
-                      : Colors.black,
-                  systemNavigationBarIconBrightness: lightPage && !palette.dark
-                      ? Brightness.dark
-                      : Brightness.light,
-                ),
-        child: Scaffold(
-          backgroundColor: lightPage ? palette.canvas : Colors.black,
-          body: Stack(
-            children: [
-              Positioned.fill(
-                // 最近 and 收藏 are lists in the official client too: the recent
-                // list comes from the device's own history and the follow list
-                // from the account, so neither is a video feed here either.
-                // 看剧/漫剧是浅色海报瀑布格（官方 StaggeredFeedTab，
-                // `client_template` 12/13），只有推荐走全屏竖滑播放流。
-                child: Listener(
-                  behavior: HitTestBehavior.translucent,
-                  onPointerDown: (event) {
-                    _channelPointers.add(event.pointer);
-                  },
-                  onPointerUp: (event) {
-                    _channelPointers.remove(event.pointer);
-                  },
-                  onPointerCancel: (event) {
-                    _channelPointers.remove(event.pointer);
-                  },
-                  child: TabSwipeArea.pages(
-                    key: ValueKey(
-                      _channels
-                          .map((c) => '${c.serverType}:${c.source}')
-                          .join(','),
-                    ),
-                    index: _channel,
-                    count: _channels.length,
-                    onSelect: _selectChannel,
-                    onProgress: (value) {
-                      if (_channelScrolling) _armChannelScrollingWatchdog();
-                      if (_channelProgress.value != value) {
-                        _channelProgress.value = value;
-                      }
-                    },
-                    // 拖动时把邻页真的画出来。短剧的顶栏本来就在滑动区外面（不会被
-                    // 遮），但内容移开后那一侧原本只剩页面底色——深色视频频道下就是一
-                    // 块黑面板，和首页修掉的是同一个观感问题。
-                    onScrollStateChanged: _onChannelScroll,
-                    // 播放器打开、弹窗、最近频道编辑时都不该被横滑打断。
-                    enabled:
-                        !_modalOpen && _openingId == null && !_recentEditing,
-                    // 整片横滑都切频道，播放流也一样。唯一的例外是底部进度条：
-                    // 它自己带横向拖动、又比这里内层，所以只有那 24dp 归调进度，
-                    // 其余区域一律切频道（见 TabSwipeArea 的类文档）。
-                    // 只让内容跟手横移：频道条固定在顶部，切换后立刻显示新的
-                    // 选中项，不被动画拖着走。
-                    pageBuilder: (context, target) {
-                      final targetChannel = _channels[target];
-                      final targetState = target == _channel
-                          ? state
-                          : _channelStates[targetChannel.tabIndex] ??
-                                HomeState(tabIndex: targetChannel.tabIndex);
-                      return ColoredBox(
-                        color: targetChannel.playsInline
-                            ? Colors.black
-                            : HomePalette.of(context).canvas,
-                        child: _channelBody(
-                          target,
-                          targetChannel,
-                          targetState,
-                          targetState.items
-                              .where((item) => item.kind == targetChannel.kind)
-                              .toList(growable: false),
-                          active: target == _channel,
-                        ),
-                      );
-                    },
+    final content = AnnotatedRegion<SystemUiOverlayStyle>(
+      // 深色外观下浅色页也是深色画布，状态栏图标要跟着换成浅色。
+      value:
+          (lightPage && !palette.dark
+                  ? SystemUiOverlayStyle.dark
+                  : SystemUiOverlayStyle.light)
+              .copyWith(
+                // 预设样式把导航栏写成纯黑：浅色页底部要跟画布同色，
+                // 否则壳层 dock 换成浅色了，最底下还压着一条黑带。
+                systemNavigationBarColor: lightPage
+                    ? palette.canvas
+                    : Colors.black,
+                systemNavigationBarDividerColor: lightPage
+                    ? palette.canvas
+                    : Colors.black,
+                systemNavigationBarIconBrightness: lightPage && !palette.dark
+                    ? Brightness.dark
+                    : Brightness.light,
+              ),
+      child: Scaffold(
+        backgroundColor: lightPage ? palette.canvas : Colors.black,
+        body: Stack(
+          children: [
+            Positioned.fill(
+              // 最近 and 收藏 are lists in the official client too: the recent
+              // list comes from the device's own history and the follow list
+              // from the account, so neither is a video feed here either.
+              // 看剧/漫剧是浅色海报瀑布格（官方 StaggeredFeedTab，
+              // `client_template` 12/13），只有推荐走全屏竖滑播放流。
+              child: Listener(
+                behavior: HitTestBehavior.translucent,
+                onPointerDown: (event) {
+                  _channelPointers.add(event.pointer);
+                },
+                onPointerUp: (event) {
+                  _channelPointers.remove(event.pointer);
+                },
+                onPointerCancel: (event) {
+                  _channelPointers.remove(event.pointer);
+                },
+                child: TabSwipeArea.pages(
+                  key: ValueKey(
+                    _channels
+                        .map((c) => '${c.serverType}:${c.source}')
+                        .join(','),
                   ),
+                  index: _channel,
+                  count: _channels.length,
+                  onSelect: _selectChannel,
+                  onProgress: (value) {
+                    if (_channelScrolling) _armChannelScrollingWatchdog();
+                    if (_channelProgress.value != value) {
+                      _channelProgress.value = value;
+                    }
+                  },
+                  // 拖动时把邻页真的画出来。短剧的顶栏本来就在滑动区外面（不会被
+                  // 遮），但内容移开后那一侧原本只剩页面底色——深色视频频道下就是一
+                  // 块黑面板，和首页修掉的是同一个观感问题。
+                  onScrollStateChanged: _onChannelScroll,
+                  // 播放器打开、弹窗、最近频道编辑时都不该被横滑打断。
+                  enabled: !_modalOpen && _openingId == null && !_recentEditing,
+                  // 整片横滑都切频道，播放流也一样。唯一的例外是底部进度条：
+                  // 它自己带横向拖动、又比这里内层，所以只有那 24dp 归调进度，
+                  // 其余区域一律切频道（见 TabSwipeArea 的类文档）。
+                  // 只让内容跟手横移：频道条固定在顶部，切换后立刻显示新的
+                  // 选中项，不被动画拖着走。
+                  pageBuilder: (context, target) {
+                    final targetChannel = _channels[target];
+                    final targetState = _isPluginMode
+                        ? (_pluginStates[targetChannel.tabIndex] ??
+                              HomeState(tabIndex: targetChannel.tabIndex))
+                        : (target == _channel
+                              ? state
+                              : _channelStates[targetChannel.tabIndex] ??
+                                    HomeState(
+                                      tabIndex: targetChannel.tabIndex,
+                                    ));
+                    return ColoredBox(
+                      color: targetChannel.playsInline
+                          ? Colors.black
+                          : HomePalette.of(context).canvas,
+                      child: _channelBody(
+                        target,
+                        targetChannel,
+                        targetState,
+                        targetState.items
+                            .where(
+                              (item) =>
+                                  _matchesChannelKind(targetChannel, item),
+                            )
+                            .toList(growable: false),
+                        active: target == _channel,
+                      ),
+                    );
+                  },
                 ),
               ),
+            ),
+            Positioned(
+              top: MediaQuery.paddingOf(context).top + _topChromeHeight + 8,
+              left: 0,
+              right: 0,
+              child: DramaPullRefreshHint(
+                distance: _pullDistance,
+                color: lightPage ? palette.ink : Colors.white,
+              ),
+            ),
+            // 浅色页的顶栏背板：官方上滑时卡片从一条奶白渐变后面穿过，
+            // 搜索框/频道条不会和海报叠在一起（黑页保持透明压在视频上）。
+            // 最近频道进编辑后与官方一致：顶栏整个隐藏（`af()` gone）。
+            // 纯装饰背板必须放行点击——chips 行官方就落在它的淡出带里。
+            if (lightPage && !_recentEditing)
               Positioned(
-                top: MediaQuery.paddingOf(context).top + _topChromeHeight + 8,
+                top: 0,
                 left: 0,
                 right: 0,
-                child: DramaPullRefreshHint(
-                  distance: _pullDistance,
-                  color: lightPage ? palette.ink : Colors.white,
-                ),
-              ),
-              // 浅色页的顶栏背板：官方上滑时卡片从一条奶白渐变后面穿过，
-              // 搜索框/频道条不会和海报叠在一起（黑页保持透明压在视频上）。
-              // 最近频道进编辑后与官方一致：顶栏整个隐藏（`af()` gone）。
-              // 纯装饰背板必须放行点击——chips 行官方就落在它的淡出带里。
-              if (lightPage && !_recentEditing)
-                Positioned(
-                  top: 0,
-                  left: 0,
-                  right: 0,
-                  child: IgnorePointer(
-                    child: SizedBox(
-                      height:
-                          MediaQuery.paddingOf(context).top +
-                          _topChromeHeight +
-                          56,
-                      child: DecoratedBox(
-                        decoration: BoxDecoration(
-                          gradient: LinearGradient(
-                            begin: Alignment.topCenter,
-                            end: Alignment.bottomCenter,
-                            // 浅色支沿用官方奶白渐变；深色 / OLED 取当前画布色
-                            // 淡出，只负责把海报挡在顶栏后。
-                            colors: _topBackingColors(palette),
-                            stops: const [0.0, 0.5, 1.0],
-                          ),
+                child: IgnorePointer(
+                  child: SizedBox(
+                    height:
+                        MediaQuery.paddingOf(context).top +
+                        _topChromeHeight +
+                        56,
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.topCenter,
+                          end: Alignment.bottomCenter,
+                          // 浅色支沿用官方奶白渐变；深色 / OLED 取当前画布色
+                          // 淡出，只负责把海报挡在顶栏后。
+                          colors: _topBackingColors(palette),
+                          stops: const [0.0, 0.5, 1.0],
                         ),
                       ),
                     ),
                   ),
                 ),
-              if (!_recentEditing &&
-                  !(isWindowsDesktop && DesktopPlatform.fullscreen.value))
-                Positioned(
-                  // 推荐（视频流）与看剧/漫剧（浅色页）切换时，下面的浅色
-                  // 渐变背板会整体插入或移除，Stack 的子项下标随之错位。
-                  // 不挂 key 的话顶栏会被整棵重建，标签放大动画一帧就走完。
-                  key: const ValueKey('drama_top_bar'),
-                  top: 0,
-                  left: 0,
-                  right: 0,
-                  child: ValueListenableBuilder<double>(
-                    valueListenable: _channelProgress,
-                    builder: (context, progress, _) => _TopBar(
-                      channels: _channels,
-                      selected: _channel,
-                      onSelect: _selectChannel,
-                      onSearch: _openSearch,
-                      // 占位文案跟着频道语境走：漫剧频道搜漫剧，其余搜短剧。
-                      hint: _current.kind == 'manju'
-                          ? '请输入漫剧名或主演名'
-                          : '请输入短剧名或主演名',
-                      // 官方浅色页（看剧/漫剧）的顶栏换浅肤：深色字 + 浅灰搜索框。
-                      light: lightPage,
-                      // The strip lives outside the swipe area, so it cannot see
-                      // the drag offset; this is how the indicator follows the
-                      // finger.
-                      progress: progress,
-                    ),
+              ),
+            if (!_recentEditing &&
+                !(isWindowsDesktop &&
+                    (DesktopPlatform.fullscreen.value ||
+                        DesktopPlatform.isMiniWindow ||
+                        DesktopShellState.playerCleanScreen.value != null)))
+              Positioned(
+                // 推荐（视频流）与看剧/漫剧（浅色页）切换时，下面的浅色
+                // 渐变背板会整体插入或移除，Stack 的子项下标随之错位。
+                // 不挂 key 的话顶栏会被整棵重建，标签放大动画一帧就走完。
+                key: const ValueKey('drama_top_bar'),
+                top: 0,
+                left: 0,
+                right: 0,
+                child: ValueListenableBuilder<double>(
+                  valueListenable: _channelProgress,
+                  builder: (context, progress, _) => _TopBar(
+                    channels: _channels,
+                    selected: _channel,
+                    onSelect: _selectChannel,
+                    onSearch: _openSearch,
+                    // 占位文案跟着频道语境走：漫剧频道搜漫剧，其余搜短剧。
+                    hint: _current.kind == 'manju'
+                        ? '请输入漫剧名或主演名'
+                        : '请输入短剧名或主演名',
+                    // 官方浅色页（看剧/漫剧）的顶栏换浅肤：深色字 + 浅灰搜索框。
+                    light: lightPage,
+                    // The strip lives outside the swipe area, so it cannot see
+                    // the drag offset; this is how the indicator follows the
+                    // finger.
+                    progress: progress,
+                    pluginSource: widget.pluginSource,
                   ),
                 ),
-              // 「上滑查看更多视频」：官方挂在全屏容器上、`gravity=bottom|center`
-              // + bottomMargin 94dp（`pp3.f.n()`）。注意官方主界面（`d5.xml`）的
-              // 底部 tab（50dp）是**悬浮压在 feed 上的**，所以 94dp 从 tab 底边算，
-              // 提示悬在 tab 栏上方约 44dp。本页 feed 止步于 NavigationBar 顶边，
-              // 同一视觉位置 = 94 - 官方 tab 高 50 = **44dp**。
-              if (_guideMounted && !isWindowsDesktop)
-                Positioned(
-                  left: 16,
-                  right: 16,
-                  bottom: _effectiveBottomInset(context) + 16,
-                  child: _SwipeUpHint(visible: _guideVisible),
+              ),
+            if (isWindowsDesktop &&
+                !DesktopPlatform.fullscreen.value &&
+                !DesktopPlatform.isMiniWindow &&
+                DesktopShellState.playerCleanScreen.value == null)
+              Positioned(
+                bottom: 12,
+                left: 16,
+                child: FilledButton.tonalIcon(
+                  onPressed: () {
+                    setState(() => _windowsOrbit = true);
+                    _syncInline();
+                  },
+                  icon: const Icon(Icons.blur_circular, size: 18),
+                  label: const Text('双星首页'),
                 ),
-            ],
-          ),
+              ),
+            // 「上滑查看更多视频」：官方挂在全屏容器上、`gravity=bottom|center`
+            // + bottomMargin 94dp（`pp3.f.n()`）。注意官方主界面（`d5.xml`）的
+            // 底部 tab（50dp）是**悬浮压在 feed 上的**，所以 94dp 从 tab 底边算，
+            // 提示悬在 tab 栏上方约 44dp。本页 feed 止步于 NavigationBar 顶边，
+            // 同一视觉位置 = 94 - 官方 tab 高 50 = **44dp**。
+            if (_guideMounted && !isWindowsDesktop)
+              Positioned(
+                left: 16,
+                right: 16,
+                bottom: _effectiveBottomInset(context) + 16,
+                child: _SwipeUpHint(visible: _guideVisible),
+              ),
+          ],
         ),
+      ),
+    );
+    return DramaFeedOrientation(
+      // The feed still owns the screen while the catalogue loads. The route
+      // animation hands orientation over when the player is actually pushed.
+      enabled: isVideoFlow,
+      shellIndex: widget.shellIndex,
+      child: DisplaySafeBackground(
+        color: lightPage ? palette.canvas : Colors.black,
+        child: content,
       ),
     );
   }
@@ -1792,6 +2187,42 @@ class _DramaPageState extends ConsumerState<DramaPage>
     List<MediaItem> items, {
     required bool active,
   }) {
+    if (_isPluginMode &&
+        channel.source == DramaChannelSource.feed &&
+        !_pluginSupportsChannel(channel)) {
+      return Padding(
+        padding: EdgeInsets.only(
+          top: MediaQuery.paddingOf(context).top + _topChromeHeight,
+          bottom: _effectiveBottomInset(context),
+        ),
+        child: PluginCapabilityDegradedView(
+          plugin: widget.pluginSource!,
+          capabilityLabel: '${channel.label}频道',
+          onSwitchSource: () => showBookSourceSwitcherSheet(context),
+        ),
+      );
+    }
+    if (channel.source == DramaChannelSource.realDrama) {
+      if (_isPluginMode && !_pluginSupportsChannel(channel)) {
+        return Padding(
+          padding: EdgeInsets.only(
+            top: MediaQuery.paddingOf(context).top + _topChromeHeight,
+            bottom: _effectiveBottomInset(context),
+          ),
+          child: PluginCapabilityDegradedView(
+            plugin: widget.pluginSource!,
+            capabilityLabel: '${channel.label}频道',
+            onSwitchSource: () => showBookSourceSwitcherSheet(context),
+          ),
+        );
+      }
+      return RealDramaChannelView(
+        active: active,
+        topInset: MediaQuery.paddingOf(context).top + _topChromeHeight + 10,
+        bottomInset: _effectiveBottomInset(context),
+        onOpenItem: (item) => unawaited(_openPlayer(item)),
+      );
+    }
     final grid = _gridShape(channel);
     if (grid != null) {
       return _browseGrid(
@@ -1851,6 +2282,20 @@ class _DramaPageState extends ConsumerState<DramaPage>
     required bool active,
   }) {
     if (state.error != null) {
+      if (_isPluginMode) {
+        return Padding(
+          padding: EdgeInsets.only(
+            top: MediaQuery.paddingOf(context).top + _topChromeHeight,
+            bottom: _effectiveBottomInset(context),
+          ),
+          child: BookSourceError(
+            title: '${_current.label}频道暂时无法打开',
+            error: _pluginErrors[_current.tabIndex] ?? state.error!,
+            onRetry: _refresh,
+            onSwitchSource: () => showBookSourceSwitcherSheet(context),
+          ),
+        );
+      }
       return _FeedMessage(
         key: const Key('drama_error'),
         message: '网络异常，请稍后再试',
@@ -1864,7 +2309,10 @@ class _DramaPageState extends ConsumerState<DramaPage>
       }
       return _GridMessage(key: Key('$gridKey.empty'), message: '暂无内容');
     }
-    final wide = isWindowsDesktop || MediaQuery.sizeOf(context).width >= 840;
+    final wide =
+        isWindowsDesktop ||
+        TabletLayout.activeOf(context, minWidth: 720) ||
+        MediaQuery.sizeOf(context).width >= 840;
     if (wide) {
       columns = dramaDesktopColumns(context);
     }
@@ -1909,6 +2357,7 @@ class _DramaPageState extends ConsumerState<DramaPage>
           key: ValueKey('$gridKey.${items[index].id}'),
           item: items[index],
           titleMaxLines: titleMaxLines,
+          showAiBadge: gridKey == 'drama_episode_grid',
           // 官方网格卡点击 = 直接进播放页（cv2/c.java:371-376 →
           // openShortSeriesActivity → ShortSeriesActivity 沉浸播放器），
           // 不经过详情页；详情是播放页里的入口。
@@ -1921,7 +2370,7 @@ class _DramaPageState extends ConsumerState<DramaPage>
   void _maybeAutoFillGrid(String gridKey, int itemCount) {
     if (!mounted || !_tickerEnabled) return;
     if (_gridShape(_current)?.gridKey != gridKey) return;
-    final state = ref.read(dramaProvider);
+    final state = _readChannelState(_current);
     if (state.isLoading ||
         state.isLoadMore ||
         !state.hasMore ||
@@ -1935,7 +2384,7 @@ class _DramaPageState extends ConsumerState<DramaPage>
     if (position.extentAfter >= 600) return;
     if (_gridAutoFillForCount[gridKey] == itemCount) return;
     _gridAutoFillForCount[gridKey] = itemCount;
-    unawaited(ref.read(dramaProvider.notifier).loadMore());
+    unawaited(_loadMoreCurrent());
   }
 
   /// 瀑布格的滚动：保留下拉刷新（同一套手势与提示），把 feed 的
@@ -1953,7 +2402,7 @@ class _DramaPageState extends ConsumerState<DramaPage>
             .clamp(0, kDramaPullRefreshTrigger);
       }
       if (notification.metrics.extentAfter < 600) {
-        ref.read(dramaProvider.notifier).loadMore();
+        unawaited(_loadMoreCurrent());
       }
     }
     if (notification is ScrollEndNotification) {
@@ -1965,7 +2414,7 @@ class _DramaPageState extends ConsumerState<DramaPage>
       }
       // 触底翻页：loadMore 自带 isLoadMore/hasMore 门。
       if (notification.metrics.extentAfter < 600) {
-        ref.read(dramaProvider.notifier).loadMore();
+        unawaited(_loadMoreCurrent());
       }
     }
     return false;
@@ -1988,6 +2437,20 @@ class _DramaPageState extends ConsumerState<DramaPage>
             );
     }
     if (state.error != null) {
+      if (_isPluginMode) {
+        return Padding(
+          padding: EdgeInsets.only(
+            top: MediaQuery.paddingOf(context).top + _topChromeHeight,
+            bottom: _effectiveBottomInset(context),
+          ),
+          child: BookSourceError(
+            title: '${_current.label}频道暂时无法打开',
+            error: _pluginErrors[_current.tabIndex] ?? state.error!,
+            onRetry: _refresh,
+            onSwitchSource: () => showBookSourceSwitcherSheet(context),
+          ),
+        );
+      }
       return _FeedMessage(
         key: const Key('drama_error'),
         message: '网络异常，请稍后再试',
@@ -2021,22 +2484,25 @@ class _DramaPageState extends ConsumerState<DramaPage>
         itemCount: items.length,
         onPageChanged: (index) {
           if (!active) return;
-          // The page that owns the texture is decided by `_screenIndex`, so it
-          // has to go through setState: without it the card list is never
-          // rebuilt, `video` stays on the first page and every page after it
-          // keeps showing its cover even though the session has already
-          // switched to the new drama.
-          setState(() => _screenIndex = index);
+          // Remember the landing page immediately for playback. Rebind the
+          // texture once, at settle, instead of rebuilding the whole feed
+          // each time a drag crosses the halfway point.
+          if (_paging) {
+            _screenIndex = index;
+            _screenChanged = true;
+          } else {
+            setState(() => _screenIndex = index);
+          }
 
           // 记录停留卡片，快照保存时作为下次冷启动的续接点（官方落地缓存
           // `recordNextVideoData` 的等价物：单条视频 + 位置）。
-          if (index < items.length) {
+          if (!_isPluginMode && index < items.length) {
             ref.read(dramaProvider.notifier).noteCurrentVid(items[index].id);
           }
 
           // Two cards of runway, so a swipe never lands on an empty page.
           if (index >= items.length - 2) {
-            ref.read(dramaProvider.notifier).loadMore();
+            unawaited(_loadMoreCurrent());
           }
           // Only after the drag settles: starting mid-swipe would overlap the
           // episode the finger is still covering.
@@ -2093,7 +2559,7 @@ class _DramaPageState extends ConsumerState<DramaPage>
                 ? _FeedDanmakuOverlay(
                     item: item,
                     playback: _inline,
-                    entries: _feedDanmaku.entries,
+                    timeline: _feedDanmaku,
                     enabled: _feedDanmakuEnabled,
                     clearScreen: _feedClearScreen,
                     settings: _feedDanmakuSettings,
@@ -2137,9 +2603,11 @@ class _DramaPageState extends ConsumerState<DramaPage>
     final index = (_screenIndex + delta).clamp(0, items.length - 1);
     if (index == _screenIndex) return;
     setState(() => _screenIndex = index);
-    ref.read(dramaProvider.notifier).noteCurrentVid(items[index].id);
+    if (!_isPluginMode) {
+      ref.read(dramaProvider.notifier).noteCurrentVid(items[index].id);
+    }
     if (index >= items.length - 2) {
-      unawaited(ref.read(dramaProvider.notifier).loadMore());
+      unawaited(_loadMoreCurrent());
     }
     _syncInline();
   }
@@ -2163,6 +2631,7 @@ class _DramaPageState extends ConsumerState<DramaPage>
     return ListenableBuilder(
       listenable: Listenable.merge([
         _inline.textureId,
+        _inline.muted,
         _inline.playing,
         _inline.duration,
         _inline.videoSize,
@@ -2185,43 +2654,55 @@ class _DramaPageState extends ConsumerState<DramaPage>
         },
         child: Padding(
           padding: EdgeInsets.only(
-            top: DesktopPlatform.fullscreen.value ? 0 : _topChromeHeight,
+            top:
+                DesktopPlatform.fullscreen.value ||
+                    DesktopPlatform.isMiniWindow ||
+                    DesktopShellState.playerCleanScreen.value != null
+                ? 0
+                : _topChromeHeight,
           ),
           child: Column(
             children: [
               Expanded(
-                child: VideoPlayerChrome(
+                child: VideoPlayerChrome.grouped(
                   key: const ValueKey('desktop-feed-player'),
                   player: _inline.player,
                   title: item.title,
-                  seriesTitle: item.title,
-                  synopsis: item.intro,
                   onWheelNavigate: (delta) => _desktopWheelDrama(items, delta),
                   episodes: _inline.episodes,
                   currentIndex: _inline.activeEpisodeIndex ?? 0,
                   duration: _inline.duration.value,
                   playing: _inline.playing.value,
+                  transientPlaybackGap: _inline.autoAdvancing,
                   enabled: _inline.player?.isCreated ?? false,
                   shortSeries: true,
                   onSelectEpisode: (index) =>
                       _inline.activate(item, startEpisodeIndex: index),
                   onError: (_) => _inline.error.value = '播放失败，请重试',
-                  onOpenSeriesDetail: () => _openSeriesDetail(item),
-                  onComments: () =>
-                      PlayletCommentPanel.show(context, seriesId: item.id),
-                  onOpenOfflineCache: _inline.episodes.isEmpty
-                      ? null
-                      : () => unawaited(_openFeedDownloadSheet()),
-                  onOpenListenMode: _inline.episodes.isEmpty
-                      ? null
-                      : () => unawaited(_openFeedListenMode()),
-                  onPlaybackRateChanged: _inline.selectRate,
-                  onPlaybackVolumeChanged: _inline.setVolume,
-                  defaultMute: _inline.muted.value,
-                  qualityVariants: _inline.variants,
-                  currentQualityUrl: _inline.currentVariant?.url,
-                  onQualitySelected: (variant) =>
-                      unawaited(_inline.switchVariant(variant)),
+                  series: PlayerSeriesChromeMeta(
+                    seriesTitle: item.title,
+                    synopsis: item.intro,
+                    onOpenSeriesDetail: () => _openSeriesDetail(item),
+                  ),
+                  community: PlayerCommunityChromeBinding(
+                    onOpenComments: () =>
+                        PlayletCommentPanel.show(context, seriesId: item.id),
+                  ),
+                  panel: PlayerPanelChromeBinding(
+                    onOpenOfflineCache: _inline.episodes.isEmpty
+                        ? null
+                        : () => unawaited(_openFeedDownloadSheet()),
+                    onOpenListenMode: _inline.episodes.isEmpty
+                        ? null
+                        : () => unawaited(_openFeedListenMode()),
+                    onPlaybackRateChanged: _inline.selectRate,
+                    onPlaybackVolumeChanged: _inline.setVolume,
+                    defaultMute: _inline.muted.value,
+                    qualityVariants: _inline.variants,
+                    currentQualityUrl: _inline.currentVariant?.url,
+                    onQualitySelected: (variant) =>
+                        unawaited(_inline.switchVariant(variant)),
+                  ),
                   child: Stack(
                     fit: StackFit.expand,
                     children: [
@@ -2229,9 +2710,10 @@ class _DramaPageState extends ConsumerState<DramaPage>
                       _FeedDanmakuOverlay(
                         item: item,
                         playback: _inline,
-                        entries: _feedDanmaku.entries,
+                        timeline: _feedDanmaku,
                         enabled: _feedDanmakuEnabled,
-                        clearScreen: false,
+                        clearScreen:
+                            DesktopShellState.playerCleanScreen.value != null,
                         settings: _feedDanmakuSettings,
                       ),
                       _InlineVideoError(
@@ -2243,7 +2725,9 @@ class _DramaPageState extends ConsumerState<DramaPage>
                   ),
                 ),
               ),
-              if (!DesktopPlatform.fullscreen.value)
+              if (!DesktopPlatform.fullscreen.value &&
+                  !DesktopPlatform.isMiniWindow &&
+                  DesktopShellState.playerCleanScreen.value == null)
                 Container(
                   height: 46,
                   decoration: BoxDecoration(
@@ -2344,7 +2828,7 @@ class _DramaPageState extends ConsumerState<DramaPage>
     final contentId = item.seriesId ?? item.id;
     final tab = item.kind == 'manju' ? '漫剧' : '短剧';
     try {
-      final loader = widget.directoryLoader;
+      final loader = _effectiveDirectoryLoader;
       // `tab` is a named parameter of the client, so the real call passes it by
       // name; a positional tear-off would degrade into a dynamic call.
       final eps =
@@ -2414,6 +2898,10 @@ class _DramaPageState extends ConsumerState<DramaPage>
   /// 详情页点播放/选集时：先 pop 详情回到 feed，再走 `_openPlayer` 复用目录
   /// 推整页播放器（`_pushOverFeed` 已把 inline 播放器销毁，不会双实例）。
   void _openSeriesDetail(MediaItem item) {
+    if (_isPluginMode) {
+      _openDetail(item);
+      return;
+    }
     unawaited(
       _pushOverFeed(
         () => Navigator.push(
@@ -2464,7 +2952,7 @@ class _DramaPageState extends ConsumerState<DramaPage>
       await PlayletQuickCatalogSheet.show(
         context,
         item: item,
-        directoryLoader: widget.directoryLoader,
+        directoryLoader: _effectiveDirectoryLoader,
         historyStore: widget.historyStore,
         onEpisodeSelected: (index, episodes) {
           unawaited(
@@ -2476,6 +2964,15 @@ class _DramaPageState extends ConsumerState<DramaPage>
           );
         },
         onFullscreen: () => unawaited(_openPlayer(item, openFullScreen: true)),
+        onBatchDownload: (selection) => DramaDownloadSheet.show(
+          context,
+          seriesId: item.seriesId ?? item.id,
+          kind: item.kind,
+          title: item.title,
+          cover: item.cover,
+          episodes: selection.$1,
+          currentIndex: selection.$2,
+        ),
         seriesLoader: widget.seriesDetailLoader,
         onRelatedSeriesSelected: (entry) => _openSeriesDetail(
           MediaItem(
@@ -2496,13 +2993,19 @@ class _DramaPageState extends ConsumerState<DramaPage>
     }
   }
 
-  void _openSearch() {
+  void _openSearch({SearchCategory? category}) {
+    if (_isPluginMode) {
+      unawaited(_pushOverFeed(() => openBookSourceSearch(context)));
+      return;
+    }
     // 官方短剧分区的搜索落在对应内容分类，而不是「综合」：漫剧频道搜
     // 漫剧，其余频道（推荐/看剧/最近/收藏）的内容只可能是短剧或漫剧，
     // 默认短剧（2026-10-25 用户要求把频道语境带进搜索）。
-    final category = _current.kind == 'manju'
-        ? SearchCategory.manju
-        : SearchCategory.video;
+    final selectedCategory =
+        category ??
+        (_current.kind == 'manju'
+            ? SearchCategory.manju
+            : SearchCategory.video);
     unawaited(
       _pushOverFeed(
         () => Navigator.push(
@@ -2510,8 +3013,8 @@ class _DramaPageState extends ConsumerState<DramaPage>
           SearchRoute.open<void>(
             context,
             builder: (_) =>
-                widget.searchPageBuilder?.call(category) ??
-                SearchPage(initialCategory: category),
+                widget.searchPageBuilder?.call(selectedCategory) ??
+                SearchPage(initialCategory: selectedCategory),
           ),
         ),
       ),
@@ -2538,6 +3041,7 @@ class _TopBar extends StatefulWidget {
   /// it cannot read the drag offset itself; this is the channel that hands
   /// it over.
   final double? progress;
+  final InstalledPlugin? pluginSource;
 
   const _TopBar({
     required this.channels,
@@ -2547,6 +3051,7 @@ class _TopBar extends StatefulWidget {
     required this.hint,
     this.light = false,
     this.progress,
+    this.pluginSource,
   });
 
   @override
@@ -2661,20 +3166,34 @@ class _TopBarState extends State<_TopBar> {
     ];
   }
 
-  /// 手机端放得下时均分可用宽度；窄屏、大字号仍使用自然宽度横向滚动。
+  /// 手机端放得下时均分可用宽度；个别三字标签（如「真人剧」）略宽于等分槽位、
+  /// 但整条总宽仍放得下时按剩余留白均分，保持六频道一屏完整可见；窄屏、大字号
+  /// 仍使用自然宽度横向滚动。
   Widget _buildChannelStrip(BuildContext context, BoxConstraints constraints) {
     final count = _reservedWidths.length;
     final available = constraints.maxWidth - ClassicHomeTabBar.sidePadding * 2;
     final cellWidth = count == 0 ? 0.0 : available / count;
-    final spread =
+    final totalReserved = _reservedWidths.fold<double>(0.0, (a, b) => a + b);
+    final equalSpread =
         !isWindowsDesktop &&
         cellWidth.isFinite &&
         cellWidth > 0 &&
         _reservedWidths.every((width) => width <= cellWidth);
-    final widths = spread
+    final fitSpread =
+        !equalSpread &&
+        !isWindowsDesktop &&
+        count > 0 &&
+        available.isFinite &&
+        totalReserved <= available;
+    final widths = equalSpread
         ? List<double>.filled(count, cellWidth)
+        : fitSpread
+        ? [
+            for (final width in _reservedWidths)
+              width + (available - totalReserved) / count,
+          ]
         : _reservedWidths;
-    final gap = spread ? 0.0 : ClassicHomeTabBar.tabSpacing;
+    final gap = (equalSpread || fitSpread) ? 0.0 : ClassicHomeTabBar.tabSpacing;
     // 标签和下划线使用同一帧的布局宽度；选中字号变化不会移动中心。
     _tabCentres = SlidingTabStrip.centres(widths, gap: gap);
     if (_stripViewport != constraints.maxWidth) {
@@ -2825,6 +3344,10 @@ class _TopBarState extends State<_TopBar> {
                   // 拿到 context，不能有还没建出来的标签。
                   child: LayoutBuilder(builder: _buildChannelStrip),
                 ),
+                if (widget.pluginSource case final plugin?) ...[
+                  _pluginSourceMenuButton(context, plugin, palette),
+                  const SizedBox(width: 8),
+                ],
                 // 官方 `ap3.xml` 的 `@id/h4f` 是 20dp 搜索钮，但手机端顶部
                 // 已有整条搜索框，两处入口重复（2026-10-25 用户要求移除）。
                 // 桌面端不渲染搜索行，搜索只留这一处入口。
@@ -2881,6 +3404,62 @@ class _TopBarState extends State<_TopBar> {
           borderRadius: BorderRadius.circular(2),
         ),
       ),
+    );
+  }
+
+  Widget _pluginSourceMenuButton(
+    BuildContext context,
+    InstalledPlugin plugin,
+    HomePalette palette,
+  ) {
+    final fg = widget.light
+        ? (palette.dark ? Colors.white : const Color(0xFF1B1B1B))
+        : Colors.white;
+    return AppPopupMenuButton<String>(
+      key: const Key('drama_plugin_source_menu'),
+      tooltip: '书源与扩展（${plugin.name}）',
+      padding: EdgeInsets.zero,
+      icon: Icon(LucideIcons.ellipsis_vertical, size: 18, color: fg),
+      onSelected: (action) {
+        switch (action) {
+          case 'source':
+            unawaited(showBookSourceSwitcherSheet(context));
+          case 'category':
+            Navigator.push(
+              context,
+              MaterialPageRoute<void>(
+                builder: (_) => PluginSourceCategoryPage(plugin: plugin),
+              ),
+            );
+          case 'rank':
+            Navigator.push(
+              context,
+              MaterialPageRoute<void>(
+                builder: (_) => PluginSourceRankPage(plugin: plugin),
+              ),
+            );
+        }
+      },
+      itemBuilder: (_) => [
+        PopupMenuItem<String>(
+          value: 'source',
+          child: AppMenuLabel(LucideIcons.library, '切换书源（${plugin.name}）'),
+        ),
+        PopupMenuItem<String>(
+          value: 'category',
+          child: AppMenuLabel(
+            LucideIcons.layout_grid,
+            plugin.supportsCategories ? '分类' : '分类（未支持）',
+          ),
+        ),
+        PopupMenuItem<String>(
+          value: 'rank',
+          child: AppMenuLabel(
+            LucideIcons.chart_column,
+            plugin.supportsRankings ? '榜单' : '榜单（未支持）',
+          ),
+        ),
+      ],
     );
   }
 
@@ -3194,7 +3773,7 @@ class _DramaFeedCard extends StatelessWidget {
             left: 0,
             right: 0,
             bottom: bottomInset,
-            child: _SeekBar(playback: playback!),
+            child: RepaintBoundary(child: _SeekBar(playback: playback!)),
           ),
         // 官方「取消静音」药丸（feed 变体 `mq3.c` + `bvf.xml`，108×36dp 展开），
         // 不是播放页的 `ck8.xml` 变体（12sp+16dp lottie、3s 定时）。官方出厂
@@ -3202,8 +3781,20 @@ class _DramaFeedCard extends StatelessWidget {
         if (playback != null && !clearScreen)
           Positioned(
             left: 12,
-            bottom: bottomInset + 120,
-            child: _MuteHint(playback: playback!),
+            bottom: bottomInset + (isMediaDesktop ? 164 : 120),
+            child: isMediaDesktop
+                ? ValueListenableBuilder<bool>(
+                    valueListenable: playback!.muted,
+                    builder: (_, muted, _) => Material(
+                      color: Colors.black54,
+                      shape: const CircleBorder(),
+                      child: DesktopVideoVolumeButton(
+                        muted: muted,
+                        onChanged: playback!.setVolume,
+                      ),
+                    ),
+                  )
+                : _MuteHint(playback: playback!),
           ),
         // 官方倍速提示（`cjx.xml`）：高 83dp、16sp bold 白字
         // `@string/ec6`=「2倍速快进中」，长按期间显示。
@@ -3318,7 +3909,7 @@ class _DramaFeedCard extends StatelessWidget {
 class _FeedDanmakuOverlay extends StatelessWidget {
   final MediaItem item;
   final InlineVideoPlayback playback;
-  final List<PlayletComment> entries;
+  final DanmakuTimeline timeline;
   final bool enabled;
   final bool clearScreen;
   final DanmakuSettings settings;
@@ -3326,7 +3917,7 @@ class _FeedDanmakuOverlay extends StatelessWidget {
   const _FeedDanmakuOverlay({
     required this.item,
     required this.playback,
-    required this.entries,
+    required this.timeline,
     required this.enabled,
     required this.clearScreen,
     required this.settings,
@@ -3336,6 +3927,7 @@ class _FeedDanmakuOverlay extends StatelessWidget {
   Widget build(BuildContext context) {
     return AnimatedBuilder(
       animation: Listenable.merge([
+        timeline,
         playback.activeId,
         playback.playing,
         playback.rate,
@@ -3344,13 +3936,13 @@ class _FeedDanmakuOverlay extends StatelessWidget {
         final active =
             enabled &&
             !clearScreen &&
-            entries.isNotEmpty &&
+            !timeline.isEmpty &&
             playback.activeId.value == item.id;
         if (!active) return const SizedBox.shrink();
         return Positioned.fill(
           child: IgnorePointer(
             child: PlayletDanmakuLayer(
-              entries: entries,
+              entries: timeline.entries,
               position: playback.position,
               rate: playback.rate.value,
               playing: playback.playing.value,
@@ -3694,6 +4286,10 @@ class _SeekBar extends StatelessWidget {
         child: SizedBox(
           height: 24,
           child: _SeekTrack(
+            key: ValueKey((
+              playback.activeId.value,
+              playback.activeEpisodeIndex,
+            )),
             progress: progress,
             currentPosition: playback.position.value,
             totalDuration: total,
@@ -3718,6 +4314,7 @@ class _SeekTrack extends StatefulWidget {
   final ValueChanged<double> onSeek;
 
   const _SeekTrack({
+    super.key,
     required this.progress,
     required this.currentPosition,
     required this.totalDuration,
@@ -3745,13 +4342,12 @@ class _SeekTrackState extends State<_SeekTrack> {
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, constraints) {
       final width = constraints.maxWidth;
-      void seekTo(double dx) {
+      void preview(double dx) {
         final fraction = width <= 0 ? 0.0 : (dx / width).clamp(0.0, 1.0);
         setState(() {
           _isDragging = true;
           _dragProgress = fraction;
         });
-        widget.onSeek(fraction);
       }
 
       final effectiveProgress = _isDragging ? _dragProgress : widget.progress;
@@ -3762,15 +4358,21 @@ class _SeekTrackState extends State<_SeekTrack> {
       return GestureDetector(
         key: const Key('drama_seek_bar'),
         behavior: HitTestBehavior.opaque,
-        onHorizontalDragStart: (details) => seekTo(details.localPosition.dx),
-        onHorizontalDragUpdate: (details) => seekTo(details.localPosition.dx),
+        onHorizontalDragStart: (details) => preview(details.localPosition.dx),
+        onHorizontalDragUpdate: (details) => preview(details.localPosition.dx),
         onHorizontalDragEnd: (_) {
-          if (mounted) setState(() => _isDragging = false);
+          if (!_isDragging) return;
+          setState(() => _isDragging = false);
+          widget.onSeek(_dragProgress);
         },
         onHorizontalDragCancel: () {
           if (mounted) setState(() => _isDragging = false);
         },
-        onTapDown: (details) => seekTo(details.localPosition.dx),
+        onTapUp: (details) {
+          if (width > 0) {
+            widget.onSeek((details.localPosition.dx / width).clamp(0.0, 1.0));
+          }
+        },
         child: SizedBox(
           height: 24,
           child: Stack(
@@ -4076,7 +4678,8 @@ class _InfoPanelState extends State<_InfoPanel> {
             ),
           ),
         // 作者声明行（`video_detail.ai_usage_type > 0`；播放页信息区同款，
-        // 见 `video_player_chrome.dart` 的 `aiGenerated` 行）。
+        // 见 `video_player_chrome.dart` 的 `aiGenerated` 行）；对未下发
+        // `ai_usage_type` 但 `content_type == 1004/1007` 的漫剧/AI 短剧补齐识别提示。
         if (item.aiGenerated) ...[
           const SizedBox(height: 8),
           Row(
@@ -4089,6 +4692,23 @@ class _InfoPanelState extends State<_InfoPanel> {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(fontSize: 12, color: Color(0x99FFFFFF)),
+                ),
+              ),
+            ],
+          ),
+        ] else if (item.isManjuOrAi) ...[
+          const SizedBox(height: 8),
+          Row(
+            key: const Key('drama_info_manju_ai_label'),
+            children: const [
+              Icon(LucideIcons.sparkles, size: 13, color: Color(0xCCFFD54F)),
+              SizedBox(width: 4),
+              Flexible(
+                child: Text(
+                  '漫剧 / AI短剧',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 12, color: Color(0xCCFFFFFF)),
                 ),
               ),
             ],
@@ -4465,7 +5085,7 @@ class _InlineVideoLayer extends StatelessWidget {
                       quarterTurns: playback.rotation.value,
                       // iOS 与桌面一样由进程内的 media_kit 出画,没有
                       // Texture 可画;Android 才走原生纹理。
-                      child: isWindowsDesktop || isIOSPlatform
+                      child: isWindowsDesktop || isMacOSDesktop || isIOSPlatform
                           ? DesktopPlatform.instance.videoSurface(
                               textureId,
                               key: ValueKey('drama_inline_${item.id}'),
@@ -4820,11 +5440,16 @@ class _BrowseCard extends StatelessWidget {
   /// 官方两列格片名可换行（看剧），三列格单行省略（漫剧）。
   final int titleMaxLines;
 
+  /// 在「看剧」混排流里对 `content_type == 1004/1007` 或 `aiGenerated` 卡片
+  /// 叠加醒目角标，避免 AI/漫剧混在普通剧里难以分辨。
+  final bool showAiBadge;
+
   const _BrowseCard({
     super.key,
     required this.item,
     required this.onTap,
     required this.titleMaxLines,
+    this.showAiBadge = false,
   });
 
   /// 官方副标题 = 分类名（tag_info 取前两个）+ 集数（episode_cnt）。
@@ -4873,6 +5498,37 @@ class _BrowseCard extends StatelessWidget {
                         alignment: Alignment.topCenter,
                       ),
                     ),
+                    if (showAiBadge && item.isManjuOrAi)
+                      Positioned(
+                        top: 6,
+                        right: 6,
+                        child: Container(
+                          key: ValueKey('drama_browse_ai_badge_${item.id}'),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 2,
+                          ),
+                          decoration: BoxDecoration(
+                            color: palette.eink
+                                ? Colors.black
+                                : const Color(0xCC18181B),
+                            borderRadius: BorderRadius.circular(6),
+                            border: Border.all(
+                              color: const Color(0x40FFFFFF),
+                              width: 0.5,
+                            ),
+                          ),
+                          child: Text(
+                            item.aiGenerated ? 'AI漫剧' : '漫剧/AI',
+                            style: const TextStyle(
+                              fontSize: 10,
+                              fontWeight: FontWeight.w700,
+                              color: Colors.white,
+                              height: 1.2,
+                            ),
+                          ),
+                        ),
+                      ),
                     DecoratedBox(
                       decoration: BoxDecoration(
                         borderRadius: BorderRadius.circular(12),
@@ -5127,7 +5783,9 @@ class _LocalListState extends State<_LocalList> {
           // 16）；手机保持官方的双列 8dp。原先这里恒写 2 列，桌面上两列会被
           // 拉到近 700dp 宽，和隔壁频道完全两种排版。
           final desktopGrid =
-              isWindowsDesktop || MediaQuery.sizeOf(context).width >= 840;
+              isWindowsDesktop ||
+              TabletLayout.activeOf(context, minWidth: 720) ||
+              MediaQuery.sizeOf(context).width >= 840;
           final columns = desktopGrid ? dramaDesktopColumns(context) : 3;
           final body = filtered.isEmpty
               ? empty
@@ -5138,8 +5796,8 @@ class _LocalListState extends State<_LocalList> {
                     desktopGrid && isWindowsDesktop ? 20 : 12,
                     8,
                     desktopGrid && isWindowsDesktop ? 20 : 12,
-                    isWindowsDesktop
-                        ? 24.0
+                    isWindowsDesktop || TabletLayout.activeOf(context)
+                        ? MediaQuery.paddingOf(context).bottom + 24.0
                         : MediaQuery.paddingOf(context).bottom + 72.0 + 20,
                   ),
                   gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
@@ -5608,7 +6266,7 @@ class _LocalListState extends State<_LocalList> {
   /// 收藏时的剧集数）。本地收藏记录不存进度，总数取 item.ep，已看数从播放
   /// 历史按剧 id 反查；两边都缺就不显示。
   String? _shelfProgressLabel(MediaItem item) {
-    final total = int.tryParse(item.ep.trim());
+    final total = parseTotalUnitCount(item.ep);
     final seriesId = item.seriesId ?? item.id;
     var seen = 0;
     var hasSeen = false;

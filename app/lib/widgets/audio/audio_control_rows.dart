@@ -5,7 +5,6 @@ import 'package:flutter_lucide/flutter_lucide.dart';
 
 import '../../services/audio_page_theme.dart';
 import '../../services/audio_time_format.dart';
-import '../../services/playback_format.dart';
 import '../home/home_design.dart';
 
 class AudioIconRow extends StatelessWidget {
@@ -145,12 +144,12 @@ class AudioTimeSeekRow extends StatelessWidget {
     final active = enabled && maximum > 0;
     final row = Row(
       children: [
-        _SkipLabel(text: '-15 s', onTap: onBack15, theme: theme, real: real),
+        _SkipLabel(text: '-15 s', onTap: onBack15, theme: theme),
         Expanded(child: _buildTrack(context, theme, value, maximum, active)),
-        _SkipLabel(text: '+15 s', onTap: onForward15, theme: theme, real: real),
+        _SkipLabel(text: '+15 s', onTap: onForward15, theme: theme),
       ],
     );
-    return real ? SizedBox(height: realHeight, child: row) : row;
+    return SizedBox(height: realHeight, child: row);
   }
 
   Widget _buildTrack(
@@ -170,7 +169,7 @@ class AudioTimeSeekRow extends StatelessWidget {
           children: [
             SliderTheme(
               data: SliderTheme.of(context).copyWith(
-                trackHeight: real ? 2 : 2.5,
+                trackHeight: 2,
                 activeTrackColor: theme.accent,
                 inactiveTrackColor: theme.line,
                 thumbColor: theme.accent,
@@ -185,23 +184,16 @@ class AudioTimeSeekRow extends StatelessWidget {
                 key: const ValueKey('audio-seek'),
                 value: value,
                 max: maximum > 0 ? maximum : 1,
-                label: real
-                    ? formatAudioProgress(
-                        Duration(milliseconds: value.round()),
-                        duration,
-                      )
-                    : _time(value),
+                label: formatAudioProgress(
+                  Duration(milliseconds: value.round()),
+                  duration,
+                ),
                 onChanged: active ? onChanged : null,
                 onChangeEnd: active ? onChangeEnd : null,
               ),
             ),
             // 药丸压在滑轨上、跟着进度走。IgnorePointer 保证拖拽仍然落在 Slider。
-            if (real)
-              _realPill(context, theme, ratio, width, value)
-            else
-              IgnorePointer(
-                child: _legacyPill(theme, ratio, width, value, maximum),
-              ),
+            _realPill(context, theme, ratio, width, value),
           ],
         );
       },
@@ -228,33 +220,7 @@ class AudioTimeSeekRow extends StatelessWidget {
       left: left,
       top: (realHeight - realPillHeight) / 2,
       child: IgnorePointer(
-        child: _TimePill(text: text, theme: theme, real: true),
-      ),
-    );
-  }
-
-  /// 智能朗读沿用旧行为：药丸宽度按轨道 40% 取档、两端按比例对齐。
-  Widget _legacyPill(
-    AudioPageTheme theme,
-    double ratio,
-    double width,
-    double value,
-    double maximum,
-  ) {
-    final pillWidth = math.min(112.0, width * 0.4);
-    // Align 自身会把子项宽度算进可用行程，所以 -1..1 正好
-    // 覆盖「左端贴边 → 右端贴边」，不用另算 travel。
-    return Align(
-      alignment: Alignment(math.min(1.0, ratio) * 2 - 1, 0),
-      child: SizedBox(
-        width: pillWidth,
-        height: 24,
-        child: Center(
-          child: _TimePill(
-            text: '${_time(value)}/${_time(maximum.toInt().toDouble())}',
-            theme: theme,
-          ),
-        ),
+        child: _TimePill(text: text, theme: theme),
       ),
     );
   }
@@ -275,23 +241,14 @@ class AudioTimeSeekRow extends StatelessWidget {
     painter.dispose();
     return width;
   }
-
-  static String _time(double ms) =>
-      formatPlaybackTime(Duration(milliseconds: ms.round()));
 }
 
 class _SkipLabel extends StatelessWidget {
   final String text;
   final VoidCallback? onTap;
   final AudioPageTheme theme;
-  final bool real;
 
-  const _SkipLabel({
-    required this.text,
-    this.onTap,
-    required this.theme,
-    this.real = false,
-  });
+  const _SkipLabel({required this.text, this.onTap, required this.theme});
 
   @override
   Widget build(BuildContext context) {
@@ -300,14 +257,12 @@ class _SkipLabel extends StatelessWidget {
       onTap: onTap ?? () {},
       borderRadius: BorderRadius.circular(8),
       child: Padding(
-        padding: EdgeInsets.symmetric(horizontal: real ? 0 : 8, vertical: 10),
+        padding: const EdgeInsets.symmetric(horizontal: 0, vertical: 10),
         child: Text(
           text,
           style: TextStyle(
-            color: onTap == null
-                ? theme.line
-                : (real ? theme.ink : theme.muted),
-            fontSize: real ? 12 : 14,
+            color: onTap == null ? theme.line : theme.ink,
+            fontSize: 12,
             fontWeight: FontWeight.w500,
           ),
         ),
@@ -326,38 +281,26 @@ class _TimePill extends StatelessWidget {
 
   final String text;
   final AudioPageTheme theme;
-  final bool real;
 
-  const _TimePill({required this.text, required this.theme, this.real = false});
+  const _TimePill({required this.text, required this.theme});
 
   @override
   Widget build(BuildContext context) {
     return Container(
       key: const Key('audio-time-pill'),
-      height: real ? AudioTimeSeekRow.realPillHeight : null,
-      alignment: real ? Alignment.center : null,
-      padding: real
-          ? const EdgeInsets.symmetric(
-              horizontal: AudioTimeSeekRow.realPillPadding,
-            )
-          : const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+      height: AudioTimeSeekRow.realPillHeight,
+      alignment: Alignment.center,
+      padding: const EdgeInsets.symmetric(
+        horizontal: AudioTimeSeekRow.realPillPadding,
+      ),
       decoration: BoxDecoration(
-        color: real ? theme.accent : theme.ink,
-        borderRadius: BorderRadius.circular(
-          real ? AudioTimeSeekRow.realPillRadius : 7,
-        ),
+        color: theme.accent,
+        borderRadius: BorderRadius.circular(AudioTimeSeekRow.realPillRadius),
       ),
       child: Text(
         text,
         maxLines: 1,
-        style: real
-            ? realTextStyle.copyWith(color: theme.canvas)
-            : TextStyle(
-                color: theme.canvas,
-                fontSize: 13,
-                fontWeight: FontWeight.w500,
-                height: 1.2,
-              ),
+        style: realTextStyle.copyWith(color: theme.canvas),
       ),
     );
   }

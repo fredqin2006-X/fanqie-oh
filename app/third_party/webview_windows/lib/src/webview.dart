@@ -282,24 +282,6 @@ class WebviewController extends ValueNotifier<WebviewValue> {
     return _methodChannel.invokeMethod('loadUrl', url);
   }
 
-  /// Loads a document from the given string.
-  Future<void> loadStringContent(String content) async {
-    if (_isDisposed) {
-      return;
-    }
-    assert(value.isInitialized);
-    return _methodChannel.invokeMethod('loadStringContent', content);
-  }
-
-  /// Reloads the current document.
-  Future<void> reload() async {
-    if (_isDisposed) {
-      return;
-    }
-    assert(value.isInitialized);
-    return _methodChannel.invokeMethod('reload');
-  }
-
   /// Stops all navigations and pending resource fetches.
   Future<void> stop() async {
     if (_isDisposed) {
@@ -307,85 +289,6 @@ class WebviewController extends ValueNotifier<WebviewValue> {
     }
     assert(value.isInitialized);
     return _methodChannel.invokeMethod('stop');
-  }
-
-  /// Navigates the WebView to the previous page in the navigation history.
-  Future<void> goBack() async {
-    if (_isDisposed) {
-      return;
-    }
-    assert(value.isInitialized);
-    return _methodChannel.invokeMethod('goBack');
-  }
-
-  /// Navigates the WebView to the next page in the navigation history.
-  Future<void> goForward() async {
-    if (_isDisposed) {
-      return;
-    }
-    assert(value.isInitialized);
-    return _methodChannel.invokeMethod('goForward');
-  }
-
-  /// Adds the provided JavaScript [script] to a list of scripts that should be run after the global
-  /// object has been created, but before the HTML document has been parsed and before any
-  /// other script included by the HTML document is run.
-  ///
-  /// Returns a [ScriptID] on success which can be used for [removeScriptToExecuteOnDocumentCreated].
-  ///
-  /// see https://docs.microsoft.com/en-us/microsoft-edge/webview2/reference/win32/icorewebview2?view=webview2-1.0.1264.42#addscripttoexecuteondocumentcreated
-  Future<ScriptID?> addScriptToExecuteOnDocumentCreated(String script) async {
-    if (_isDisposed) {
-      return null;
-    }
-    assert(value.isInitialized);
-    return _methodChannel.invokeMethod<String?>(
-        'addScriptToExecuteOnDocumentCreated', script);
-  }
-
-  /// Removes the script identified by [scriptId] from the list of registered scripts.
-  ///
-  /// see https://docs.microsoft.com/en-us/microsoft-edge/webview2/reference/win32/icorewebview2?view=webview2-1.0.1264.42#removescripttoexecuteondocumentcreated
-  Future<void> removeScriptToExecuteOnDocumentCreated(ScriptID scriptId) async {
-    if (_isDisposed) {
-      return null;
-    }
-    assert(value.isInitialized);
-    return _methodChannel.invokeMethod(
-        'removeScriptToExecuteOnDocumentCreated', scriptId);
-  }
-
-  /// Runs the JavaScript [script] in the current top-level document rendered in
-  /// the WebView and returns its result.
-  ///
-  /// see https://docs.microsoft.com/en-us/microsoft-edge/webview2/reference/win32/icorewebview2?view=webview2-1.0.1264.42#executescript
-  Future<dynamic> executeScript(String script) async {
-    if (_isDisposed) {
-      return;
-    }
-    assert(value.isInitialized);
-
-    final data = await _methodChannel.invokeMethod('executeScript', script);
-    if (data == null) return null;
-    return jsonDecode(data as String);
-  }
-
-  /// Posts the given JSON-formatted message to the current document.
-  Future<void> postWebMessage(String message) async {
-    if (_isDisposed) {
-      return;
-    }
-    assert(value.isInitialized);
-    return _methodChannel.invokeMethod('postWebMessage', message);
-  }
-
-  /// Sets the user agent value.
-  Future<void> setUserAgent(String userAgent) async {
-    if (_isDisposed) {
-      return;
-    }
-    assert(value.isInitialized);
-    return _methodChannel.invokeMethod('setUserAgent', userAgent);
   }
 
   /// Read cookies for the official import origin, including HttpOnly cookies.
@@ -413,47 +316,6 @@ class WebviewController extends ValueNotifier<WebviewValue> {
     return _methodChannel.invokeMethod('clearCache');
   }
 
-  /// Toggles ignoring cache for each request. If true, cache will not be used.
-  Future<void> setCacheDisabled(bool disabled) async {
-    if (_isDisposed) {
-      return;
-    }
-    assert(value.isInitialized);
-    return _methodChannel.invokeMethod('setCacheDisabled', disabled);
-  }
-
-  /// Opens the Browser DevTools in a separate window
-  Future<void> openDevTools() async {
-    if (_isDisposed) {
-      return;
-    }
-    assert(value.isInitialized);
-    return _methodChannel.invokeMethod('openDevTools');
-  }
-
-  /// Sets the background color to the provided [color].
-  ///
-  /// Due to a limitation of the underlying WebView implementation,
-  /// semi-transparent values are not supported.
-  /// Any non-zero alpha value will be considered as opaque (0xff).
-  Future<void> setBackgroundColor(Color color) async {
-    if (_isDisposed) {
-      return;
-    }
-    assert(value.isInitialized);
-    return _methodChannel.invokeMethod(
-        'setBackgroundColor', color.value.toSigned(32));
-  }
-
-  /// Sets the zoom factor.
-  Future<void> setZoomFactor(double zoomFactor) async {
-    if (_isDisposed) {
-      return;
-    }
-    assert(value.isInitialized);
-    return _methodChannel.invokeMethod('setZoomFactor', zoomFactor);
-  }
-
   /// Sets the [WebviewPopupWindowPolicy].
   Future<void> setPopupWindowPolicy(
       WebviewPopupWindowPolicy popupPolicy) async {
@@ -463,60 +325,6 @@ class WebviewController extends ValueNotifier<WebviewValue> {
     assert(value.isInitialized);
     return _methodChannel.invokeMethod(
         'setPopupWindowPolicy', popupPolicy.index);
-  }
-
-  /// Suspends the web view.
-  Future<void> suspend() async {
-    if (_isDisposed) {
-      return;
-    }
-    assert(value.isInitialized);
-    return _methodChannel.invokeMethod('suspend');
-  }
-
-  /// Resumes the web view.
-  Future<void> resume() async {
-    if (_isDisposed) {
-      return;
-    }
-    assert(value.isInitialized);
-    return _methodChannel.invokeMethod('resume');
-  }
-
-  /// Adds a Virtual Host Name Mapping.
-  ///
-  /// Please refer to
-  /// [Microsofts](https://docs.microsoft.com/en-us/microsoft-edge/webview2/reference/win32/icorewebview2_3#setvirtualhostnametofoldermapping)
-  /// documentation for more details.
-  Future<void> addVirtualHostNameMapping(String hostName, String folderPath,
-      WebviewHostResourceAccessKind accessKind) async {
-    if (_isDisposed) {
-      return;
-    }
-
-    return _methodChannel.invokeMethod(
-        'setVirtualHostNameMapping', [hostName, folderPath, accessKind.index]);
-  }
-
-  /// Removes a Virtual Host Name Mapping.
-  ///
-  /// Please refer to
-  /// [Microsofts](https://docs.microsoft.com/en-us/microsoft-edge/webview2/reference/win32/icorewebview2_3#clearvirtualhostnametofoldermapping)
-  /// documentation for more details.
-  Future<void> removeVirtualHostNameMapping(String hostName) async {
-    if (_isDisposed) {
-      return;
-    }
-    return _methodChannel.invokeMethod('clearVirtualHostNameMapping', hostName);
-  }
-
-  /// Limits the number of frames per second to the given value.
-  Future<void> setFpsLimit([int? maxFps = 0]) async {
-    if (_isDisposed) {
-      return;
-    }
-    assert(value.isInitialized);
-    return _methodChannel.invokeMethod('setFpsLimit', maxFps);
   }
 
   /// Sends a Pointer (Touch) update

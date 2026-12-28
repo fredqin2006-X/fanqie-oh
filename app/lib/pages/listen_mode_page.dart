@@ -1,5 +1,7 @@
 import 'dart:async';
 import '../services/desktop_platform.dart';
+import '../services/desktop_listening_volume.dart';
+import '../widgets/audio/desktop_listening_volume_button.dart';
 import '../services/linux_platform.dart';
 
 import 'package:flutter/material.dart';
@@ -84,6 +86,7 @@ class _ListenModePageState extends State<ListenModePage>
   }
 
   final String _mediaOwner = NativePlayer.allocateRemoteOwner();
+  bool _foregroundActive = false;
 
   @override
   void initState() {
@@ -105,6 +108,9 @@ class _ListenModePageState extends State<ListenModePage>
         }
         if (!mounted || !identical(player, _player)) {
           throw StateError('Stale player');
+        }
+        if (isMediaDesktop && property == 'Volume') {
+          DesktopListeningVolume.select(value);
         }
         if (property == 'Rate') setState(() => _rate = value);
         return value;
@@ -254,14 +260,20 @@ class _ListenModePageState extends State<ListenModePage>
         created = player;
         await player.create(url, keyHex);
         await player.setRate(_rate);
-        if (autoplay) unawaited(player.play());
+        if (isMediaDesktop) await DesktopListeningVolume.apply(player);
+        if (!mounted || _popped) return;
+        if (autoplay) {
+          if (isAndroidPlatform) NativePlayer.claimRemoteOwner(_mediaOwner);
+          unawaited(player.play());
+        }
         _completedSub?.cancel();
         _completedSub = player.completedStream.listen((completed) {
           if (completed) _onEpisodeEnded();
         });
         _playingSub?.cancel();
-        if (isLinuxDesktop) {
+        if (isLinuxDesktop || isAndroidPlatform) {
           _playingSub = player.playingStream.listen((_) {
+            if (isAndroidPlatform && !_foregroundActive) return;
             if (mounted && !_switching && identical(player, _player)) {
               unawaited(_startForeground());
             }
@@ -273,7 +285,11 @@ class _ListenModePageState extends State<ListenModePage>
         });
         _durationSub?.cancel();
         _durationSub = player.durationStream.listen((duration) {
-          if (mounted && !_switching) _duration.value = duration;
+          if (!mounted || _switching || !identical(player, _player)) return;
+          _duration.value = duration;
+          if (isAndroidPlatform && _foregroundActive) {
+            unawaited(_startForeground());
+          }
         });
         if (!mounted) return;
         setState(() {
@@ -316,6 +332,7 @@ class _ListenModePageState extends State<ListenModePage>
       await player.pause();
       await _startForeground();
     } else {
+      if (isAndroidPlatform) NativePlayer.claimRemoteOwner(_mediaOwner);
       await player.play();
       await _startForeground();
     }
@@ -328,16 +345,30 @@ class _ListenModePageState extends State<ListenModePage>
     await _load(target, autoplay: true);
   }
 
+  Future<void> _applyListeningVolume() async {
+    final player = _player;
+    await DesktopListeningVolume.apply(player);
+    if (isLinuxDesktop &&
+        mounted &&
+        !_popped &&
+        player != null &&
+        identical(player, _player)) {
+      await _startForeground();
+    }
+  }
+
   Future<void> _startForeground({bool seeked = false}) {
     if (!isLinuxDesktop &&
         !AudioPreferences.instance.backgroundPlayback.value) {
       return _stopForeground();
     }
     final player = _player;
+    _foregroundActive = true;
     return NativePlayer.startListenForeground(
       owner: _mediaOwner,
       seeked: seeked,
       linuxPlayerId: player?.playerId,
+      linuxVolumeFallback: DesktopListeningVolume.level.value,
       minimumRate: 0.75,
       maximumRate: 2,
       title: widget.seriesTitle,
@@ -345,9 +376,11 @@ class _ListenModePageState extends State<ListenModePage>
       chapterId: widget.episodes[_index].itemId,
       // 通知左上角与系统媒体卡片显示的就是这张封面（对齐官方）。
       coverUrl: widget.coverUrl,
-      playing: isLinuxDesktop
+      playing: isLinuxDesktop || isAndroidPlatform
           ? (player?.playing ?? false) && (player?.playWhenReady ?? false)
           : player?.playWhenReady ?? true,
+      playWhenReady:
+          player != null && player.playWhenReady && !player.completed,
       hasPrev: _index > 0,
       hasNext: _index < widget.episodes.length - 1,
       // 位置 + 倍速交给系统外推；总时长决定媒体卡片两侧的时间。
@@ -357,8 +390,10 @@ class _ListenModePageState extends State<ListenModePage>
     );
   }
 
-  Future<void> _stopForeground() =>
-      NativePlayer.stopListenForeground(owner: _mediaOwner);
+  Future<void> _stopForeground() {
+    _foregroundActive = false;
+    return NativePlayer.stopListenForeground(owner: _mediaOwner);
+  }
 
   Future<void> _remoteSeek(int ms) async {
     final player = _player;
@@ -381,6 +416,7 @@ class _ListenModePageState extends State<ListenModePage>
     await player.seek(target);
     if (!mounted ||
         _popped ||
+        (isAndroidPlatform && !_foregroundActive) ||
         !identical(player, _player) ||
         chapter != _index ||
         generation != _seekGeneration ||
@@ -412,6 +448,13 @@ class _ListenModePageState extends State<ListenModePage>
           backgroundColor: Colors.transparent,
           foregroundColor: colors.foreground,
           elevation: 0,
+          actions: [
+            if (isMediaDesktop)
+              DesktopListeningVolumeButton(
+                color: colors.foreground,
+                apply: _applyListeningVolume,
+              ),
+          ],
           leading: IconButton(
             key: const ValueKey('listen-page-back'),
             onPressed: _exitWithResult,

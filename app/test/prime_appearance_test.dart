@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -20,15 +22,17 @@ void main() {
     themeModeNotifier.value = ThemeMode.system;
     einkModeNotifier.value = false;
     oledModeNotifier.value = false;
+    themeTransitionEnabledNotifier.value = true;
   });
 
-  test('预热把主题 / 墨水屏 / OLED / 页面样式写进 notifier', () async {
+  test('预热把主题 / 墨水屏 / OLED / 动画 / 页面样式写进 notifier', () async {
     SharedPreferences.setMockInitialValues({
       themeModeKey: 'dark',
       // 两个 bool 都置 true：墨水屏与 OLED 在设置页互斥，但这里要证明的是
       // 两个键各自被读到——任一为 false 都与默认值相同，断言不出区别。
       einkModeKey: true,
       oledModeKey: true,
+      themeTransitionEnabledKey: false,
       AppThemeStyleStore.storageKey: AppThemeStyle.classic.name,
     });
     // 样式键走单独的 store：单例读过一次就不再读盘，测不出这一段。
@@ -39,10 +43,11 @@ void main() {
     expect(themeModeNotifier.value, ThemeMode.dark);
     expect(einkModeNotifier.value, isTrue);
     expect(oledModeNotifier.value, isTrue);
+    expect(themeTransitionEnabledNotifier.value, isFalse);
     expect(store.value, AppThemeStyle.classic);
   });
 
-  test('偏好缺失时四个键各自回落到默认值', () async {
+  test('偏好缺失时各自回落到默认值，动画默认开启', () async {
     SharedPreferences.setMockInitialValues({});
     final store = AppThemeStyleStore(missingStyle: AppThemeStyle.archive);
 
@@ -53,6 +58,35 @@ void main() {
     expect(themeModeNotifier.value, ThemeMode.system);
     expect(einkModeNotifier.value, isFalse);
     expect(oledModeNotifier.value, isFalse);
+    expect(themeTransitionEnabledNotifier.value, isTrue);
     expect(store.value, AppThemeStyle.archive);
+  });
+
+  test('渲染能力探测挂起或失败都不阻塞外观预热', () async {
+    SharedPreferences.setMockInitialValues({
+      themeModeKey: 'dark',
+      einkModeKey: true,
+    });
+    final store = AppThemeStyleStore(missingStyle: AppThemeStyle.archive);
+
+    // 探测返回永不完成的 Future：不传预算也必须立即完成，证明探测不在等待链上。
+    final pending = Completer<void>();
+    addTearDown(() {
+      if (!pending.isCompleted) pending.complete();
+    });
+    await primeAppearance(
+      styleStore: store,
+      probeRenderer: () => pending.future,
+    );
+    expect(themeModeNotifier.value, ThemeMode.dark);
+    expect(einkModeNotifier.value, isTrue);
+
+    // 探测抛错同样被吞掉，偏好仍照常写入。
+    themeModeNotifier.value = ThemeMode.system;
+    await primeAppearance(
+      styleStore: store,
+      probeRenderer: () async => throw StateError('renderer channel down'),
+    );
+    expect(themeModeNotifier.value, ThemeMode.dark);
   });
 }

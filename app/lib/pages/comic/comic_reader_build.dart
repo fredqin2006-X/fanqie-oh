@@ -7,6 +7,7 @@ extension _ComicReaderBuild on _ComicReaderPageState {
   Widget _buildSurface(BuildContext context) {
     final empty = widget.chapters.isEmpty;
     final palette = HomePalette.of(context);
+    final span = _spans.isEmpty ? null : _spanAt(_visiblePage);
     return Scaffold(
       backgroundColor: palette.canvas,
       appBar: AppBar(
@@ -28,9 +29,19 @@ extension _ComicReaderBuild on _ComicReaderPageState {
                 ComicReaderToolbar(
                   pagedMode: _pagedMode,
                   enabled: !_loading,
-                  onTogglePagedMode: _togglePagedMode,
+                  onReadingMode: () => unawaited(_showModePicker()),
                   onReload: _reloadChapter,
+                  onDownload: () => unawaited(
+                    ComicDownloadSheet.show(
+                      context,
+                      item: _shelfEntry,
+                      chapters: widget.chapters,
+                      currentIndex: _chapterIndex,
+                      downloads: widget.downloads,
+                    ),
+                  ),
                   onDirectory: _showDirectory,
+                  onSettings: () => unawaited(_showReadingSettings()),
                   shelfAction: ValueListenableBuilder<int>(
                     valueListenable: ShelfStore.instance.listenable,
                     builder: (context, _, _) {
@@ -54,8 +65,8 @@ extension _ComicReaderBuild on _ComicReaderPageState {
           : ComicChapterBar(
               chapterIndex: _chapterIndex,
               chapterCount: widget.chapters.length,
-              visiblePage: _visiblePage,
-              pageCount: _images.length,
+              visiblePage: span == null ? 0 : _visiblePage - span.start,
+              pageCount: span?.length ?? 0,
               onPrevious: _chapterIndex == 0
                   ? null
                   : () => _changeChapter(_chapterIndex - 1),
@@ -71,6 +82,77 @@ extension _ComicReaderBuild on _ComicReaderPageState {
     );
   }
 
+  Future<void> _showModePicker({bool asDefault = false}) async {
+    final selected = asDefault ? _defaultMode : _comicMode;
+    final picked = await showHomeSheet<ComicReadingMode>(
+      context: context,
+      title: asDefault ? '默认阅读模式' : '本漫画阅读模式',
+      children: [
+        for (final mode in ComicReadingMode.values)
+          if (!asDefault || mode != ComicReadingMode.inherit)
+            Builder(
+              builder: (context) => ListTile(
+                title: Text(mode.label),
+                subtitle: mode == ComicReadingMode.inherit
+                    ? Text('跟随全局设置：${_defaultMode.label}')
+                    : null,
+                selected: mode == selected,
+                trailing: mode == selected
+                    ? const Icon(LucideIcons.check)
+                    : null,
+                onTap: () => Navigator.of(context).pop(mode),
+              ),
+            ),
+      ],
+    );
+    if (mounted && picked != null && picked != selected) {
+      _changeReadingMode(picked, asDefault: asDefault);
+    }
+  }
+
+  Future<void> _showReadingSettings() async {
+    await _readingModesReady;
+    if (!mounted) return;
+    final pickDefault = await showHomeSheet<bool>(
+      context: context,
+      title: '阅读设置',
+      children: [
+        if (ReaderDevice.supportsOrientation)
+          StatefulBuilder(
+            builder: (context, refresh) => SwitchListTile(
+              key: const ValueKey('reader-auto-rotate'),
+              title: const Text('自动旋转'),
+              value: _menuSettings?.autoRotate ?? true,
+              onChanged: (enabled) async {
+                final settings = (_menuSettings ?? const ReaderMenuSettings())
+                    .withAutoRotate(enabled);
+                refresh(() => _menuSettings = settings);
+                _syncOrientation();
+                try {
+                  await settings.save();
+                } catch (error) {
+                  if (context.mounted) {
+                    ScaffoldMessenger.of(
+                      context,
+                    ).showSnackBar(SnackBar(content: Text('阅读设置保存失败：$error')));
+                  }
+                }
+              },
+            ),
+          ),
+        Builder(
+          builder: (context) => ListTile(
+            title: const Text('默认阅读模式'),
+            subtitle: Text(_defaultMode.label),
+            trailing: const Icon(LucideIcons.chevron_right),
+            onTap: () => Navigator.of(context).pop(true),
+          ),
+        ),
+      ],
+    );
+    if (mounted && pickDefault == true) await _showModePicker(asDefault: true);
+  }
+
   Widget _buildBody(HomePalette palette, bool empty) {
     if (_loading) {
       return Center(child: CircularProgressIndicator(color: palette.ink));
@@ -78,19 +160,56 @@ extension _ComicReaderBuild on _ComicReaderPageState {
     if (_error != null) {
       return _errorView(canRetry: !empty);
     }
-    return ComicReaderViewport(
-      images: _images,
-      generation: _loadGeneration,
-      pagedMode: _pagedMode,
-      pageController: _pageController,
-      ensurePageController: _ensurePageController,
-      scrollController: _scroll,
-      layoutFor: _layoutFor,
-      onPageChanged: _onPageChanged,
-      onImageReady: _updateImageSizeForGeneration,
-      onImageFailed: _imageFailedForGeneration,
-      onOpenImage: _showImage,
-      providerFactory: widget.imageProviderFactory,
+    final generation = _loadGeneration;
+    return ValueListenableBuilder<int>(
+      valueListenable: _stripRevision,
+      builder: (context, revision, _) => ComicReaderViewport(
+        images: _images,
+        generation: generation,
+        mode: _readingMode,
+        ensurePageController: _ensurePageController,
+        scrollController: _scroll,
+        layoutFor: _layoutFor,
+        takeLayoutCorrection: _takeLayoutCorrection,
+        hasLayoutCorrection: () => _previousLayout != null,
+        onPageChanged: _onPageChanged,
+        onImageReady: (index, width, height) =>
+            _updateImageSize(generation, index, width, height),
+        onImageFailed: (index) => _imageFailed(generation, index),
+        onOpenImage: _showImage,
+        pageNumberAt: _pageNumberAt,
+        chapterTail:
+            _hasFollowingChapter &&
+                (_pagedMode ||
+                    _nextImageRequest != null ||
+                    _nextChapterError != null)
+            ? _buildChapterTail(palette)
+            : null,
+        providerFactory: widget.imageProviderFactory,
+      ),
+    );
+  }
+
+  Widget _buildChapterTail(HomePalette palette) {
+    final error = _nextChapterError;
+    return Center(
+      child: SingleChildScrollView(
+        primary: false,
+        padding: const EdgeInsets.all(16),
+        child: error == null
+            ? Text('正在加载下一章…', style: TextStyle(color: palette.muted))
+            : Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text('下一章加载失败', style: TextStyle(color: palette.ink)),
+                  Text(error, textAlign: TextAlign.center),
+                  TextButton(
+                    onPressed: () => unawaited(_joinNextChapter(retry: true)),
+                    child: const Text('重试下一章'),
+                  ),
+                ],
+              ),
+      ),
     );
   }
 

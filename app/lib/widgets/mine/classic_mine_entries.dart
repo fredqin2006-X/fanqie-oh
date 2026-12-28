@@ -4,16 +4,16 @@ import 'package:flutter/material.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 
 import '../../pages/about_page.dart';
-import '../../pages/cached_books_page.dart';
-import '../../pages/cached_dramas_page.dart';
+import '../../pages/cached_library_page.dart';
 import '../../pages/library_backup_page.dart';
+import '../../pages/rss_subscriptions_page.dart';
 import '../home/home_design.dart';
 import '../home/home_shelf.dart';
-import '../home/home_sheet.dart';
+import '../settings/settings_widgets.dart';
 
-/// 手机「我的」的两个主要工具入口。
+/// 手机「我的」的主要工具入口。
 ///
-/// 复用桌面入口相同的路由与缓存分流（小说 / 短剧两套存储仍先弹层选择）。
+/// 复用桌面入口相同的路由，进入统一离线缓存清单。
 class ClassicMinePrimaryTools extends StatelessWidget {
   const ClassicMinePrimaryTools({super.key});
 
@@ -21,83 +21,42 @@ class ClassicMinePrimaryTools extends StatelessWidget {
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
     return Padding(
-      padding: const EdgeInsets.fromLTRB(
-        homeGutter,
-        homeSectionGap,
-        homeGutter,
-        0,
-      ),
-      child: DecoratedBox(
-        decoration: BoxDecoration(
-          border: Border.all(color: palette.line, width: 0.8),
-          borderRadius: BorderRadius.circular(12),
-        ),
-        child: Row(
-          children: [
-            Expanded(
-              child: _PrimaryTool(
+      padding: const EdgeInsets.fromLTRB(homeGutter, 18, homeGutter, 0),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(left: 5, bottom: 8),
+            child: Text(
+              '常用工具',
+              style: TextStyle(
+                color: palette.muted,
+                fontSize: 13,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          ),
+          SettingsGroupCard(
+            indent: 16,
+            children: [
+              ClassicMineEntryRow(
                 icon: LucideIcons.hard_drive_download,
                 label: '离线缓存',
                 onTap: () => _showCacheChoices(context),
               ),
-            ),
-            Container(width: 0.8, height: 24, color: palette.line),
-            Expanded(
-              child: _PrimaryTool(
+              ClassicMineEntryRow(
                 icon: LucideIcons.archive_restore,
                 label: '备份与导入',
                 onTap: () => _push(context, const LibraryBackupPage()),
               ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-/// 半格工具：最小 56dp 触控高度，文案在格内折行以免横向溢出。
-class _PrimaryTool extends StatelessWidget {
-  final IconData icon;
-  final String label;
-  final VoidCallback onTap;
-
-  const _PrimaryTool({
-    required this.icon,
-    required this.label,
-    required this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final palette = HomePalette.of(context);
-    return HomePressable(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(12),
-      semanticLabel: label,
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(minHeight: 56),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Icon(icon, size: 18, color: palette.ink),
-              const SizedBox(width: 8),
-              Flexible(
-                child: Text(
-                  label,
-                  textAlign: TextAlign.center,
-                  style: TextStyle(
-                    fontSize: 14,
-                    height: 1.3,
-                    color: palette.ink,
-                  ),
-                ),
+              ClassicMineEntryRow(
+                icon: LucideIcons.rss,
+                label: 'RSS 订阅',
+                onTap: () => _push(context, const RssSubscriptionsPage()),
               ),
             ],
           ),
-        ),
+        ],
       ),
     );
   }
@@ -105,7 +64,7 @@ class _PrimaryTool extends StatelessWidget {
 
 /// 我的 页底部的入口列表。应用设置在标题栏齿轮。
 ///
-/// [showTools] 为 false 时只留「关于」，供手机把两个工具提到摘要下方。
+/// 手机把常用工具提到历史记录下方，这里只留「关于」。
 class ClassicMineEntries extends StatelessWidget {
   final bool showTools;
 
@@ -120,6 +79,11 @@ class ClassicMineEntries extends StatelessWidget {
         children: [
           Divider(height: 1, thickness: 0.6, color: palette.line),
           if (showTools) ...[
+            ClassicMineEntryRow(
+              icon: LucideIcons.rss,
+              label: 'RSS 订阅',
+              onTap: () => _push(context, const RssSubscriptionsPage()),
+            ),
             ClassicMineEntryRow(
               icon: LucideIcons.hard_drive_download,
               label: '离线缓存',
@@ -145,33 +109,8 @@ class ClassicMineEntries extends StatelessWidget {
 void _push(BuildContext context, Widget page) =>
     Navigator.push(context, MaterialPageRoute<void>(builder: (_) => page));
 
-/// 小说离线缓存和短剧离线缓存是两套存储，各自有管理页；这里只做分流。
-Future<void> _showCacheChoices(BuildContext context) async {
-  await showHomeSheet<void>(
-    context: context,
-    title: '离线缓存',
-    contentPadding: EdgeInsets.zero,
-    children: [
-      ClassicMineEntryRow(
-        icon: LucideIcons.book_open,
-        label: '小说离线缓存',
-        onTap: () {
-          Navigator.pop(context);
-          _push(context, const CachedBooksPage());
-        },
-      ),
-      ClassicMineEntryRow(
-        icon: LucideIcons.clapperboard,
-        label: '短剧离线缓存',
-        onTap: () {
-          Navigator.pop(context);
-          _push(context, const CachedDramasPage());
-        },
-      ),
-      const SizedBox(height: 8),
-    ],
-  );
-}
+void _showCacheChoices(BuildContext context) =>
+    _push(context, const CachedLibraryPage());
 
 class ClassicMineEntryRow extends StatelessWidget {
   final IconData icon;
@@ -193,18 +132,19 @@ class ClassicMineEntryRow extends StatelessWidget {
       borderRadius: BorderRadius.zero,
       semanticLabel: label,
       child: ConstrainedBox(
-        constraints: const BoxConstraints(minHeight: 52),
+        constraints: const BoxConstraints(minHeight: 48),
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: homeGutter),
           child: Row(
             children: [
-              Icon(icon, size: 19, color: palette.ink),
+              Icon(icon, size: 18, color: palette.muted),
               const SizedBox(width: 14),
               Expanded(
                 child: Text(
                   label,
                   style: TextStyle(
                     fontSize: 15,
+                    fontWeight: FontWeight.w500,
                     height: 1.3,
                     color: palette.ink,
                   ),

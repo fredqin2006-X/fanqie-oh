@@ -79,7 +79,7 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    await tester.tap(find.byKey(const Key('cached_book_export_book-1')));
+    await _beginExport(tester, const Key('cached_book_export_book-1'));
     await tester.pumpAndSettle();
 
     expect(sink.calls.single.fileName, '测试书.txt');
@@ -118,7 +118,7 @@ void main() {
     await tester.pumpAndSettle();
 
     final exportButton = find.byKey(const Key('cached_book_export_book-1'));
-    await tester.tap(exportButton);
+    await _beginExport(tester, const Key('cached_book_export_book-1'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 20));
 
@@ -154,7 +154,7 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    await tester.tap(find.byKey(const Key('cached_book_export_book-1')));
+    await _beginExport(tester, const Key('cached_book_export_book-1'));
     await tester.pumpAndSettle();
 
     expect(sink.calls, isEmpty);
@@ -182,7 +182,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(ClassicFeaturePage), findsOneWidget);
 
-    await tester.tap(find.byKey(const Key('cached_book_export_book-1')));
+    await _beginExport(tester, const Key('cached_book_export_book-1'));
     await tester.pumpAndSettle();
 
     expect(sink.calls.single.fileName, '测试书.txt');
@@ -215,7 +215,7 @@ void main() {
     await tester.pumpAndSettle();
     final state = tester.state(find.byType(CachedBooksPage));
 
-    await tester.tap(find.byKey(const Key('cached_book_export_book-1')));
+    await _beginExport(tester, const Key('cached_book_export_book-1'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 20));
     expect(find.text('导出 1/2 章'), findsOneWidget);
@@ -284,7 +284,7 @@ void main() {
     final pageState = tester.state(find.byType(CachedBooksPage));
     final anchor = _firstVisibleExportBook(tester, list);
     expect(anchor, isNotNull);
-    await tester.tap(find.byKey(Key('cached_book_export_${anchor!.id}')));
+    await _beginExport(tester, Key('cached_book_export_${anchor!.id}'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 20));
     expect(directoryCalls, 1);
@@ -311,6 +311,13 @@ void main() {
     await tester.pumpAndSettle();
     expect(sink.calls, isEmpty);
   });
+}
+
+Future<void> _beginExport(WidgetTester tester, Key exportButton) async {
+  await tester.tap(find.byKey(exportButton));
+  await tester.pumpAndSettle();
+  await tester.tap(find.byKey(const ValueKey('txt-export-confirm')));
+  await tester.pump();
 }
 
 ({String id, double offset})? _firstVisibleExportBook(

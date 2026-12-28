@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import 'drama_orientation_row.dart';
+
 // Note: 官方分支、档位动画和关闭边界见
 // .agents/notes/implemented/feature/2026-09-26-playlet-more-panel.md
 /// 短剧「视频设置」的深色 V2 形态（底部 sheet）。
@@ -175,6 +177,7 @@ class _PlayletMorePanelState extends State<PlayletMorePanel> {
                           color: Colors.white,
                         ),
                       ),
+                    const DramaOrientationRow(dark: true),
                     // aae.xml 底部整行「取消」按钮（@string/biu，16sp 居中、
                     // 上下 16dip），点击仅关闭面板。
                     Semantics(

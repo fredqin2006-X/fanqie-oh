@@ -56,22 +56,25 @@ class ShelfPerformanceScope extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final eink = einkModeNotifier.value;
-    final effectiveShelf3d = shelf3d && !eink;
-    final reduce = reduceMotion ?? MediaQuery.disableAnimationsOf(context);
-    final preferences = preferencesFor(
-      PerformanceScope.of(context),
-      shelf3d: effectiveShelf3d,
-    );
-    return PerformanceScope(
-      preferences: preferences,
-      explicitReduceMotion: reduce,
-      child: MediaQuery(
-        data: MediaQuery.of(
-          context,
-        ).copyWith(disableAnimations: reduce || eink),
-        child: child,
-      ),
+    return ValueListenableBuilder<bool>(
+      valueListenable: einkModeNotifier,
+      child: child,
+      builder: (context, eink, content) {
+        final effectiveShelf3d = shelf3d && !eink;
+        final reduce = reduceMotion ?? MediaQuery.disableAnimationsOf(context);
+        final preferences = preferencesFor(
+          PerformanceScope.of(context),
+          shelf3d: effectiveShelf3d,
+        );
+        return PerformanceScope(
+          preferences: preferences,
+          explicitReduceMotion: reduce,
+          child: EffectMediaQuery(
+            disableAnimations: reduce || eink,
+            child: content!,
+          ),
+        );
+      },
     );
   }
 }

@@ -8,6 +8,7 @@ import '../services/api_client.dart';
 import '../services/app_log.dart';
 import '../services/frame_stats.dart';
 import '../services/backend_transport.dart';
+import '../services/drama_feature_preferences.dart';
 import '../services/home_feed_cache.dart';
 import '../services/home_page_affinity.dart';
 import '../services/user_facing_error.dart';
@@ -31,6 +32,57 @@ typedef HomepageLoaderWithIndex =
 typedef SearchTabsLoader =
     Future<List<SearchTab>> Function(String query, {int page});
 typedef CategorySearchLoader = Future<List<SearchTab>> Function({int offset});
+
+enum HomeLoadStage { initial, append }
+
+/// One tab's request and continuation state. A failure keeps its retry target
+/// with the message instead of masquerading as an exhausted cursor.
+sealed class HomePagination {
+  const HomePagination();
+
+  bool get isLoading => switch (this) {
+    HomePaginationLoading(stage: HomeLoadStage.initial) => true,
+    _ => false,
+  };
+
+  bool get isLoadMore => switch (this) {
+    HomePaginationLoading(stage: HomeLoadStage.append) => true,
+    _ => false,
+  };
+
+  bool get hasMore => switch (this) {
+    HomePaginationReady() || HomePaginationLoading() => true,
+    HomePaginationFailed() || HomePaginationExhausted() => false,
+  };
+
+  String? get error => switch (this) {
+    HomePaginationFailed(:final message) => message,
+    HomePaginationReady() ||
+    HomePaginationLoading() ||
+    HomePaginationExhausted() => null,
+  };
+}
+
+final class HomePaginationReady extends HomePagination {
+  const HomePaginationReady();
+}
+
+final class HomePaginationLoading extends HomePagination {
+  const HomePaginationLoading(this.stage);
+
+  final HomeLoadStage stage;
+}
+
+final class HomePaginationFailed extends HomePagination {
+  const HomePaginationFailed(this.message, {required this.stage});
+
+  final String message;
+  final HomeLoadStage stage;
+}
+
+final class HomePaginationExhausted extends HomePagination {
+  const HomePaginationExhausted();
+}
 
 /// Immutable view-model of the home recommendation feed.
 class HomeState {
@@ -57,10 +109,12 @@ class HomeState {
   /// 的本地兜底表。
   final List<HomeTabItem> tabs;
 
-  final bool isLoading;
-  final bool isLoadMore;
-  final bool hasMore;
-  final String? error;
+  final HomePagination pagination;
+
+  bool get isLoading => pagination.isLoading;
+  bool get isLoadMore => pagination.isLoadMore;
+  bool get hasMore => pagination.hasMore;
+  String? get error => pagination.error;
 
   const HomeState({
     this.items = const [],
@@ -68,10 +122,7 @@ class HomeState {
     this.cellsTabIndex,
     this.tabs = const [],
     this.tabIndex = 0,
-    this.isLoading = false,
-    this.isLoadMore = false,
-    this.hasMore = true,
-    this.error,
+    this.pagination = const HomePaginationReady(),
   });
 
   HomeState copyWith({
@@ -81,11 +132,7 @@ class HomeState {
     bool clearCellsTabIndex = false,
     List<HomeTabItem>? tabs,
     int? tabIndex,
-    bool? isLoading,
-    bool? isLoadMore,
-    bool? hasMore,
-    String? error,
-    bool clearError = false,
+    HomePagination? pagination,
   }) {
     return HomeState(
       items: items ?? this.items,
@@ -96,10 +143,7 @@ class HomeState {
           : (cellsTabIndex ?? this.cellsTabIndex),
       tabs: tabs ?? this.tabs,
       tabIndex: tabIndex ?? this.tabIndex,
-      isLoading: isLoading ?? this.isLoading,
-      isLoadMore: isLoadMore ?? this.isLoadMore,
-      hasMore: hasMore ?? this.hasMore,
-      error: clearError ? null : (error ?? this.error),
+      pagination: pagination ?? this.pagination,
     );
   }
 }
@@ -129,7 +173,8 @@ class _TabFeed {
   bool audioSearchExhausted = false;
   final Set<String> seen = {};
   bool recommendExhausted = false;
-  bool hasMore = true;
+  HomePagination pagination = const HomePaginationReady();
+  bool get hasMore => pagination.hasMore;
   bool loaded = false;
 
   /// 上一次 load 的响应没落地（被切分类取消、或页面已换）：列表里可能是
@@ -163,7 +208,7 @@ class _TabFeed {
     audioSearchExhausted = false;
     seen.clear();
     recommendExhausted = false;
-    hasMore = true;
+    pagination = const HomePaginationReady();
     loaded = false;
     stale = false;
     // A cancelled load must not leave its resume intent behind; lastVid is
@@ -246,7 +291,14 @@ class _Attempt<T> {
 
   const _Attempt.value(T this.value) : error = null;
   const _Attempt.error(this.error) : value = null;
+  const _Attempt.skipped() : value = null, error = null;
 }
+
+// 隐藏时不发起独立的视频请求。跳过不算成功，也不推进翻页游标。
+Future<_Attempt<T>> _attemptDrama<T>(Future<T> Function() load) =>
+    DramaFeaturePreferences.visible
+    ? _attempt(load())
+    : Future.value(_Attempt<T>.skipped());
 
 Future<_Attempt<T>> _attempt<T>(Future<T> future) async {
   try {
@@ -299,7 +351,14 @@ class HomeNotifier extends Notifier<HomeState> {
     // shows the same feed under 「推荐」 (用户截图与 ap3.xml 的兜底名都如此).
     '视频': 'video',
   };
-  static const tabTypes = {'小说': 2, '短剧': 8, '漫剧': 24, '听书': 5, '视频': 16};
+  static const tabTypes = {
+    '小说': 2,
+    '短剧': 8,
+    '漫剧': 24,
+    '漫画': 9,
+    '听书': 5,
+    '视频': 16,
+  };
 
   /// 服务端 `tab_type`（官方 `BookstoreTabType`）→ 卡片种类。
   ///
@@ -413,6 +472,11 @@ class HomeNotifier extends Notifier<HomeState> {
   /// `tab_type=16` plays inline; the 8/4 video categories render grids.
   final bool resumeVideoFeed;
 
+  /// Keep mixed-feed manju cards typed as manju so a caller can route them to
+  /// the matching directory/player flow. The standard short-drama feed keeps
+  /// its existing normalization by default.
+  final bool keepManjuInVideoFeed;
+
   HomeNotifier({
     /// 只关心 `tabType` 的加载器（测试注入点）。给了它就不再看下标，所以
     /// 这里在构造期直接把它适配成带下标的形状。
@@ -428,6 +492,7 @@ class HomeNotifier extends Notifier<HomeState> {
     this.initialTabIndex = 0,
     this.usesLocalTabs = false,
     this.resumeVideoFeed = false,
+    this.keepManjuInVideoFeed = false,
   }) : _feedCache = feedCache ?? HomeFeedCache.instance,
        // 注入的 loader 只认 `tabType`；生产路径要额外带上顶栏下标，所以
        // 缺省时直接用带下标的那个（见 [HomepageLoaderWithIndex]）；注入的
@@ -531,6 +596,19 @@ class HomeNotifier extends Notifier<HomeState> {
 
   _TabFeed _feedFor(int tabIndex) => _feeds.putIfAbsent(tabIndex, _TabFeed.new);
 
+  /// A cancelled request no longer owns a loading state. First pages must be
+  /// fetched again; an interrupted append keeps its already-published cursor.
+  void _cancelCurrentLoad() {
+    final feed = _feeds[state.tabIndex];
+    if (feed != null) {
+      if (feed.pagination case HomePaginationLoading(:final stage)) {
+        if (stage == HomeLoadStage.initial) feed.stale = true;
+        feed.pagination = const HomePaginationReady();
+      }
+    }
+    _activeRequest?.cancel();
+  }
+
   /// Reloads the selected tab from page one.
   ///
   /// A manual refresh (pull-to-refresh, error retry) always replaces the list
@@ -552,6 +630,17 @@ class HomeNotifier extends Notifier<HomeState> {
     // Stale-while-revalidate: show the last rendered cards while the network
     // refresh runs. Cursors stay reset; grids replace page one, while videos
     // may append it after the resumed card.
+    // 启动闸门已不等可选缓存：预热在途时先等它结束再读快照，保持冷启动
+    // 仍先展示缓存页，而不是被骨架/网络结果抢跑。
+    final pendingWarmUp = _feedCache?.pendingWarmUp;
+    if (pendingWarmUp != null) {
+      await pendingWarmUp;
+      if (!ref.mounted ||
+          generation != _generation ||
+          state.tabIndex != tabIndex) {
+        return;
+      }
+    }
     final snapshot = manualRefresh ? null : _feedCache?.load(tabIndex);
     if (snapshot != null) {
       final resumeIndex = !canResume || snapshot.lastVid == null
@@ -591,16 +680,16 @@ class HomeNotifier extends Notifier<HomeState> {
         // — a flash of a different layout on every cold start. Older
         // snapshots have no cells and keep that previous behaviour.
         feed.cells = snapshot.cells;
+        // 旧快照只保留了区块结构，没有给扁平卡片标记来源。
+        feed.items = _markDramaCards(feed.items, snapshot.cells);
       }
     }
+    feed.pagination = const HomePaginationLoading(HomeLoadStage.initial);
     state = state.copyWith(
       items: feed.items,
       cells: feed.cellsForView(),
       cellsTabIndex: tabIndex,
-      isLoading: true,
-      isLoadMore: false,
-      hasMore: true,
-      clearError: true,
+      pagination: feed.pagination,
     );
 
     _activeRequest?.cancel();
@@ -614,8 +703,8 @@ class HomeNotifier extends Notifier<HomeState> {
       if (!ref.mounted ||
           generation != _generation ||
           state.tabIndex != tabIndex) {
-        // 响应没落地：列表里可能只剩快照种子，下次进入要回源。
-        feed.stale = true;
+        // Tab cancellation marks stale synchronously. A superseded request
+        // must not change the state now owned by a newer load of this feed.
         return;
       }
       final resume = feed.resumedVid != null;
@@ -628,9 +717,7 @@ class HomeNotifier extends Notifier<HomeState> {
         cells: feed.cellsForView(),
         cellsTabIndex: tabIndex,
         tabs: feed.tabs,
-        isLoading: false,
-        isLoadMore: false,
-        hasMore: feed.hasMore,
+        pagination: feed.pagination,
       );
       // 播放视频页在滑动前可能还没有上报 lastVid，保存时用首卡兜底；其他
       // 网格不写续播点。当前页立即落盘，但不能取消其他 tab 的待保存位置。
@@ -650,20 +737,22 @@ class HomeNotifier extends Notifier<HomeState> {
       if (!ref.mounted ||
           generation != _generation ||
           state.tabIndex != tabIndex) {
-        feed.stale = true;
         return;
       }
       // 请求失败也是「没落地」：下次进入要重试，而不是拿着快照当已加载。
+      AppLog.w(
+        'home',
+        '首页加载失败 tab=$tabIndex type=${error.runtimeType} '
+            'code=${error is ApiException ? error.upstreamCode : null}',
+      );
       feed.stale = true;
-      feed.hasMore = false;
+      feed.pagination = HomePaginationFailed(
+        userFacingError(error),
+        stage: HomeLoadStage.initial,
+      );
       // The seeded snapshot (or nothing, on a cold start) stays on screen;
       // the error surface only takes over when there is nothing to show.
-      state = state.copyWith(
-        error: userFacingError(error),
-        isLoading: false,
-        isLoadMore: false,
-        hasMore: false,
-      );
+      state = state.copyWith(pagination: feed.pagination);
     }
   }
 
@@ -681,7 +770,7 @@ class HomeNotifier extends Notifier<HomeState> {
     // 上游据此知道用户是从哪个分类过来的。
     _lastTabIndex = state.tabIndex;
     ++_generation;
-    _activeRequest?.cancel();
+    _cancelCurrentLoad();
     final cached = _feeds[index];
     state = state.copyWith(
       tabIndex: index,
@@ -694,12 +783,9 @@ class HomeNotifier extends Notifier<HomeState> {
       cellsTabIndex: cached == null ? null : index,
       clearCellsTabIndex: cached == null,
       tabs: state.tabs,
-      isLoading: false,
-      isLoadMore: false,
-      hasMore: identityOf(index).kind == 'ugc'
-          ? false
-          : cached?.hasMore ?? true,
-      clearError: true,
+      pagination: identityOf(index).kind == 'ugc'
+          ? const HomePaginationExhausted()
+          : cached?.pagination ?? const HomePaginationReady(),
     );
     if (identityOf(index).kind == 'ugc') {
       return;
@@ -731,7 +817,8 @@ class HomeNotifier extends Notifier<HomeState> {
     final tabIndex = state.tabIndex;
     final generation = _generation;
     final feed = _feedFor(tabIndex);
-    state = state.copyWith(isLoadMore: true, clearError: true);
+    feed.pagination = const HomePaginationLoading(HomeLoadStage.append);
+    state = state.copyWith(pagination: feed.pagination);
 
     _activeRequest?.cancel();
     final request = _activeRequest = BackendRequest();
@@ -751,8 +838,7 @@ class HomeNotifier extends Notifier<HomeState> {
         items: feed.items,
         cells: feed.cellsForView(),
         cellsTabIndex: tabIndex,
-        isLoadMore: false,
-        hasMore: feed.hasMore,
+        pagination: feed.pagination,
       );
       AppLog.d(
         'home',
@@ -770,26 +856,31 @@ class HomeNotifier extends Notifier<HomeState> {
       // Stop automatic bottom-of-grid retry loops; the error reaches the
       // stream footer's retry state (hasMore alone would read as 「已显示全部
       // 内容」, which lies about a failed page). Pull-to-refresh resets both.
-      feed.hasMore = false;
-      state = state.copyWith(
-        error: userFacingError(error),
-        isLoadMore: false,
-        hasMore: false,
+      feed.pagination = HomePaginationFailed(
+        userFacingError(error),
+        stage: HomeLoadStage.append,
       );
+      state = state.copyWith(pagination: feed.pagination);
     }
   }
 
   /// 重试上一页失败的追加。
   ///
-  /// [loadMore] 失败时会把 `feed.hasMore` 与 `state.hasMore` 一起置 false（免得
-  /// 滚动到底反复自动重试）。流尾的「加载失败，点击重试」是用户的显式动作，
-  /// 必须先把游标恢复，否则 [loadMore] 会以「没有下一页」直接返回，按钮成了
-  /// 摆设。
+  /// Failed pages block automatic loading until this explicit retry. First-page
+  /// failures (including cached content shown during refresh) restart page one.
   Future<void> retryLoadMore() async {
     if (identityOf(state.tabIndex).kind == 'ugc') return;
-    if (state.isLoading || state.isLoadMore) return;
-    _feedFor(state.tabIndex).hasMore = true;
-    state = state.copyWith(hasMore: true, clearError: true);
+    final feed = _feedFor(state.tabIndex);
+    if (feed.pagination case HomePaginationFailed(:final stage)) {
+      if (stage == HomeLoadStage.initial) {
+        await load(manualRefresh: true);
+        return;
+      }
+    } else {
+      return;
+    }
+    feed.pagination = const HomePaginationReady();
+    state = state.copyWith(pagination: feed.pagination);
     await loadMore();
   }
 
@@ -859,6 +950,8 @@ class HomeNotifier extends Notifier<HomeState> {
     if (name == '全部') return _loadAllInitial();
 
     final kind = identity.kind;
+    if (kind == 'audio') return _loadAudioInitial(identity.tabType);
+
     final tabType = identity.tabType;
     // 搜索兜底的关键词：推荐流（`tab_type=2`）本身就是小说推荐，拿「推荐」
     // 去搜既不是有效书名也匹配不到搜索结果的 tab；用「小说」才能命中。
@@ -880,7 +973,10 @@ class HomeNotifier extends Notifier<HomeState> {
 
           sessionId = page.sessionId ?? sessionId;
           checkedPages++;
-          final items = _forceKind(page.items, kind);
+          final items = _forceKind(
+            _markDramaCards(page.items, page.cells),
+            kind,
+          );
           final nextOffset = page.nextOffset;
           final canAdvance = nextOffset != null && nextOffset > requestOffset;
           // 准入条件必须包含 cells：官方书城区块（`tab_type=2`）的书全嵌在
@@ -892,7 +988,9 @@ class HomeNotifier extends Notifier<HomeState> {
           if (!hasPayload) break;
 
           final filteredEmpty =
-              kind == 'video' && usesLocalTabs && items.isEmpty;
+              usesLocalTabs &&
+              (kind == 'video' || kind == 'manga') &&
+              items.isEmpty;
           if (filteredEmpty &&
               canAdvance &&
               checkedPages < _maxFilteredVideoPages) {
@@ -928,7 +1026,44 @@ class HomeNotifier extends Notifier<HomeState> {
     return _initialFromSearch(searchName, kind, loaderFailure);
   }
 
-  /// 分类首页的搜索兜底（流不可用 / 回答的是别的分类时走这里）。
+  /// 听书首屏只走分类流（`tab_type=5` 的 `cell/change` / series-feed）。
+  ///
+  /// 请求失败、上游回答的是别的分类、或这一页没有可用卡片时直接抛错，由
+  /// `load()` 落成首屏错误态并给出重试入口；不再调用听书搜索接口兜底。
+  /// 续页由 [_loadAudioNext] 继续走同一分类流的 `next_offset` / `session_id`。
+  Future<_FetchedFeed> _loadAudioInitial(int? tabType) async {
+    if (tabType == null) {
+      throw StateError('听书分类没有可请求的分类流');
+    }
+    final page = await _fetchHomepage(tabType: tabType);
+    if (!_answersTab(page, tabType, 'audio')) {
+      throw StateError('响应不属于 tab_type=$tabType');
+    }
+    final items = _forceKind(page.items, 'audio');
+    if (items.isEmpty) {
+      AppLog.w(
+        'home',
+        '听书首屏分类流没有可用卡片（shows=${describeHomeCells(page.cells)}，'
+            'next=${page.nextOffset}）',
+      );
+      throw StateError('听书分类流未返回内容');
+    }
+    final nextOffset = page.nextOffset;
+    final canAdvance = nextOffset != null && nextOffset > 0;
+    return _FetchedFeed(
+      items: items,
+      cells: page.cells,
+      tabs: page.tabs,
+      nextOffset: canAdvance ? nextOffset : null,
+      sessionId: page.sessionId,
+      searchPage: 0,
+      recommendExhausted: !canAdvance,
+      hasMore: canAdvance,
+    );
+  }
+
+  /// 分类首页的搜索兜底（流不可用 / 回答的是别的分类时走这里；听书除外，
+  /// 见 [_loadAudioInitial]）。
   ///
   /// [loaderFailure] 是流那边失败的原因；搜索也拿不出东西时把错误透传出去，
   /// 而不是给一张谎报「暂无内容」的空页（流尾重试态靠它）。
@@ -940,15 +1075,8 @@ class HomeNotifier extends Notifier<HomeState> {
     final search = await _searchByType(searchName);
     final items = _searchItems(search, searchName, kind);
     final progress = _searchProgress(search, searchName, items, offset: 0);
-    if (searchName == '听书') {
-      AppLog.d(
-        'home',
-        '听书搜索兜底 offset=0 items=${items.length} '
-            'next=${progress.nextOffset} hasMore=${progress.hasMore}',
-      );
-    }
-    final audioCursorAfterFailure = searchName == '听书' && progress.hasCursor;
-    if (items.isEmpty && loaderFailure != null && !audioCursorAfterFailure) {
+    final cursorAfterFailure = kind == 'manga' && progress.hasCursor;
+    if (items.isEmpty && loaderFailure != null && !cursorAfterFailure) {
       throw loaderFailure;
     }
     return _FetchedFeed(
@@ -1003,8 +1131,8 @@ class HomeNotifier extends Notifier<HomeState> {
     _Attempt<_FetchedFeed> recommendation,
   ) => _assembleAllSources(
     recommendationFuture: Future.value(recommendation),
-    videoFuture: _attempt(_searchLoader('短剧')),
-    manjuFuture: _attempt(_loadAllManju()),
+    videoFuture: _attemptDrama(() => _searchLoader('短剧')),
+    manjuFuture: _loadAllManju(),
     mangaFuture: _attempt(_mangaSearchLoader()),
     audioFuture: _attempt(_requestAudioSearch()),
     previous: null,
@@ -1146,12 +1274,14 @@ class HomeNotifier extends Notifier<HomeState> {
   /// to that stream's cards, while search cells carry mostly uncoloured genre
   /// labels. The stream has no page cursor, so search still serves the pages
   /// after the first.
-  Future<_AllManjuGroup> _loadAllManju() async {
+  Future<_Attempt<_AllManjuGroup>> _loadAllManju() async {
+    if (!DramaFeaturePreferences.visible) return const _Attempt.skipped();
     try {
       final page = await _fetchHomepage(tabType: tabTypes['漫剧']!);
+      if (!DramaFeaturePreferences.visible) return const _Attempt.skipped();
       final items = _forceKind(page.items, 'manju');
       if (items.isNotEmpty) {
-        return (
+        return _Attempt<_AllManjuGroup>.value((
           items: items,
           // Search has not been consulted yet, so paging starts at its first
           // page and there is still a source to advance to.
@@ -1159,12 +1289,12 @@ class HomeNotifier extends Notifier<HomeState> {
           searchCanAdvance: true,
           searchExhausted: false,
           hasMore: true,
-        );
+        ));
       }
     } catch (_) {
       // Older backends may not expose the stream; fall through to search.
     }
-    return _loadManjuSearch();
+    return _attemptDrama(() => _loadManjuSearch());
   }
 
   /// The manju group served by search alone: the pagination path, and the
@@ -1202,6 +1332,8 @@ class HomeNotifier extends Notifier<HomeState> {
     if (name == '全部') return _loadAllNext(feed);
 
     final kind = identity.kind;
+    if (kind == 'audio') return _loadAudioNext(feed);
+
     final searchName = identity.tabType == 2 ? '小说' : name;
     final tabType = identity.tabType;
     Object? loaderFailure;
@@ -1224,11 +1356,16 @@ class HomeNotifier extends Notifier<HomeState> {
 
           latestSessionId = page.sessionId ?? latestSessionId;
           checkedPages++;
-          final items = _forceKind(page.items, kind);
+          final items = _forceKind(
+            _markDramaCards(page.items, page.cells),
+            kind,
+          );
           final nextOffset = page.nextOffset;
           final canAdvance = nextOffset != null && nextOffset > offset;
           final filteredEmpty =
-              kind == 'video' && usesLocalTabs && items.isEmpty;
+              usesLocalTabs &&
+              (kind == 'video' || kind == 'manga') &&
+              items.isEmpty;
           if (filteredEmpty &&
               canAdvance &&
               checkedPages < _maxFilteredVideoPages) {
@@ -1283,15 +1420,8 @@ class HomeNotifier extends Notifier<HomeState> {
       items,
       offset: searchOffset,
     );
-    if (searchName == '听书') {
-      AppLog.d(
-        'home',
-        '听书搜索兜底 offset=$searchOffset items=${items.length} '
-            'next=${progress.nextOffset} hasMore=${progress.hasMore}',
-      );
-    }
-    final audioCursorAfterFailure = searchName == '听书' && progress.hasCursor;
-    if (items.isEmpty && loaderFailure != null && !audioCursorAfterFailure) {
+    final cursorAfterFailure = kind == 'manga' && progress.hasCursor;
+    if (items.isEmpty && loaderFailure != null && !cursorAfterFailure) {
       throw loaderFailure;
     }
     return _FetchedFeed(
@@ -1306,6 +1436,42 @@ class HomeNotifier extends Notifier<HomeState> {
       searchCanAdvance: progress.hasCursor,
       recommendExhausted: true,
       hasMore: progress.hasMore,
+    );
+  }
+
+  /// 听书续页：继续走 `tab_type=5` 分类流，用 `next_offset` / `session_id`
+  /// 游标，不再调用听书搜索接口。
+  ///
+  /// 请求/归属失败时直接抛错：`loadMore()` 会保留已加载内容并落成流尾重试态，
+  /// `retryLoadMore()` 用同一个 `feed.offset` / `feed.sessionId` 重试，不会
+  /// 退回首屏数据。
+  Future<_FetchedFeed> _loadAudioNext(_TabFeed feed) async {
+    const tabType = 5;
+    final offset = feed.offset;
+    final page = await _fetchHomepage(
+      tabType: tabType,
+      offset: offset,
+      sessionId: feed.sessionId,
+    );
+    if (!_answersTab(page, tabType, 'audio')) {
+      throw StateError('响应不属于 tab_type=$tabType');
+    }
+    final items = _forceKind(page.items, 'audio');
+    final nextOffset = page.nextOffset;
+    final canAdvance = nextOffset != null && nextOffset > offset;
+    AppLog.d(
+      'home',
+      '听书续页 offset=$offset items=${items.length} '
+          'next=${canAdvance ? nextOffset : null} '
+          'session=${page.sessionId ?? feed.sessionId}',
+    );
+    return _FetchedFeed(
+      items: items,
+      nextOffset: canAdvance ? nextOffset : null,
+      sessionId: page.sessionId ?? feed.sessionId,
+      searchPage: feed.searchPage,
+      recommendExhausted: !canAdvance,
+      hasMore: canAdvance,
     );
   }
 
@@ -1325,10 +1491,10 @@ class HomeNotifier extends Notifier<HomeState> {
     final audioOffset = feed.searchOffsets['听书'] ?? 0;
     return _assembleAllSources(
       recommendationFuture: _attempt(_loadNext(1, bookFeed)),
-      videoFuture: _attempt(_searchLoader('短剧', page: videoPage)),
+      videoFuture: _attemptDrama(() => _searchLoader('短剧', page: videoPage)),
       manjuFuture: feed.manjuSearchExhausted
           ? Future.value(const _Attempt<_AllManjuGroup>.value(_emptyManjuGroup))
-          : _attempt(_loadManjuSearch(offset: manjuOffset)),
+          : _attemptDrama(() => _loadManjuSearch(offset: manjuOffset)),
       mangaFuture: feed.mangaSearchExhausted
           ? Future.value(const _Attempt<List<SearchTab>>.value([]))
           : _attempt(_mangaSearchLoader(offset: mangaOffset)),
@@ -1384,7 +1550,9 @@ class HomeNotifier extends Notifier<HomeState> {
       ..mangaSearchExhausted = fetched.mangaSearchExhausted
       ..audioSearchExhausted = fetched.audioSearchExhausted
       ..recommendExhausted = fetched.recommendExhausted
-      ..hasMore = fetched.hasMore
+      ..pagination = fetched.hasMore
+          ? const HomePaginationReady()
+          : const HomePaginationExhausted()
       ..loaded = true;
 
     // If a page contained only duplicates and no source has a known cursor,
@@ -1393,7 +1561,7 @@ class HomeNotifier extends Notifier<HomeState> {
         fresh.isEmpty &&
         fetched.nextOffset == null &&
         !fetched.searchCanAdvance) {
-      feed.hasMore = false;
+      feed.pagination = const HomePaginationExhausted();
     }
   }
 
@@ -1491,7 +1659,43 @@ class HomeNotifier extends Notifier<HomeState> {
     );
   }
 
+  /// 扁平列表和区块分别解析，续页又只保留扁平列表。先记录仅属于视频
+  /// 区块的卡片，避免过滤区块后从兜底网格或追加流中重新露出。
+  List<MediaItem> _markDramaCards(List<MediaItem> items, List<HomeCell> cells) {
+    if (items.isEmpty || cells.isEmpty) return items;
+    final drama = <(String, String)>{};
+    final other = <(String, String)>{};
+    void visit(HomeCell cell, bool parentIsDrama) {
+      final hidden =
+          parentIsDrama || DramaFeaturePreferences.isDramaLabel(cell.name);
+      for (final item in cell.items) {
+        (hidden ? drama : other).add((item.kind, item.id));
+      }
+      for (final child in cell.children) {
+        visit(child, hidden);
+      }
+    }
+
+    for (final cell in cells) {
+      visit(cell, false);
+    }
+    drama.removeAll(other);
+    if (drama.isEmpty) return items;
+    return [
+      for (final item in items)
+        if (!item.fromDramaCell && drama.contains((item.kind, item.id)))
+          item.copyWith(fromDramaCell: true)
+        else
+          item,
+    ];
+  }
+
   List<MediaItem> _forceKind(List<MediaItem> items, String kind) {
+    if (kind == 'manga' && usesLocalTabs) {
+      return items
+          .where((item) => item.kind == 'manga')
+          .toList(growable: false);
+    }
     // copyWith rather than a hand-written rebuild: rebuilding by hand dropped
     // the cover badge (and would drop any future field) on every home tab.
     //
@@ -1507,7 +1711,13 @@ class HomeNotifier extends Notifier<HomeState> {
     if (kind == 'video' && usesLocalTabs) {
       return items
           .where((item) => item.kind == 'video' || item.kind == 'manju')
-          .map((item) => item.copyWith(kind: 'video'))
+          .map(
+            (item) => item.copyWith(
+              kind: keepManjuInVideoFeed && item.kind == 'manju'
+                  ? 'manju'
+                  : 'video',
+            ),
+          )
           .toList(growable: false);
     }
     // 书类分类（推荐/小说/经典…）只看书：上游的小说流里混着短剧、漫画和
@@ -1560,5 +1770,6 @@ final dramaProvider = NotifierProvider<HomeNotifier, HomeState>(
     initialTabIndex: dramaTabIndex,
     usesLocalTabs: true,
     resumeVideoFeed: true,
+    keepManjuInVideoFeed: true,
   ),
 );

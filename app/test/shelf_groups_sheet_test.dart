@@ -8,7 +8,6 @@ import 'package:hive_ce/hive.dart';
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/models/shelf_categories.dart';
 import 'package:fqapp/models/shelf_identity.dart';
-import 'package:fqapp/services/encrypted_hive.dart';
 import 'package:fqapp/services/shelf_group_store.dart';
 import 'package:fqapp/widgets/shelf/shelf_groups_sheet.dart';
 import 'package:fqapp/widgets/wenku/wenku_theme.dart';
@@ -45,7 +44,7 @@ void main() {
     // zone and its write queue belongs to that zone (a queue created in the
     // real zone never completes under FakeAsync).
     await Hive.close();
-    await EncryptedHive.openBox<dynamic>(Hive, ShelfGroupStore.boxName);
+    await Hive.openBox<dynamic>(ShelfGroupStore.boxName);
   });
 
   tearDownAll(() async {
@@ -186,6 +185,20 @@ void main() {
     );
     await openSheet(tester);
     expect(find.text('移至分类'), findsOneWidget);
+    expect(find.textContaining('✓'), findsNothing);
+    final unfiledRow = find.byKey(
+      const ValueKey('shelf-assign-option-_unfiled'),
+    );
+    final unfiledLabel = tester.getRect(
+      find.descendant(of: unfiledRow, matching: find.text('未分类')),
+    );
+    final unfiledCheck = tester.getRect(
+      find.descendant(
+        of: unfiledRow,
+        matching: find.byIcon(CupertinoIcons.check_mark),
+      ),
+    );
+    expect(unfiledCheck.left, greaterThan(unfiledLabel.right));
 
     await tester.tap(find.text('想读'));
     await settleSheet(tester);

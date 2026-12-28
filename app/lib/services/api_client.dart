@@ -18,10 +18,14 @@ import '../models/channel_tab.dart';
 import '../models/chapter_media.dart';
 import '../models/chapter_summary.dart';
 import '../models/comment_reply.dart';
+import '../models/comment_user_config.dart';
 import '../models/media_item.dart';
 import '../models/media_id.dart';
 import '../models/playlet_comment.dart';
 import '../models/rank.dart';
+import '../models/real_drama_feed.dart';
+import '../models/reader_strategy.dart';
+import '../models/reading_recommendation.dart';
 import '../models/related_series.dart';
 import '../models/reader_video_match.dart';
 import '../models/category_front.dart';
@@ -29,6 +33,7 @@ import '../models/search_discovery.dart';
 import '../models/series_detail.dart';
 import '../models/ugc_story.dart';
 import 'app_log.dart';
+import 'audio_tone_catalog.dart';
 import 'api_response_decoder.dart';
 import 'backend_service.dart';
 import 'backend_transport.dart';
@@ -87,6 +92,7 @@ class ApiClient {
     int bookType = 0,
     List<String> bookIds = const [],
     String? folderId,
+    int? count,
   }) async {
     final response = await _get(
       '$_base/api/v1/account/fanqie/library',
@@ -101,6 +107,7 @@ class ApiClient {
             'book_type': bookType,
             'book_ids': bookIds,
             'folder_id': ?folderId,
+            'count': ?count,
           }),
         ),
       ),
@@ -117,36 +124,10 @@ class ApiClient {
         ),
       );
 
-  /// Read-only upstream operation. POST keeps the temporary login cookie out
-  /// of URLs; the Rust adapter only permits the fixed upstream history GET.
-  Future<Map<String, dynamic>> fanqieHistoryPage({
-    required String cookie,
-    required int offset,
-    required int lastMinReadTimestampMs,
-    required bool firstLoad,
-    String? deviceId,
-  }) async {
-    final response = await _get(
-      '$_base/api/v1/account/fanqie/history',
-      method: 'POST',
-      body: Uint8List.fromList(
-        utf8.encode(
-          jsonEncode({
-            'cookie': cookie,
-            'offset': offset,
-            'last_min_read_timestamp_ms': lastMinReadTimestampMs,
-            'is_first_load': firstLoad,
-            'device_id': ?deviceId,
-          }),
-        ),
-      ),
-    );
-    return _decodeAsync(response);
-  }
-
   /// Per-instance gate: coalescing must not reach across test instances, and
   /// a restarted backend service gets a fresh flight table.
   final RequestGate _gate = RequestGate();
+  bool _portableSearchStarted = false;
 
   /// Zone key carrying the [BackendRequest] a call belongs to.
   static final Object _requestZoneKey = Object();
@@ -211,7 +192,7 @@ class ApiClient {
 
   /// Converts a backend-relative resource (`/src/foo.mp4`) into a URL the
   /// Flutter networking plugins can consume. JSON API paths stay untouched.
-  String absoluteUrl(String value) {
+  String absoluteUrl(String value, {String? resourceBase}) {
     final raw = value.trim();
     if (raw.isEmpty) return raw;
     final parsed = Uri.tryParse(raw);
@@ -222,7 +203,7 @@ class ApiClient {
       }
       return raw;
     }
-    return resolveBackendResource(_resourceBase, raw);
+    return resolveBackendResource(resourceBase ?? _resourceBase, raw);
   }
 
   /// Decodes and envelope-checks a response body.
@@ -252,6 +233,20 @@ class ApiClient {
     String method = 'GET',
     Uint8List? body,
     PlaybackPurpose? playbackPurpose,
+  }) async => (await _sendWithMeta(
+    url,
+    timeout: timeout,
+    method: method,
+    body: body,
+    playbackPurpose: playbackPurpose,
+  )).response;
+
+  Future<_TransportResult> _sendWithMeta(
+    String url, {
+    Duration? timeout,
+    String method = 'GET',
+    Uint8List? body,
+    PlaybackPurpose? playbackPurpose,
   }) {
     // The transport owns the deadline: cancelling drops the in-flight Rust
     // dispatch (and therefore the upstream request, its retry backoff and any
@@ -269,7 +264,7 @@ class ApiClient {
     final watch = Stopwatch()..start();
     Duration? queueTime;
     final future = _gate.run(
-      '$method $url ${effectiveTimeout.inMilliseconds}',
+      '${_transport.routeEpoch} $method $url ${effectiveTimeout.inMilliseconds}',
       request: request is BackendRequest ? request : null,
       share: method == 'GET' && body == null,
       timeout: effectiveTimeout,
@@ -290,22 +285,23 @@ class ApiClient {
           timeout: remaining,
           request: request is BackendRequest ? request : null,
         );
-        return http.Response.bytes(
+        final httpResponse = http.Response.bytes(
           response.body,
           response.statusCode,
           headers: response.contentType.isEmpty
               ? const {}
               : {'content-type': response.contentType},
         );
+        return _TransportResult(httpResponse, response.resourceBase);
       },
     );
     // 只观察，不改变返回语义：错误照常传播给调用方。
     future.then(
-      (response) {
+      (result) {
         watch.stop();
         AppLog.d(
           'api',
-          '$route ${response.statusCode} ${watch.elapsedMilliseconds}ms '
+          '$route ${result.response.statusCode} ${watch.elapsedMilliseconds}ms '
               'queue=${queueTime?.inMilliseconds ?? 'shared'}$purposeSuffix',
         );
       },
@@ -385,9 +381,21 @@ class ApiClient {
   ///
   /// 书旗搜索是单次返回，服务端不支持分页（`page` 参数在源协议里是模块名常量，
   /// 不是页码），所以这里不接收 page。
-  Future<Map<String, dynamic>> shuqiSearch(String key) async {
-    final r = await _get(_url('/api/v1/shuqi/search', {'key': key}));
-    return _decodeAsync(r);
+  Future<Map<String, dynamic>> shuqiSearch(
+    String key, {
+    BackendRequest? request,
+  }) {
+    Future<Map<String, dynamic>> sendSearch() async {
+      final r = await _get(_url('/api/v1/shuqi/search', {'key': key}));
+      return _decodeAsync(r);
+    }
+
+    // Bind only the Shuqi search call. Keeping the zone inside this method
+    // prevents an aggregate cancellation handle from capturing unrelated API
+    // work performed by the caller.
+    return request == null
+        ? sendSearch()
+        : withCancellation(request, sendSearch);
   }
 
   /// 书旗数据源：书籍详情（含总章数）。
@@ -438,7 +446,27 @@ class ApiClient {
       'offset': '${searchOffset < 0 ? 0 : searchOffset}',
       'count': '10',
     });
-    final r = await _get(url);
+    // A new portable profile starts with an empty device pool.
+    // Allow one bounded retry of its first keyword search only. The same
+    // cancellation handle stays attached if the user changes tabs or exits.
+    const portable = bool.fromEnvironment('FQAPP_WINDOWS_PORTABLE');
+    final first = portable && !_portableSearchStarted && searchOffset <= 0;
+    if (first) _portableSearchStarted = true;
+    http.Response r;
+    try {
+      r = await _get(url);
+    } on Exception catch (error) {
+      final timedOut =
+          error is TimeoutException ||
+          (error is BackendRequestAborted && error.timedOut && !error.fatal);
+      final owner = Zone.current[_requestZoneKey];
+      if (!first ||
+          !timedOut ||
+          (owner is BackendRequest && owner.isCancelled)) {
+        rethrow;
+      }
+      r = await _get(url, timeout: const Duration(seconds: 12));
+    }
     final statusCode = r.statusCode;
     final bodyBytes = r.bodyBytes;
     return Isolate.run(
@@ -496,6 +524,124 @@ class ApiClient {
     return _decodeAsync(r);
   }
 
+  /// 批量书籍详情（官方 `bookapi/multi-detail`）。
+  ///
+  /// 书架 / 历史列表页一次能问 100 本，核心按上限自动切片并把各片的
+  /// `data` 拼成一个数组，调用方不用关心分片。返回的是每本的扁平字段
+  /// （与 `/detail` 同一套 schema，只缺 `author_info`，由 `author` /
+  /// `author_id` 兜底），直接交给 `BookDetail.fromPayload` 解释。
+  Future<List<Map<String, dynamic>>> bookDetailsBatch(
+    List<String> bookIds,
+  ) async {
+    final ids = [
+      for (final id in bookIds)
+        if (id.isNotEmpty) id,
+    ];
+    if (ids.isEmpty) return const [];
+    final r = await _get(_url('/api/v1/books/batch', {'ids': ids.join(',')}));
+    return _payloadRows(await _decodeAsync(r));
+  }
+
+  /// 批量章节元数据（官方 `directory/all_infos`）。
+  ///
+  /// 一次最多 50 章，核心自动切片。每行是目录同款字段（`item_id`、
+  /// `title`、`volume_name`、`version`、`chapter_word_number`），可以直接用
+  /// `Chapter.fromRaw` 还原。
+  Future<List<Map<String, dynamic>>> chapterInfosBatch(
+    List<String> itemIds,
+  ) async {
+    final ids = [
+      for (final id in itemIds)
+        if (id.isNotEmpty) id,
+    ];
+    if (ids.isEmpty) return const [];
+    final r = await _get(
+      _url('/api/v1/chapters/infos', {'ids': ids.join(',')}),
+    );
+    return _payloadRows(await _decodeAsync(r));
+  }
+
+  /// `data` 是数组的端点（批量详情 / 批量章节信息）统一的取行逻辑。
+  static List<Map<String, dynamic>> _payloadRows(Map<String, dynamic> payload) {
+    final data = payload['data'];
+    if (data is! List) return const [];
+    return [
+      for (final row in data)
+        if (row is Map<String, dynamic>) row,
+    ];
+  }
+
+  /// Reader strategy for [bookId] (`GET /reading/reader/strategy/v`).
+  ///
+  /// Tolerant by design:书末推荐是装饰能力，请求失败或字段缺失都退化为
+  /// [ReaderStrategy.empty]，不能影响正常的最后一章提示。
+  Future<ReaderStrategy> readerStrategy(String bookId) async {
+    try {
+      final r = await _get(
+        _url('/api/v1/books/${Uri.encodeComponent(bookId)}/strategy', const {}),
+      );
+      return ReaderStrategy.fromPayload(await _decodeAsync(r));
+    } on Exception {
+      return ReaderStrategy.empty;
+    }
+  }
+
+  /// One launch recommendation (`read_progress/recommend`).
+  ///
+  /// Returns null when the upstream has nothing to recommend or the call
+  /// fails; callers already own a「已是最后一章」fallback.
+  Future<ReadingRecommendation?> readProgressRecommendation({
+    int landingTabType = 16,
+  }) async {
+    try {
+      final r = await _get(
+        _url('/api/v1/recommend/read-progress', {
+          'landing_tab_type': '$landingTabType',
+        }),
+      );
+      return ReadingRecommendation.fromPayload(await _decodeAsync(r));
+    } on Exception {
+      return null;
+    }
+  }
+
+  /// Per-book comment switches (`comment/user_config/get`).
+  ///
+  /// Missing payloads fall back to [CommentUserConfig.visible]: a config
+  /// request must never be the reason the reader loses its 段评 entry.
+  Future<CommentUserConfig> commentUserConfig(
+    String bookId, {
+    int commentSource = 1501,
+  }) async {
+    try {
+      final r = await _get(
+        _url('/api/v1/comments/config', {
+          'book_id': bookId,
+          'comment_source': '$commentSource',
+        }),
+      );
+      return CommentUserConfig.fromPayload(await _decodeAsync(r));
+    } on Exception {
+      return CommentUserConfig.visible;
+    }
+  }
+
+  /// Writes the per-channel comment switches (`comment/user_config/set`).
+  ///
+  /// The core reads `config` as a JSON object from the query, so the map keeps
+  /// its channel-id keys as strings (`{"1":1,"4":1}`).
+  Future<void> setCommentUserConfig(Map<int, int> config) async {
+    final r = await _get(
+      _url('/api/v1/comments/config/set', {
+        'config': jsonEncode(
+          config.map((key, value) => MapEntry('$key', value)),
+        ),
+      }),
+      method: 'POST',
+    );
+    await _decodeAsync(r);
+  }
+
   /// Book directory — returns data.data.chapterListWithVolume.
   Future<Map<String, dynamic>> directory(
     String bookId, {
@@ -530,6 +676,7 @@ class ApiClient {
     String? mode,
     String? bookId,
     bool transcode = false,
+    bool codecFallback = false,
   }) {
     final id = Uri.encodeComponent(itemId);
     return switch (tab) {
@@ -537,6 +684,8 @@ class ApiClient {
       '短剧' || '漫剧' => _url('/api/v1/videos/$id', {
         'mode': ?mode,
         if (transcode) 'transcode': '1',
+        if (codecFallback && !transcode && mode == 'stream')
+          'codec_fallback': '1',
       }),
       _ => _url('/api/v1/chapters/$id', {'tone_id': ?toneId}),
     };
@@ -549,18 +698,56 @@ class ApiClient {
     String? mode,
     PlaybackPurpose? purpose,
     bool transcode = false,
+    bool codecFallback = false,
   }) async {
-    final r = await _get(
+    final result = await _sendWithMeta(
       _contentUrl(
         itemId,
         tab: tab,
         toneId: toneId,
         mode: mode,
         transcode: transcode,
+        codecFallback: codecFallback,
       ),
       playbackPurpose: (tab == '短剧' || tab == '漫剧') ? purpose : null,
     );
-    return _decodeAsync(r);
+    final payload = await _decodeAsync(result.response);
+    final resourceBase = result.resourceBase;
+    if (resourceBase != null) {
+      _resolveContentResourceUrls(payload, resourceBase);
+    }
+    return payload;
+  }
+
+  static void _resolveContentResourceUrls(
+    Map<String, dynamic> payload,
+    String resourceBase,
+  ) {
+    void resolveInMap(Map<dynamic, dynamic> map) {
+      for (final field in const ['video_url', 'main_url']) {
+        final raw = map[field];
+        if (raw is String && raw.trim().startsWith('/src/')) {
+          map[field] = resolveBackendResource(resourceBase, raw.trim());
+        }
+      }
+      final variants = map['variants'];
+      if (variants is List) {
+        for (final entry in variants) {
+          if (entry is Map) {
+            final raw = entry['url'];
+            if (raw is String && raw.trim().startsWith('/src/')) {
+              entry['url'] = resolveBackendResource(resourceBase, raw.trim());
+            }
+          }
+        }
+      }
+    }
+
+    resolveInMap(payload);
+    final data = payload['data'];
+    if (data is Map) {
+      resolveInMap(data);
+    }
   }
 
   /// Resolve the playable audio model for [itemId].
@@ -590,16 +777,16 @@ class ApiClient {
     // tone_id — the legacy video_model/mget bridge ignores it, which made
     // switching 智能朗读 a no-op. A pure-TTS book answers NO_THIS_TONE for
     // tone 0, so the caller falls back to the first selectable voice.
-    final response = await _get(
+    final result = await _sendWithMeta(
       _url(
         '/api/v1/audio/books/${Uri.encodeComponent(trimmedBookId)}'
         '/chapters/${Uri.encodeComponent(itemId)}',
         {'tone_id': selectedTone},
       ),
     );
-    final statusCode = response.statusCode;
-    final bodyBytes = response.bodyBytes;
-    final baseUrl = _resourceBase;
+    final statusCode = result.response.statusCode;
+    final bodyBytes = result.response.bodyBytes;
+    final baseUrl = result.resourceBase ?? _resourceBase;
     return Isolate.run(() {
       final payload = _decodeEnvelope(statusCode, bodyBytes);
       try {
@@ -698,9 +885,11 @@ class ApiClient {
     );
     final status = response.statusCode;
     final bytes = response.bodyBytes;
-    return Isolate.run(
+    final tones = await Isolate.run(
       () => AudioToneSet.fromPayload(_decodeEnvelope(status, bytes)),
     );
+    unawaited(AudioToneCatalog.instance.recordTones(tones.ttsTones));
+    return tones;
   }
 
   /// 边听边读 subtitles for one chapter.
@@ -930,9 +1119,20 @@ class ApiClient {
     );
     final status = response.statusCode;
     final bytes = response.bodyBytes;
-    return Isolate.run(
-      () => parseParagraphComments(_decodeEnvelope(status, bytes)),
-    );
+    final payload = _decodeEnvelope(status, bytes);
+    // If the fallback also fails, core returns the original HTTP 200 error
+    // with Code/Message. Surface it here along with the "unavailable" codes
+    // that _decodeEnvelope allows for chapter idea counts: a business error is
+    // not "no comments", and the sheet can show the reason and offer a retry.
+    final rawCode = payload['code'] ?? payload['Code'];
+    final code = rawCode is int ? rawCode : int.tryParse('$rawCode');
+    if (code != null && code != 0 && code != 200) {
+      throw ApiException(
+        '${payload['message'] ?? payload['Message'] ?? payload['msg'] ?? '请求失败'}',
+        upstreamCode: code,
+      );
+    }
+    return Isolate.run(() => parseParagraphComments(payload));
   }
 
   // --- Discovery: suggestions, hot search, authors, ranks ------------------
@@ -1065,33 +1265,201 @@ class ApiClient {
     );
   }
 
+  int _replyRequestSequence = 0;
+
   /// Replies to one review. All three ids are required by the backend.
   ///
-  /// [commentSource] 是上游的评论命名空间：书评 `501`、段评 `503`（官方 7.0.9.32
-  /// 抓包）。传错空间不会报错，只会拿到空的 `reply_list` 和 `total=0`，看起来就像
-  /// 这条评论没有回复。
+  /// 上游按 `(comment_source, comment_type, group_type[, server_channel])` 四元组
+  /// 切分评论数据空间，四个值错一个都不会报错：照样回 HTTP 200 + `code=0`，只是
+  /// `reply_list` 为空、`comment_list_info.total=0`，界面上就是「有 N 条回复但点开
+  /// 空白」。各链路的实际取值（2026-11-27 在真机 loopback 上逐组实测）：
+  ///
+  /// - 书评列表 `(1, 2, 1, 7)`、段评列表 `(2, 1, 15, 38)`
+  /// - 书评回复 `(501, 2, 1, 7)`、段评回复 `(503, 1, 1, 38)`
+  ///
+  /// 决定性的字段是 [commentType]：同一个段评 comment_id 用 `503 + type 2` 探针
+  /// 返回 0 条，换 `503 + type 1` 才拿到全部回复。因此这里把后三个值做成可选透传，
+  /// 不传时请求体与既往版本完全一致（书评调用方无需改动）。
   Future<CommentReplyPage> commentReplies(
     String bookId,
     String commentId, {
     required String groupId,
     int commentSource = 501,
     int count = 20,
+    String? cursor,
+    int? commentType,
+    int? groupType,
+    int? serverChannel,
+    String? itemId,
+    int? paraIndex,
+    String? itemVersion,
+    Duration? timeout,
   }) async {
-    final response = await _get(
-      _url('/api/v1/comments/${Uri.encodeComponent(commentId)}/replies', {
-        'comment_id': commentId,
-        'group_id': groupId,
-        'book_id': bookId,
-        'comment_source': '$commentSource',
-        'count': '$count',
-      }),
-      method: 'POST',
+    final query = {
+      'comment_id': commentId,
+      'group_id': groupId,
+      'book_id': bookId,
+      'comment_source': '$commentSource',
+      'count': '$count',
+      if (cursor != null && cursor.isNotEmpty) 'cursor': cursor,
+      // 上游按 (comment_source, comment_type, group_type[, server_channel])
+      // 四元组切数据空间，书评回复是 (501, 2, 1)，段评回复是 (503, 1, 1, 38)。
+      if (commentType != null) 'comment_type': '$commentType',
+      if (groupType != null) 'group_type': '$groupType',
+      if (serverChannel != null) 'server_channel': '$serverChannel',
+      if (itemId != null && itemId.isNotEmpty) 'item_id': itemId,
+      if (paraIndex != null) 'para_index': '$paraIndex',
+      if (itemVersion != null && itemVersion.isNotEmpty)
+        'item_version': itemVersion,
+    };
+    final request = ++_replyRequestSequence;
+    final watch = Stopwatch()..start();
+    // Only the request recipe and counts: never reply text, users or bodies.
+    AppLog.d(
+      'comment-replies',
+      'request=$request event=request params=${jsonEncode(query)}',
     );
-    final status = response.statusCode;
-    final bytes = response.bodyBytes;
-    return Isolate.run(
-      () => CommentReplyPage.fromPayload(_decodeEnvelope(status, bytes)),
-    );
+    int? status;
+    try {
+      final response = await _get(
+        _url(
+          '/api/v1/comments/${Uri.encodeComponent(commentId)}/replies',
+          query,
+        ),
+        method: 'POST',
+        timeout: timeout,
+      );
+      final responseStatus = response.statusCode;
+      status = responseStatus;
+      final bytes = response.bodyBytes;
+      AppLog.d(
+        'comment-replies',
+        'request=$request event=received comment=$commentId http=$status '
+            'elapsed_ms=${watch.elapsedMilliseconds}',
+      );
+      final result = await Isolate.run(() {
+        final payload = _decodeEnvelope(responseStatus, bytes);
+        final envelope = payload['data'];
+        final data = envelope is Map && envelope['data'] is Map
+            ? envelope['data']
+            : envelope;
+        final raw = data is Map
+            ? data['reply_list'] ?? data['data_list']
+            : null;
+        return (
+          page: CommentReplyPage.fromPayload(payload),
+          code: '${payload['code']}',
+          rawCount: raw is List ? raw.length : null,
+        );
+      });
+      AppLog.d(
+        'comment-replies',
+        'request=$request event=response comment=$commentId http=$status '
+            'code=${result.code} raw=${result.rawCount ?? 'missing'} '
+            'parsed=${result.page.replies.length} total=${result.page.totalCount} '
+            'elapsed_ms=${watch.elapsedMilliseconds}',
+      );
+      return result.page;
+    } catch (error) {
+      AppLog.w(
+        'comment-replies',
+        'request=$request event=error comment=$commentId http=${status ?? 'none'} '
+            'code=${error is ApiException ? error.upstreamCode : null} '
+            'type=${error.runtimeType} elapsed_ms=${watch.elapsedMilliseconds}',
+      );
+      rethrow;
+    }
+  }
+
+  // Prefer the namespace that worked for the last book, never another book's.
+  String? _bookWithReviewReplies;
+  final _replyRoutes =
+      <(String, String, String), ({bool paragraph, String group})>{};
+
+  Future<CommentReplyPage> paragraphCommentReplies(
+    String bookId,
+    String chapterId,
+    BookComment comment, {
+    int count = 5,
+    String? cursor,
+    int? paraIndex,
+    String? itemVersion,
+  }) async {
+    final paragraphGroups = {
+      if (comment.groupId.isNotEmpty) comment.groupId,
+      if (chapterId.isNotEmpty) chapterId,
+      bookId,
+    };
+    final bookReview = (paragraph: false, group: bookId);
+    final preferReview = _bookWithReviewReplies == bookId;
+    final routeKey = (bookId, chapterId, comment.id);
+    final continuing = cursor != null && cursor.isNotEmpty;
+    final route = _replyRoutes[routeKey];
+    if (continuing && route == null) {
+      throw const ApiException('回复分页状态已失效，请重新打开段评');
+    }
+    final attempts = [
+      if (continuing)
+        route!
+      else ...[
+        if (preferReview) bookReview,
+        for (final group in paragraphGroups) (paragraph: true, group: group),
+        if (!preferReview) bookReview,
+      ],
+    ];
+    Exception? failure;
+    // Serial route probing shares one overall deadline: a single namespace can
+    // take the full request timeout, so without a budget four dead routes
+    // would keep the user waiting four timeouts. Each attempt only receives
+    // what remains; when the budget is spent we stop and report the failure.
+    final deadline = DateTime.now().add(_timeout);
+    for (final attempt in attempts) {
+      final remaining = deadline.difference(DateTime.now());
+      if (remaining <= Duration.zero) {
+        failure ??= TimeoutException('回复查询超时', _timeout);
+        break;
+      }
+      final paragraph = attempt.paragraph;
+      try {
+        final page = await commentReplies(
+          bookId,
+          comment.id,
+          count: count,
+          cursor: cursor,
+          groupId: attempt.group,
+          commentSource: paragraph ? 503 : 501,
+          commentType: paragraph ? 1 : 2,
+          groupType: 1,
+          serverChannel: paragraph ? 38 : null,
+          itemId: paragraph ? chapterId : null,
+          paraIndex: paragraph ? paraIndex : null,
+          itemVersion: paragraph ? itemVersion : null,
+          timeout: remaining,
+        );
+        if (continuing || page.isNotEmpty || page.hasMore) {
+          if (!continuing) {
+            // Keep the cursor in the namespace/group that produced it.
+            // Bound this per-client cache when browsing many books.
+            if (_replyRoutes.length >= 256) {
+              _replyRoutes.remove(_replyRoutes.keys.first);
+            }
+            _replyRoutes[routeKey] = attempt;
+          }
+          if (!paragraph) {
+            _bookWithReviewReplies = bookId;
+          } else if (_bookWithReviewReplies == bookId) {
+            _bookWithReviewReplies = null;
+          }
+          return page;
+        }
+      } on Exception catch (error) {
+        // Another namespace may still have replies. A failed lookup isn't
+        // evidence that the comment is empty if no other lookup finds them.
+        failure ??= error;
+      }
+    }
+    if (failure != null) throw failure;
+    return CommentReplyPage.empty;
   }
 
   /// Chapter previews for the given chapter item ids.
@@ -1114,32 +1482,6 @@ class ApiClient {
     } on Exception {
       return ChapterSummary.empty;
     }
-  }
-
-  /// Resolves specific comment bodies by id.  ///
-  /// The idea list returns comment ids without bodies, so this is the second
-  /// hop of the chapter-ideas chain: `insert_comment_ids` asks the comment list
-  /// for exactly those entries. The container stays the chapter item id, which
-  /// is what the upstream expects for comments anchored to a chapter.
-  Future<BookCommentPage> commentsByIds(
-    String bookId,
-    String itemId,
-    List<String> commentIds,
-  ) async {
-    if (commentIds.isEmpty) return const BookCommentPage();
-    final response = await _get(
-      _url('/api/v1/books/${Uri.encodeComponent(bookId)}/reviews', {
-        'book_id': bookId,
-        'group_id': itemId,
-        'insert_comment_ids': commentIds.join(','),
-        'count': '${commentIds.length}',
-      }),
-    );
-    final status = response.statusCode;
-    final bytes = response.bodyBytes;
-    return Isolate.run(
-      () => parseParagraphComments(_decodeEnvelope(status, bytes)),
-    );
   }
 
   /// 短剧剧评（官方 `gx1/m.java:168-181`）：`:group_id` 是剧集 id。
@@ -1253,145 +1595,6 @@ class ApiClient {
     );
   }
 
-  /// 发短剧评论（官方 `comment/add`，`community/.../playlet/editor/p0.java:211-256`）。
-  ///
-  /// [dataType] 官方由调用点给：列表页普通具评用 `Book(2)`，
-  /// 快捷评星用 `FakeBook(3)`（`kr1/n.java:241`）。
-  Future<void> addPlayletComment(
-    String seriesId,
-    String text, {
-    int dataType = 2,
-    int score = 0,
-  }) async {
-    final response = await _get(
-      _url('/api/v1/series/${Uri.encodeComponent(seriesId)}/comments/add', {
-        'text': text,
-        'data_type': '$dataType',
-        'score': '$score',
-      }),
-      method: 'POST',
-    );
-    _checkWrite(response);
-  }
-
-  /// 发弹幕（官方 `hy1/l.java:86-113`）：`group_id` 是 vid，时间毫秒。
-  Future<void> addPlayletDanmaku(
-    String vid, {
-    required String seriesId,
-    required String text,
-    required int offsetMs,
-  }) async {
-    final response = await _get(
-      _url('/api/v1/videos/${Uri.encodeComponent(vid)}/danmaku/add', {
-        'text': text,
-        'series_id': seriesId,
-        'offset': '$offsetMs',
-      }),
-      method: 'POST',
-    );
-    _checkWrite(response);
-  }
-
-  /// 回复短剧评论（官方 `nx1/d.java:217-231`）。
-  Future<void> replyPlayletComment(
-    String commentId, {
-    required String seriesId,
-    required String text,
-    String replyToReplyId = '',
-    String replyToUserId = '',
-  }) async {
-    final response = await _get(
-      _url('/api/v1/comments/${Uri.encodeComponent(commentId)}/reply', {
-        'text': text,
-        'series_id': seriesId,
-        if (replyToReplyId.isNotEmpty) 'reply_to_reply_id': replyToReplyId,
-        if (replyToUserId.isNotEmpty) 'reply_to_user_id': replyToUserId,
-      }),
-      method: 'POST',
-    );
-    _checkWrite(response);
-  }
-
-  /// 点赞/取消点赞短剧评论（官方独立 digg 接口，`social/t.java:803-831`）。
-  ///
-  /// [targetType] 官方 `DiggTargetType`：Comment=1 / Reply=2 / PlayletComment=5；
-  /// 短剧评论该用哪个**未取证**，所以由调用方给。
-  Future<void> diggPlayletComment(
-    String commentId, {
-    required bool liked,
-    String bookId = '',
-    int targetType = 1,
-  }) async {
-    final response = await _get(
-      _url('/api/v1/comments/${Uri.encodeComponent(commentId)}/digg', {
-        'liked': liked ? 'true' : 'false',
-        'target_type': '$targetType',
-        if (bookId.isNotEmpty) 'book_id': bookId,
-      }),
-      method: 'POST',
-    );
-    _checkWrite(response);
-  }
-
-  /// 写接口的业务码检查：HTTP 200 里也会带回业务错误，不能只看状态码。
-  /// 与只读接口一致，把上游带出来的业务码放进 `upstreamCode`。
-  void _checkWrite(http.Response response) {
-    final status = response.statusCode;
-    if (status != 200) {
-      throw ApiException('写入失败', statusCode: status);
-    }
-    final payload = jsonDecode(utf8.decode(response.bodyBytes));
-    if (payload is! Map) return;
-    final code = payload['code'];
-    if (code == null || code == 0 || code == 200) return;
-    throw ApiException(
-      '${payload['message'] ?? '写入失败'}',
-      statusCode: status,
-      upstreamCode: code is int ? code : int.tryParse('$code'),
-    );
-  }
-
-  /// 短剧分享信息（官方 `m0.java:930-957`，`share_type=7`）。
-  ///
-  /// 官方的 `share_url`/`short_url`/`schema` 全部由服务端下发，客户端不下发
-  /// 字面量，所以这里只回传原始 JSON 供页面取字段。
-  Future<Map<String, dynamic>> playletShare(
-    String seriesId, {
-    String currentChapterId = '',
-    String firstChapterId = '',
-    String shareTimestamp = '',
-    String entrance = '',
-  }) async {
-    final response = await _get(
-      _url('/api/v1/series/${Uri.encodeComponent(seriesId)}/share', {
-        if (currentChapterId.isNotEmpty) 'current_chapter_id': currentChapterId,
-        if (firstChapterId.isNotEmpty) 'first_chapter_id': firstChapterId,
-        if (shareTimestamp.isNotEmpty) 'share_timestamp': shareTimestamp,
-        if (entrance.isNotEmpty) 'entrance': entrance,
-      }),
-    );
-    final status = response.statusCode;
-    final bytes = response.bodyBytes;
-    return Isolate.run(() => _decodeEnvelope(status, bytes));
-  }
-
-  /// 复制链接的短链兜底（官方 `LinkShareItem.java:86-104` 的
-  /// `GET /reading/user/share/short_url/`）。失败由调用方回落长链。
-  Future<String> shareShortUrl(String target) async {
-    final response = await _get(
-      _url('/api/v1/share/short-url', {'target': target}),
-    );
-    final status = response.statusCode;
-    final bytes = response.bodyBytes;
-    final payload = await Isolate.run(() => _decodeEnvelope(status, bytes));
-    final data = payload['data'];
-    if (data is String) return data.trim();
-    if (data is Map && data['short_url'] != null) {
-      return '${data['short_url']}'.trim();
-    }
-    return '';
-  }
-
   /// Short-drama series detail, including the cast list.
   ///
   /// The reading-API detail and directory responses carry no cast data, so the
@@ -1424,6 +1627,73 @@ class ApiClient {
     }
   }
 
+  /// 批量剧集详情：一次最多 [batchSize] 个 id（官方极限流一屏 5 部）。
+  ///
+  /// 上游 `POST /novel/player/multi_video_detail/v1/`，由核心
+  /// `/api/v1/series/batch` 转发；响应 `data.<series_id>.video_data` 与单条详情
+  /// 同构。注意**每一项只带 `video_data`**：`video_relate_book`（原著书卡）与
+  /// `comment_cnt`（播放页评论入口）不在其中。所以批量结果只是「列表级」——
+  /// 播放页 band、详情页这些需要完整字段的地方仍走 [seriesDetail]。
+  ///
+  /// 整批失败或个别 id 缺失时逐条回落单条接口；返回的 map 只包含真拿到数据的 id。
+  Future<Map<String, SeriesDetail>> seriesDetailBatch(
+    Iterable<String> seriesIds, {
+    int batchSize = 5,
+  }) async {
+    final ids = <String>[];
+    for (final raw in seriesIds) {
+      final id = raw.trim();
+      if (id.isNotEmpty && !ids.contains(id)) ids.add(id);
+    }
+    final out = <String, SeriesDetail>{};
+    final step = batchSize < 1 ? 1 : batchSize;
+    for (var start = 0; start < ids.length; start += step) {
+      final end = (start + step) > ids.length ? ids.length : start + step;
+      out.addAll(await _seriesDetailBatchChunk(ids.sublist(start, end)));
+    }
+    return out;
+  }
+
+  Future<Map<String, SeriesDetail>> _seriesDetailBatchChunk(
+    List<String> ids,
+  ) async {
+    var parsed = <String, SeriesDetail>{};
+    try {
+      final response = await _get(
+        _url('/api/v1/series/batch', {'series_ids': ids.join(',')}),
+      );
+      final status = response.statusCode;
+      final bytes = response.bodyBytes;
+      parsed = await Isolate.run(() {
+        final payload = _decodeEnvelope(status, bytes);
+        final data = payload['data'];
+        if (data is! Map) return <String, SeriesDetail>{};
+        final batch = <String, SeriesDetail>{};
+        for (final id in ids) {
+          final entry = data[id];
+          if (entry is! Map) continue;
+          final detail = SeriesDetail.fromPayload({
+            'code': 0,
+            'data': entry,
+          }, requestedSeriesId: id);
+          if (!detail.isEmpty) batch[id] = detail;
+        }
+        return batch;
+      });
+    } on Exception {
+      parsed = <String, SeriesDetail>{};
+    }
+    final missing = ids.where((id) => !parsed.containsKey(id));
+    if (missing.isEmpty) return parsed;
+    // 缺项回落单条：批量口改字段、掉了一个 id、或者整批失败都走这里。
+    final out = Map<String, SeriesDetail>.from(parsed);
+    for (final id in missing) {
+      final single = await seriesDetail(id);
+      if (!single.isEmpty) out[id] = single;
+    }
+    return out;
+  }
+
   Future<List<RelatedSeries>> relatedSeries(String seriesId) async {
     final response = await _get(
       _url('/api/v1/series/${Uri.encodeComponent(seriesId)}/related', {}),
@@ -1440,13 +1710,13 @@ class ApiClient {
 
   /// Returns comic pages in backend order with absolute HTTP(S) URLs.
   Future<List<ComicImage>> comicImages(String itemId, {String? bookId}) async {
-    final response = await _get(
+    final result = await _sendWithMeta(
       _contentUrl(itemId, tab: '漫画', bookId: bookId),
       timeout: _comicTimeout,
     );
-    final statusCode = response.statusCode;
-    final bodyBytes = response.bodyBytes;
-    final baseUrl = _resourceBase;
+    final statusCode = result.response.statusCode;
+    final bodyBytes = result.response.bodyBytes;
+    final baseUrl = result.resourceBase ?? _resourceBase;
     return Isolate.run(() {
       try {
         return parseComicImages(
@@ -1477,15 +1747,23 @@ class ApiClient {
 
   // Note: 图文接口的解密标记与旧缓存升级见
   // .agents/notes/implemented/bug-fix/2026-09-10-reader-illustrations.md
-  Future<ChapterContent> chapterContent(String itemId) async {
+  //
+  // [allowPlainTextFallback] stays on for the reader: a temporarily unavailable
+  // illustrated source must not make a chapter unreadable. Downloads turn it
+  // off so they never silently fall back to the legacy text route, which can
+  // answer HTTP 200 with an empty body; the failure then carries the real cause.
+  Future<ChapterContent> chapterContent(
+    String itemId, {
+    bool allowPlainTextFallback = true,
+  }) async {
     final stopwatch = Stopwatch()..start();
     try {
-      final response = await _get(
+      final result = await _sendWithMeta(
         _url('/api/v1/chapters/${Uri.encodeComponent(itemId)}/novel', {}),
       );
-      final status = response.statusCode;
-      final bytes = response.bodyBytes;
-      final baseUrl = _resourceBase;
+      final status = result.response.statusCode;
+      final bytes = result.response.bodyBytes;
+      final baseUrl = result.resourceBase ?? _resourceBase;
       return await Isolate.run(() {
         final payload = _decodeEnvelope(status, bytes);
         final data = payload['data'];
@@ -1504,6 +1782,7 @@ class ApiClient {
         return content;
       });
     } on Exception {
+      if (!allowPlainTextFallback) rethrow;
       // Keep text available if the illustrated source is temporarily down.
       // The cache records this as incomplete, allowing a later visit to retry.
       // A slow illustrated answer must not stack a second full timeout on top:
@@ -1566,6 +1845,15 @@ class ApiClient {
     // 的 session 再传给 tab 接口会被上游拒掉（客户端表现为 SERVICE_ERROR）。所以
     // 已经知道 cell 的翻页直接打第二段。
     final cachedCellId = _seriesCellIds[tabType];
+    final strictSeriesFlow = _strictSeriesFlowTabs.contains(tabType);
+    if (offset > 0 &&
+        _seriesFlowTabs.contains(tabType) &&
+        strictSeriesFlow &&
+        (cachedCellId == null || cachedCellId.isEmpty)) {
+      // 听书翻页必须带首屏拿到的 cell_id 直接打第二段；没有它宁可报错，
+      // 也不能退回第一段把首屏内容当成下一页。
+      throw StateError('听书续页缺少 cell_id');
+    }
     if (offset > 0 &&
         cachedCellId != null &&
         cachedCellId.isNotEmpty &&
@@ -1575,6 +1863,7 @@ class ApiClient {
         cellId: cachedCellId,
         offset: offset,
         sessionId: sessionId,
+        strict: strictSeriesFlow,
       );
       if (flow != null) return flow;
     }
@@ -1597,6 +1886,7 @@ class ApiClient {
       final tabs = <HomeTabItem>[];
       var tabScoped = false;
       int? answeredTabType;
+      String? selectedCellId;
       final data = payload['data'];
       if (data is Map) {
         final tabItems = data['tab_item'];
@@ -1616,6 +1906,10 @@ class ApiClient {
             }
             selectedPayload = Map<String, dynamic>.from(raw);
             answeredTabType = rawType is num ? rawType.toInt() : tabType;
+            selectedCellId ??= _firstStringField(
+              selectedPayload,
+              'cell_id_str',
+            );
             final candidate = raw['next_offset'];
             if (candidate is num &&
                 candidate.toInt() > offset &&
@@ -1631,7 +1925,11 @@ class ApiClient {
       }
       final items = parseMediaItems(
         selectedPayload,
-        kind: tabType == 24 ? 'manju' : null,
+        kind: tabType == 24
+            ? 'manju'
+            : tabType == 5
+            ? 'audio'
+            : null,
       );
       final cells = parseHomeCells(selectedPayload);
       return (
@@ -1645,8 +1943,16 @@ class ApiClient {
           tabScoped: tabScoped,
         ),
         // 数字型 `cell_id` 在 JSON 里是 double，会被精度截断成上游认不出的值，
-        // 必须取 `cell_id_str`。
-        cellId: _firstStringField(payload, 'cell_id_str'),
+        // 必须取 `cell_id_str`。优先取被回答那个 tab 自己的 cell，避免分类表
+        // 里排在前面的别的 tab 把它的 cell_id 抢走；听书在响应明确回答别的
+        // 分类时不拿顶层 cell_id 兜底，其他频道保持原有兼容行为。
+        cellId:
+            selectedCellId ??
+            ((!tabScoped ||
+                    answeredTabType == tabType ||
+                    !_strictSeriesFlowTabs.contains(tabType))
+                ? _firstStringField(payload, 'cell_id_str')
+                : null),
       );
     });
     if (!_seriesFlowTabs.contains(tabType)) return tab.page;
@@ -1655,7 +1961,12 @@ class ApiClient {
       return tab.page;
     }
     final cellId = tab.cellId ?? _seriesCellIds[tabType];
-    if (cellId == null || cellId.isEmpty) return tab.page;
+    if (cellId == null || cellId.isEmpty) {
+      if (strictSeriesFlow) {
+        throw StateError('听书分类流没有 cell_id');
+      }
+      return tab.page;
+    }
     _seriesCellIds[tabType] = cellId;
     final flow = await _seriesFlowPage(
       tabType: tabType,
@@ -1664,17 +1975,22 @@ class ApiClient {
       // 第一段刚开的 session 一并带上：后端据此把第二段钉在同一台设备上
       // （上游否则回 101116）。
       sessionId: sessionId ?? tab.page.sessionId,
+      strict: strictSeriesFlow,
     );
     return flow ?? tab.page;
   }
 
-  /// 走官方第二段（`bookmall/cell/change`）拉视频流；任何失败都返回 null，
+  /// 走官方第二段（`bookmall/cell/change`）拉流。
+  ///
+  /// [strict] 为 true（听书）时失败直接抛出、空页也照实返回，由调用方决定
+  /// 报错或结束；否则保持短剧频道的可选增强语义：失败或空页返回 null，
   /// 由调用方退回第一段。
   Future<HomepagePage?> _seriesFlowPage({
     required int tabType,
     required String cellId,
     required int offset,
     String? sessionId,
+    bool strict = false,
   }) async {
     try {
       final url = _seriesFlowUrl(
@@ -1694,16 +2010,23 @@ class ApiClient {
           // metadata decide whether each item is a video, book, audio book,
           // manga or manju; forcing `video` here turns a book card into a
           // request for `/api/v1/videos/<book-id>`.
-          kind: tabType == 24 ? 'manju' : null,
+          kind: tabType == 24
+              ? 'manju'
+              : tabType == 5
+              ? 'audio'
+              : null,
         );
-        if (items.isEmpty) return null;
+        if (items.isEmpty && !strict) return null;
         final cells = parseHomeCells(payload);
         int? nextOffset;
         String? nextSessionId;
         final data = payload['data'];
         if (data is Map) {
           final candidate = data['next_offset'];
-          if (candidate is num && candidate.toInt() > offset) {
+          final hasMore = data['has_more'];
+          if (candidate is num &&
+              candidate.toInt() > offset &&
+              hasMore != false) {
             nextOffset = candidate.toInt();
           }
           final candidateSession = data['session_id'];
@@ -1723,6 +2046,10 @@ class ApiClient {
         );
       });
     } catch (error) {
+      if (strict) {
+        AppLog.w('series-feed', '第二段拉取失败: $error');
+        rethrow;
+      }
       // 第二段是可选增强：失败就退回第一段。但静默吞掉异常会让「为什么没生效」
       // 变成谜案，所以写进应用日志（设置 → 服务 → 日志 可见），不再只靠断言。
       AppLog.w('series-feed', '第二段拉取失败，已回退第一段: $error');
@@ -1735,16 +2062,62 @@ class ApiClient {
     required String cellId,
     required int offset,
     String? sessionId,
-  }) => _url('/api/v1/recommend/series-feed', {
-    'cell_id': cellId,
-    'tab_type': '$tabType',
-    'client_template': '2',
-    'client_req_type': '2',
-    'offset': '$offset',
-    // 首屏 ChangeFilter(2)，翻页 GetMore(1)：官方 `c.java` 的 q()/m() 两个分支。
-    'unlimited_selector_change_type': offset > 0 ? '1' : '2',
-    if (sessionId != null && sessionId.isNotEmpty) 'session_id': sessionId,
-  });
+  }) {
+    final audio = tabType == 5;
+    return _url('/api/v1/recommend/series-feed', {
+      'cell_id': cellId,
+      'tab_type': '$tabType',
+      // 听书官方 HAR：client_template=12；短剧频道保持 2。
+      'client_template': audio ? '12' : '2',
+      'client_req_type': '2',
+      'offset': '$offset',
+      // 听书首屏和翻页都发 GetMore(1)；短剧首屏 ChangeFilter(2)、翻页 GetMore(1)
+      // （官方 `c.java` 的 q()/m() 两个分支）。
+      'unlimited_selector_change_type': audio ? '1' : (offset > 0 ? '1' : '2'),
+      // 官方听书 HAR 还带 change_type=0 / algo_type=167。当前 core 不转发这
+      // 两个参数；客户端先按 HAR 对齐，core 补齐后即可直达上游。
+      if (audio) 'change_type': '0',
+      if (audio) 'algo_type': '167',
+      if (sessionId != null && sessionId.isNotEmpty) 'session_id': sessionId,
+    });
+  }
+
+  /// 真人剧频道榜单流：复用 `GET /api/v1/recommend/series-feed` 对应上游
+  /// `bookmall/cell/change/v`（`cell_id=7470092475068071998`、`tab_type=26`、
+  /// `selected_items=playlet`），支持二级榜单切换、三级题材筛选参数透传
+  /// 以及基于 `offset` + `session_id` + `filter_ids` 的连续翻页。
+  Future<RealDramaPageResult> realDramaFeed({
+    String boardId = kDefaultRealDramaBoardId,
+    String? panelSelectedItem,
+    int offset = 0,
+    String? sessionId,
+    List<String> filterIds = const [],
+  }) async {
+    final trimmedFilterIds = filterIds.length > 120
+        ? filterIds.sublist(filterIds.length - 120)
+        : filterIds;
+    final url = _url('/api/v1/recommend/series-feed', {
+      'cell_id': kRealDramaCellId,
+      'tab_type': '$kRealDramaTabType',
+      'selected_items': kRealDramaSelectedItem,
+      if (boardId.isNotEmpty) 'sub_selected_items': boardId,
+      if (panelSelectedItem != null && panelSelectedItem.isNotEmpty)
+        'panel_selected_items': panelSelectedItem,
+      'client_template': '2',
+      'client_req_type': '2',
+      'offset': '$offset',
+      'unlimited_selector_change_type': offset > 0 ? '1' : '2',
+      if (sessionId != null && sessionId.isNotEmpty) 'session_id': sessionId,
+      if (trimmedFilterIds.isNotEmpty) 'filter_ids': trimmedFilterIds.join(','),
+    });
+    final r = await _get(url);
+    final statusCode = r.statusCode;
+    final bodyBytes = r.bodyBytes;
+    return Isolate.run(() {
+      final payload = _decodeEnvelope(statusCode, bodyBytes);
+      return parseRealDramaPage(payload, currentOffset: offset);
+    });
+  }
 
   /// 服务端频道表（F08）：官方 `GET /reading/bookapi/bookmall/tab/v`
   /// 的 `data.tab_item`（`TabDataList.tabItem`）+ `data.tab_index`
@@ -1810,6 +2183,13 @@ class ApiClient {
       return false;
     }
   }
+}
+
+class _TransportResult {
+  const _TransportResult(this.response, this.resourceBase);
+
+  final http.Response response;
+  final String? resourceBase;
 }
 
 String? _errorMessageFromBody(List<int> bodyBytes) {
@@ -2011,11 +2391,18 @@ String? _firstStringField(dynamic node, String key, [int depth = 0]) {
   return null;
 }
 
-/// 短剧 feed 里走官方第二段（`bookmall/cell/change`）的频道：推荐 16 / 看剧 8 / 漫剧 24。
+/// 短剧 feed 里走官方第二段（`bookmall/cell/change`）的频道：推荐 16 / 看剧 8 /
+/// 漫剧 24，以及听书 5（官方听书页同样由 `cell/change/v` 出卡片并翻页）。
 ///
 /// 推荐频道尤其需要第二段：第一段只回 2 张卡且没有翻页游标，第二段回 5 张并给出游标
 /// （实测 `series_title`/`video_data` 计数 2→5）。它的卡是模板卡（`show_type=407`），
 /// 标题/封面走 `series_title`/`series_cover` 而不是 `title`/`cover`，且精确的系列 id
 /// 在 `series_id_str`（数字型 `series_id` 已被上游截断）—— 这三处映射在
 /// `models/media_item.dart` 的 `MediaItem.fromRaw` 里处理。
-const _seriesFlowTabs = {8, 16, 24};
+const _seriesFlowTabs = {5, 8, 16, 24};
+
+/// 必须走第二段、且第二段失败不能退回第一段的频道：听书 5。
+///
+/// 听书首屏与续页的卡片都来自 `cell/change`；退回 `bookmall/tab` 只会拿到
+/// 没有卡片/首屏游标的内容，续页失败时更不能把首屏数据当下一页追加。
+const _strictSeriesFlowTabs = {5};

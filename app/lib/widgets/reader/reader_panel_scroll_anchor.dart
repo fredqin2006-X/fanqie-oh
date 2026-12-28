@@ -2,6 +2,17 @@ import 'dart:math' as math;
 
 import 'package:flutter/widgets.dart';
 
+/// Only data survives a closed panel. Keys and controllers belong to its view.
+class ReaderPanelScrollMemory {
+  String? _id;
+  int? _index;
+  double _delta = 0;
+  double? _offset;
+  double? _fraction;
+
+  double get initialOffset => _offset ?? 0;
+}
+
 /// Keeps a list's *content* in place when its renderer changes.
 ///
 /// Classic and archive reader panels mount different scrollables (a bounded
@@ -14,16 +25,15 @@ import 'package:flutter/widgets.dart';
 /// Rows opt in with [keyFor]; capture walks the mounted keys, so variable row
 /// heights (short/long bookmark excerpts, result previews) need no estimates.
 class ReaderPanelScrollAnchor {
-  ReaderPanelScrollAnchor(this.controller);
+  ReaderPanelScrollAnchor(this.controller, {ReaderPanelScrollMemory? memory})
+    : _memory = memory ?? ReaderPanelScrollMemory();
+
+  final ReaderPanelScrollMemory _memory;
+  bool get isRestoring => _restoring;
 
   final ScrollController controller;
   final Map<String, GlobalKey> _keys = {};
   final Map<String, int> _order = {};
-  String? _id;
-  int? _index;
-  double _delta = 0;
-  double? _offset;
-  double? _fraction;
   int _revision = 0;
   bool _restoring = false;
 
@@ -61,19 +71,19 @@ class ReaderPanelScrollAnchor {
       final bottom = top + row.size.height;
       // First row that intersects the viewport, including a partially
       // scrolled-out top row.
-      if (bottom <= 0 || top >= viewportHeight) continue;
+      if (!top.isFinite || bottom <= 0 || top >= viewportHeight) continue;
       if (top < bestTop) {
         bestTop = top;
         bestId = entry.key;
       }
     }
     if (bestId == null) return;
-    _id = bestId;
-    _index = _order[bestId];
-    _delta = bestTop;
-    _offset = controller.offset;
+    _memory._id = bestId;
+    _memory._index = _order[bestId];
+    _memory._delta = bestTop;
     final max = position.maxScrollExtent;
-    _fraction = max > 0 ? controller.offset / max : null;
+    _memory._offset = controller.offset.clamp(0.0, max);
+    _memory._fraction = max > 0 ? controller.offset / max : null;
   }
 
   /// Re-applies the captured row position once the new renderer has built.
@@ -84,10 +94,14 @@ class ReaderPanelScrollAnchor {
   /// the list towards the target row's index (one viewport fraction at a time,
   /// so the row cannot be skipped), then corrects the measured in-row offset
   /// and verifies it. Every step is guarded by [cancel] and a live controller.
-  void restore({double? fallbackOffset}) {
-    final id = _id;
-    final offset = _offset ?? fallbackOffset;
-    final fraction = _fraction;
+  void restore({double? fallbackOffset, List<String>? rowIds}) {
+    final savedId = _memory._id;
+    final index = savedId != null && rowIds != null
+        ? rowIds.indexOf(savedId)
+        : _memory._index;
+    final id = index == -1 ? null : savedId;
+    final offset = _memory._offset ?? fallbackOffset;
+    final fraction = _memory._fraction;
     if (id == null && offset == null) return;
     _restoring = true;
     final revision = ++_revision;
@@ -101,6 +115,7 @@ class ReaderPanelScrollAnchor {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (revision == _revision) capture();
       });
+      WidgetsBinding.instance.ensureVisualUpdate();
     }
 
     void step() {
@@ -122,14 +137,23 @@ class ReaderPanelScrollAnchor {
           if (offset != null) {
             controller.jumpTo(offset.clamp(0.0, position.maxScrollExtent));
           }
-          step();
+          if (id == null) {
+            finish();
+          } else {
+            step();
+          }
           return;
         }
 
         final row = _rowBox(id);
         final rowTop = row == null ? null : _rowTop(row, position);
-        if (rowTop != null) {
-          final delta = rowTop - _delta;
+        // A reply thread kept alive outside the sliver has no paint
+        // transform. Its box is mounted but cannot locate a row yet.
+        if (rowTop != null && rowTop.isFinite) {
+          // A restored row can lose its images or a folded reply thread.
+          // Do not restore an inset that hides the entire row.
+          final inset = _memory._delta;
+          final delta = rowTop - (inset <= -row!.size.height ? 0 : inset);
           if (delta.abs() > .5) {
             controller.jumpTo(
               (controller.offset + delta).clamp(0.0, position.maxScrollExtent),
@@ -162,28 +186,34 @@ class ReaderPanelScrollAnchor {
           step();
           return;
         }
-        if (attempts++ >= 60 || !_searchTowardTarget(position)) {
+        if (attempts++ >= 60 || !_searchTowardTarget(position, index)) {
+          if (offset != null) {
+            controller.jumpTo(offset.clamp(0.0, position.maxScrollExtent));
+          }
           finish();
           return;
         }
         step();
       });
+      // A detached sheet may reopen at exactly its old pixel offset. That
+      // no-op jump schedules no frame, but the row still needs measuring.
+      WidgetsBinding.instance.ensureVisualUpdate();
     }
 
     step();
   }
 
-  /// Moves one bounded step towards [_index]. Rows are mounted with their index
+  /// Moves one bounded step towards the target. Rows are mounted with their index
   /// in [_order]; the nearest built row tells the direction even when the
   /// target is thousands of pixels away. A step never exceeds one viewport, so
   /// the target row is always built before it can be scrolled past.
-  bool _searchTowardTarget(ScrollPosition position) {
-    final target = _index;
+  bool _searchTowardTarget(ScrollPosition position, int? target) {
     if (target == null) return false;
     int? minIndex;
     int? maxIndex;
     for (final entry in _keys.entries) {
-      if (entry.value.currentContext == null) continue;
+      final row = _rowBox(entry.key);
+      if (row == null || _rowTop(row, position)?.isFinite != true) continue;
       final index = _order[entry.key];
       if (index == null) continue;
       minIndex = minIndex == null ? index : math.min(minIndex, index);

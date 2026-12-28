@@ -207,11 +207,11 @@ void main() {
     await player.pause();
     await _flush(tester);
     final before = fetch.requests.length;
-    // 400px 宽：初始批次覆盖 [0, 60s)，拖到 x=280 -> 70% -> 84s（未覆盖）。
-    // 两段 move：第一段跨过触摸阈值激活横滑，第二段送到目标位置。
+    // 400px 宽、起播位置 0：相对横移 280px 对应 84s，超出首批覆盖区间。
+    // 两段 move：第一段跨过触摸阈值激活横滑，第二段送到相对目标位置。
     final gesture = await tester.startGesture(const Offset(100, 350));
     await gesture.moveBy(const Offset(30, 0));
-    await gesture.moveBy(const Offset(150, 0));
+    await gesture.moveBy(const Offset(250, 0));
     await tester.pump();
     await gesture.up();
     // 走完双击识别器的 40ms 倒计时区，避免测试结束时残留定时器。

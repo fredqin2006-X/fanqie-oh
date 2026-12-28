@@ -12,6 +12,13 @@
 ///    return `1301008 no available speech text`.
 library;
 
+import 'dart:convert';
+
+/// Legacy default-voice enum persisted by builds before #767.
+///
+/// Old `automatic` / dialogue / mature names are still decoded and migrated to
+/// concrete [DefaultVoicePreference] tone ids; new writes never store enum
+/// names.
 enum DefaultListeningVoice {
   automatic('自动'),
   dialogueUpgraded('多角色对话升级版'),
@@ -21,6 +28,104 @@ enum DefaultListeningVoice {
 
   const DefaultListeningVoice(this.label);
   final String label;
+}
+
+/// The user's global default 智能朗读 voice.
+///
+/// A concrete tone is identified by its backend [toneId]; [title] is only a
+/// display cache so the settings page can render it offline. [automatic] keeps
+/// the server's existing default order.
+class DefaultVoicePreference {
+  const DefaultVoicePreference.automatic() : toneId = '', title = '';
+
+  const DefaultVoicePreference.tone({required this.toneId, this.title = ''});
+
+  final String toneId;
+  final String title;
+
+  bool get isAutomatic => normalizedToneId.isEmpty;
+  String get normalizedToneId => toneId.trim();
+  String get normalizedTitle => title.trim();
+
+  String get label => isAutomatic
+      ? DefaultListeningVoice.automatic.label
+      : normalizedTitle.isEmpty
+      ? '音色 $normalizedToneId'
+      : normalizedTitle;
+
+  static DefaultVoicePreference fromLegacy(DefaultListeningVoice voice) =>
+      switch (voice) {
+        DefaultListeningVoice.automatic =>
+          const DefaultVoicePreference.automatic(),
+        DefaultListeningVoice.dialogueUpgraded =>
+          const DefaultVoicePreference.tone(toneId: '96', title: '多角色对话升级版'),
+        DefaultListeningVoice.dialogueClassic =>
+          const DefaultVoicePreference.tone(toneId: '57', title: '多角色对话经典版'),
+        DefaultListeningVoice.matureUpgraded =>
+          const DefaultVoicePreference.tone(toneId: '74', title: '成熟大叔升级版'),
+        DefaultListeningVoice.matureClassic =>
+          const DefaultVoicePreference.tone(toneId: '64', title: '成熟大叔'),
+      };
+
+  /// Decodes the current versioned JSON string, an old enum name, or any
+  /// corrupt/unknown value (falling back to automatic).
+  static DefaultVoicePreference decode(Object? raw) {
+    if (raw is! String) return const DefaultVoicePreference.automatic();
+    final value = raw.trim();
+    if (value.isEmpty) return const DefaultVoicePreference.automatic();
+    try {
+      final decoded = jsonDecode(value);
+      if (decoded is Map) {
+        if (decoded['mode'] == 'automatic') {
+          return const DefaultVoicePreference.automatic();
+        }
+        if (decoded['mode'] == 'tone') {
+          final id = '${decoded['id'] ?? ''}'.trim();
+          if (id.isEmpty) return const DefaultVoicePreference.automatic();
+          final cachedTitle = '${decoded['title'] ?? ''}'.trim();
+          return DefaultVoicePreference.tone(toneId: id, title: cachedTitle);
+        }
+        return const DefaultVoicePreference.automatic();
+      }
+    } catch (_) {
+      // Not JSON: fall through to the legacy enum-name decoder.
+    }
+    for (final voice in DefaultListeningVoice.values) {
+      if (voice.name == value) return fromLegacy(voice);
+    }
+    return const DefaultVoicePreference.automatic();
+  }
+
+  /// Whether [raw] is one of the pre-#767 enum-name strings.
+  static bool isLegacyStoredValue(Object? raw) {
+    if (raw is! String) return false;
+    final value = raw.trim();
+    return DefaultListeningVoice.values.any((voice) => voice.name == value);
+  }
+
+  String toStorageValue() => isAutomatic
+      ? jsonEncode({'v': 1, 'mode': 'automatic'})
+      : jsonEncode({
+          'v': 1,
+          'mode': 'tone',
+          'id': normalizedToneId,
+          'title': normalizedTitle,
+        });
+
+  @override
+  bool operator ==(Object other) =>
+      other is DefaultVoicePreference &&
+      other.normalizedToneId == normalizedToneId &&
+      other.normalizedTitle == normalizedTitle;
+
+  @override
+  int get hashCode => Object.hash(normalizedToneId, normalizedTitle);
+
+  @override
+  String toString() => isAutomatic
+      ? 'DefaultVoicePreference.automatic()'
+      : 'DefaultVoicePreference.tone(${normalizedToneId.trim()}, '
+            '${normalizedTitle.trim()})';
 }
 
 /// A selectable reading voice.
@@ -126,9 +231,24 @@ class AudioToneSet {
   /// Listening order for the supported dialogue and narrator variants.
   List<AudioTone> get preferredListeningTones => listeningTones();
 
+  /// Listening order for the book's TTS voices.
+  ///
+  /// A concrete [DefaultVoicePreference] puts that tone (matched by exact id)
+  /// first when this book offers it, then follows the usual automatic group
+  /// order. If the book does not offer that id, the automatic order is
+  /// returned unchanged so a missing voice is never requested. The legacy
+  /// [DefaultListeningVoice] enum is accepted for old callers and maps to the
+  /// equivalent concrete tone id.
   List<AudioTone> listeningTones([
-    DefaultListeningVoice preferred = DefaultListeningVoice.automatic,
+    Object preferred = const DefaultVoicePreference.automatic(),
   ]) {
+    final preference = switch (preferred) {
+      final DefaultVoicePreference value => value,
+      final DefaultListeningVoice value => DefaultVoicePreference.fromLegacy(
+        value,
+      ),
+      _ => const DefaultVoicePreference.automatic(),
+    };
     const groups = [
       {'多角色对话升级版', '多角色对话升级'},
       {'多角色对话经典版', '多角色对话经典', '多角色对话'},
@@ -150,15 +270,23 @@ class AudioToneSet {
       return title;
     }
 
-    final groupIndex = preferred.index - 1;
-    return [
-      for (final names in [
-        if (groupIndex >= 0) groups[groupIndex],
-        for (var i = 0; i < groups.length; i++)
-          if (i != groupIndex) groups[i],
-      ])
+    final automatic = [
+      for (final names in groups)
         for (final tone in ttsTones)
           if (tone.id.trim().isNotEmpty && names.contains(nameOf(tone))) tone,
+    ];
+    final selectedId = preference.normalizedToneId;
+    if (selectedId.isEmpty) return automatic;
+    final selected = [
+      for (final tone in ttsTones)
+        if (tone.id.trim() == selectedId) tone,
+    ];
+    if (selected.isEmpty) return automatic;
+    final seen = <String>{selectedId};
+    return [
+      ...selected,
+      for (final tone in automatic)
+        if (seen.add(tone.id.trim())) tone,
     ];
   }
 

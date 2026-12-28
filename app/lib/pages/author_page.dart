@@ -20,6 +20,7 @@ import '../widgets/home/home_design.dart';
 import '../widgets/home/home_feed_states.dart';
 import '../widgets/home/home_media_card.dart';
 import '../widgets/home/home_shelf.dart';
+import '../widgets/settings/settings_widgets.dart';
 import '../widgets/wenku/wenku_ui.dart';
 import 'detail_page.dart';
 
@@ -81,7 +82,7 @@ class _AuthorPageState extends State<AuthorPage> {
   /// 档案 (WenkuPage) paints the glass header over the scrolling body; 经典 puts
   /// a Material AppBar above it. The anchor is measured from that visible edge.
   double _anchorTopInset(BuildContext context, AppThemeStyle style) =>
-      style == AppThemeStyle.classic ? 0 : archiveChromeInset(context);
+      style != AppThemeStyle.archive ? 0 : archiveChromeInset(context);
 
   /// Data index of an anchored work row, or null for section anchors.
   int? _anchorIndexOf(String anchorId) {
@@ -144,7 +145,7 @@ class _AuthorPageState extends State<AuthorPage> {
   Widget build(BuildContext context) {
     final style = AppUiScope.of(context);
     _anchors.noteLayoutStyle(style);
-    if (style == AppThemeStyle.classic) {
+    if (style != AppThemeStyle.archive) {
       return _buildClassicPage(context, HomePalette.of(context));
     }
     return ArchiveFeaturePage(

@@ -22,7 +22,8 @@ import 'support/fakes.dart';
 void main() {
   testWidgets('缓存页标题与设置入口使用同一名称', (tester) async {
     SharedPreferences.setMockInitialValues({});
-    await tester.pumpWidget(
+    await pumpReaderWidget(
+      tester,
       MaterialApp(
         home: CachedBooksPage(
           cacheStore: _ManagedMemoryCache(),
@@ -30,7 +31,7 @@ void main() {
         ),
       ),
     );
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     expect(find.byType(ArchiveFeaturePage), findsOneWidget);
     expect(find.text('小说离线缓存'), findsOneWidget);
     expect(find.text('暂无缓存章节'), findsOneWidget);
@@ -62,7 +63,8 @@ void main() {
       title: '缓存章节',
       text: '缓存正文',
     );
-    await tester.pumpWidget(
+    await pumpReaderWidget(
+      tester,
       MaterialApp(
         theme: AppTheme.createTheme(Brightness.dark),
         home: CachedBooksPage(
@@ -71,13 +73,13 @@ void main() {
         ),
       ),
     );
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     final panel = find.byType(ContentPanel).first;
     final surface = tester.widget<Material>(
       find.descendant(of: panel, matching: find.byType(Material)).first,
     );
     expect(surface.color, const HomePalette(true, oled: true).surface);
-    await tester.pumpWidget(const SizedBox.shrink());
+    await pumpReaderWidget(tester, const SizedBox.shrink());
   });
 
   testWidgets('墨水屏下删除图标用黑色而不是删除红', (tester) async {
@@ -99,7 +101,8 @@ void main() {
       title: '缓存章节',
       text: '缓存正文',
     );
-    await tester.pumpWidget(
+    await pumpReaderWidget(
+      tester,
       MaterialApp(
         home: CachedBooksPage(
           cacheStore: cache,
@@ -107,10 +110,10 @@ void main() {
         ),
       ),
     );
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     final icon = tester.widget<Icon>(find.byIcon(LucideIcons.trash).first);
     expect(icon.color, Colors.black);
-    await tester.pumpWidget(const SizedBox.shrink());
+    await pumpReaderWidget(tester, const SizedBox.shrink());
   });
 
   testWidgets('repeated taps while history loads open only one reader', (
@@ -132,18 +135,19 @@ void main() {
       title: '缓存章节',
       text: '缓存正文',
     );
-    await tester.pumpWidget(
+    await pumpReaderWidget(
+      tester,
       MaterialApp(
         home: CachedBooksPage(cacheStore: cache, readerStore: history),
       ),
     );
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     await tester.tap(find.text('离线测试书'));
     await tester.tap(find.text('离线测试书'));
     history.pending.complete();
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     expect(find.byType(ReaderPage, skipOffstage: false), findsOneWidget);
-    await tester.pumpWidget(const SizedBox.shrink());
+    await pumpReaderWidget(tester, const SizedBox.shrink());
   });
 
   for (final scenario in [
@@ -187,17 +191,18 @@ void main() {
       final history = scenario.saved == null
           ? _UnreadableHistoryStore()
           : MemoryReaderStore(entry: scenario.saved);
-      await tester.pumpWidget(
+      await pumpReaderWidget(
+        tester,
         MaterialApp(
           home: CachedBooksPage(cacheStore: cache, readerStore: history),
         ),
       );
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       await tester.tap(find.text('离线测试书'));
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(find.textContaining('离线正文${scenario.chapter}'), findsOneWidget);
       expect(tester.takeException(), isNull);
-      await tester.pumpWidget(const SizedBox.shrink());
+      await pumpReaderWidget(tester, const SizedBox.shrink());
     });
   }
 
@@ -227,25 +232,26 @@ void main() {
           'position': 0.0,
         },
       );
-      await tester.pumpWidget(
+      await pumpReaderWidget(
+        tester,
         MaterialApp(
           home: CachedBooksPage(cacheStore: cache, readerStore: history),
         ),
       );
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       await tester.tap(find.text('离线测试书'));
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(find.textContaining('这段正文来自磁盘缓存'), findsOneWidget);
       await tester.binding.handlePopRoute();
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       await tester.tap(find.byTooltip('删除《离线测试书》缓存'));
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       await tester.tap(find.widgetWithText(FilledButton, '删除'));
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(find.textContaining('暂无缓存章节'), findsOneWidget);
       expect(history.entry?['chapterId'], '1');
       expect(await cache.cachedChapterIds('cached'), isEmpty);
-      await tester.pumpWidget(const SizedBox.shrink());
+      await pumpReaderWidget(tester, const SizedBox.shrink());
     },
   );
   testWidgets('经典主题恢复缓存统计、AppBar 与设置卡列表', (tester) async {
@@ -264,15 +270,52 @@ void main() {
     expect(find.byTooltip('删除《离线测试书》缓存'), findsOneWidget);
   });
 
+  testWidgets('缓存页汇总正文与插图，并在插图写入后刷新', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final cache = await _oneCachedBook();
+    final styles = await pumpCacheBooksWithStyle(tester, cache, classic: false);
+
+    expect(find.textContaining('占用空间：30 B'), findsOneWidget);
+    final row = find.byKey(const ValueKey('cached-book-row-cached'));
+    expect(
+      find.descendant(
+        of: row,
+        matching: find.textContaining('正文 30 B · 插图 0 B'),
+      ),
+      findsOneWidget,
+    );
+
+    cache.illustrationBytes['cached'] = 40;
+    cache.offlineImageChanges.value = (
+      bookId: 'cached',
+      chapterId: '1',
+      url: 'https://images.example.test/chapter.png',
+    );
+    await pumpReaderAndSettle(tester);
+    expect(find.textContaining('占用空间：70 B'), findsOneWidget);
+    expect(
+      find.descendant(
+        of: row,
+        matching: find.textContaining('正文 30 B · 插图 40 B'),
+      ),
+      findsOneWidget,
+    );
+
+    await styles.select(AppThemeStyle.classic);
+    await pumpReaderAndSettle(tester);
+    expect(find.textContaining('占用空间：70 B'), findsOneWidget);
+    expect(find.textContaining('正文 30 B · 插图 40 B'), findsNWidgets(2));
+  });
+
   testWidgets('经典主题删除单本后回到经典空态', (tester) async {
     SharedPreferences.setMockInitialValues({});
     final cache = await _oneCachedBook();
     await pumpCacheBooksWithStyle(tester, cache, classic: true);
 
     await tester.tap(find.byTooltip('删除《离线测试书》缓存'));
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     await tester.tap(find.widgetWithText(FilledButton, '删除'));
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
 
     expect(await cache.cachedChapterIds('cached'), isEmpty);
     expect(find.byType(CacheEmptyState), findsOneWidget);
@@ -287,7 +330,7 @@ void main() {
     final state = tester.state(find.byType(CachedBooksPage));
 
     await store.select(AppThemeStyle.archive);
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
 
     expect(find.byType(ArchiveFeaturePage), findsOneWidget);
     expect(find.byType(ClassicFeaturePage), findsNothing);
@@ -301,7 +344,8 @@ void main() {
     final cache = await _manyCachedBooks();
     final styleStore = AppThemeStyleStore()..value = AppThemeStyle.archive;
     addTearDown(styleStore.dispose);
-    await tester.pumpWidget(
+    await pumpReaderWidget(
+      tester,
       AppUiHost(
         store: styleStore,
         home: CachedBooksPage(
@@ -310,7 +354,7 @@ void main() {
         ),
       ),
     );
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
 
     final list = find.byKey(const ValueKey('cached-books-scroll'));
     final scrollable = find
@@ -323,7 +367,7 @@ void main() {
     final mid = _firstVisibleBook(tester, list);
     expect(mid, isNotNull);
     await styleStore.select(AppThemeStyle.classic);
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
 
     expect(find.byType(ClassicFeaturePage), findsOneWidget);
     final midAfter = _firstVisibleBook(tester, list);
@@ -338,7 +382,7 @@ void main() {
     await tester.pump();
     final tail = _firstVisibleBook(tester, list);
     await styleStore.select(AppThemeStyle.archive);
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
 
     expect(find.byType(ArchiveFeaturePage), findsOneWidget);
     final tailAfter = _firstVisibleBook(tester, list);
@@ -408,7 +452,8 @@ Future<AppThemeStyleStore> pumpCacheBooksWithStyle(
   final store = AppThemeStyleStore()
     ..value = classic ? AppThemeStyle.classic : AppThemeStyle.archive;
   addTearDown(store.dispose);
-  await tester.pumpWidget(
+  await pumpReaderWidget(
+    tester,
     AppUiHost(
       store: store,
       home: CachedBooksPage(
@@ -417,7 +462,7 @@ Future<AppThemeStyleStore> pumpCacheBooksWithStyle(
       ),
     ),
   );
-  await tester.pumpAndSettle();
+  await pumpReaderAndSettle(tester);
   return store;
 }
 
@@ -439,6 +484,7 @@ class _DelayedHistoryStore extends MemoryReaderStore {
 
 class _ManagedMemoryCache extends ChapterCacheStore {
   final memory = MemoryChapterCache();
+  final illustrationBytes = <String, int>{};
 
   @override
   Future<String?> read({required String bookId, required String chapterId}) =>
@@ -481,6 +527,11 @@ class _ManagedMemoryCache extends ChapterCacheStore {
           ),
         ),
   ];
+
+  @override
+  Future<Map<String, int>> offlineIllustrationBytes(
+    Iterable<String> bookIds,
+  ) async => {for (final id in bookIds) id: ?illustrationBytes[id]};
 
   @override
   Future<void> clear({String? bookId}) async {

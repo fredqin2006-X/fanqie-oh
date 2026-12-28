@@ -18,6 +18,7 @@ import 'detail_style.dart';
 /// The bar is always mounted — while loading it renders disabled instead of
 /// disappearing, so the page never jumps when data arrives.
 class ClassicDetailReadBar extends StatelessWidget {
+  final Key readButtonKey;
   final String label;
   final bool opening;
 
@@ -41,6 +42,7 @@ class ClassicDetailReadBar extends StatelessWidget {
 
   const ClassicDetailReadBar({
     super.key,
+    this.readButtonKey = const Key('detail_read_button'),
     required this.label,
     required this.opening,
     required this.onRead,
@@ -109,7 +111,7 @@ class ClassicDetailReadBar extends StatelessWidget {
                         child: IgnorePointer(
                           ignoring: !active,
                           child: HomePressable(
-                            key: const Key('detail_read_button'),
+                            key: readButtonKey,
                             onTap: onRead,
                             borderRadius: BorderRadius.circular(999),
                             child: Container(

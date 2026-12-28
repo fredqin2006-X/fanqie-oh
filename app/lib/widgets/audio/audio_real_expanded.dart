@@ -72,6 +72,22 @@ class _AudioRealExpandedTranscriptState
   List<ChapterParagraph> _paragraphs = const [];
   List<GlobalKey> _paragraphKeys = const [];
   Object? _paragraphsSource;
+  final _indices = <int, int>{};
+  List<ValueNotifier<_WordHighlight?>> _highlights = const [];
+  _WordHighlight? _active;
+  Record? _bodyStyle;
+  Widget? _body;
+
+  void _resetHighlights() {
+    for (final highlight in _highlights) {
+      highlight.dispose();
+    }
+    _highlights = const [];
+    _indices.clear();
+    _active = null;
+    _body = null;
+  }
+
   String _paragraphsTitle = '';
   int _followedIndex = -1;
   bool _followScheduled = false;
@@ -96,6 +112,7 @@ class _AudioRealExpandedTranscriptState
 
   @override
   void dispose() {
+    _resetHighlights();
     _scroll.dispose();
     super.dispose();
   }
@@ -115,6 +132,12 @@ class _AudioRealExpandedTranscriptState
       for (final block in body.blocks)
         if (block is ChapterParagraph && block.text.trim().isNotEmpty) block,
     ];
+    _resetHighlights();
+    _highlights = List.generate(_paragraphs.length, (i) {
+      final id = _paragraphs[i].paraIndex;
+      if (id != null) _indices.putIfAbsent(id, () => i);
+      return ValueNotifier<_WordHighlight?>(null);
+    });
     _paragraphKeys = [for (var i = 0; i < _paragraphs.length; i++) GlobalKey()];
   }
 
@@ -132,7 +155,26 @@ class _AudioRealExpandedTranscriptState
     }
     final highlight = _highlightAt(widget.position);
     _scheduleFollow(highlight);
-    return LayoutBuilder(
+    if (highlight != _active) {
+      final previous = _active?.index;
+      if (previous != null && previous != highlight?.index) {
+        _highlights[previous].value = null;
+      }
+      if (highlight != null) _highlights[highlight.index].value = highlight;
+      _active = highlight;
+    }
+    final style = (
+      theme.ink,
+      theme.accent,
+      widget.fontSize,
+      widget.lineHeight,
+      widget.dark,
+    );
+    if (style != _bodyStyle) {
+      _bodyStyle = style;
+      _body = null;
+    }
+    return _body ??= LayoutBuilder(
       builder: (context, constraints) {
         final height = constraints.maxHeight.isFinite
             ? constraints.maxHeight
@@ -176,7 +218,11 @@ class _AudioRealExpandedTranscriptState
                     padding: const EdgeInsets.only(
                       bottom: AudioRealExpandedTranscript.paragraphSpacing,
                     ),
-                    child: _paragraphText(i, highlight, theme),
+                    child: ValueListenableBuilder<_WordHighlight?>(
+                      valueListenable: _highlights[i],
+                      builder: (context, hit, _) =>
+                          _paragraphText(i, hit, theme),
+                    ),
                   ),
               ],
             ),
@@ -244,14 +290,8 @@ class _AudioRealExpandedTranscriptState
   _WordHighlight? _highlightAt(Duration position) {
     final point = widget.timeTrack.pointAt(position);
     if (point == null || !point.isBody) return null;
-    var index = -1;
-    for (var i = 0; i < _paragraphs.length; i++) {
-      if (_paragraphs[i].paraIndex == point.startPara) {
-        index = i;
-        break;
-      }
-    }
-    if (index < 0) return null;
+    final index = _indices[point.startPara];
+    if (index == null) return null;
     final paragraph = _paragraphs[index];
     final length = paragraph.text.length;
     final start = _startOffset(paragraph, point);

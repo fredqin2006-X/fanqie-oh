@@ -62,6 +62,8 @@ fn match_chapters(parts: &[&str], q: &Params) -> Option<RouteMatch> {
     }
     let mut p = q.clone();
     match parts[0] {
+        // 批量章节信息未实现；不能把 "infos" 当成章节 id。
+        "infos" => return None,
         "batch" => {
             p.set("api_type", "batch");
             return Some(RouteMatch {
@@ -153,6 +155,11 @@ fn match_books(parts: &[&str], q: &Params) -> Option<RouteMatch> {
         return None;
     }
     let id = parts[0];
+    // 官方已停用批量书籍详情；明确不匹配，让客户端立刻改走逐本查询，
+    // 而不是把 "batch" 当成书籍 id 去请求上游。
+    if id == "batch" {
+        return None;
+    }
     let mut p = q.clone();
     p.set("book_id", id);
 
@@ -197,6 +204,10 @@ fn match_books(parts: &[&str], q: &Params) -> Option<RouteMatch> {
         }),
         "comments" => Some(RouteMatch {
             api: "book_comments_legacy",
+            params: p,
+        }),
+        "strategy" => Some(RouteMatch {
+            api: "reader_strategy",
             params: p,
         }),
         "share" => Some(RouteMatch {
@@ -415,6 +426,12 @@ fn match_series(parts: &[&str], q: &Params) -> Option<RouteMatch> {
         return None;
     }
     let mut p = q.clone();
+    if parts == ["batch"] {
+        return Some(RouteMatch {
+            api: "series_batch",
+            params: p,
+        });
+    }
     p.set("series_id", parts[0]);
     if parts.len() == 2 && parts[1] == "related" {
         return Some(RouteMatch {
@@ -488,6 +505,12 @@ fn match_recommend(parts: &[&str], q: &Params) -> Option<RouteMatch> {
             params: q.clone(),
         });
     }
+    if parts[0] == "read-progress" {
+        return Some(RouteMatch {
+            api: "read_progress_recommend",
+            params: q.clone(),
+        });
+    }
     if parts[0] == "ugc-stories" {
         return Some(RouteMatch {
             api: "ugc_stories",
@@ -545,6 +568,12 @@ fn match_comments(parts: &[&str], q: &Params) -> Option<RouteMatch> {
         return None;
     }
     let mut p = q.clone();
+    if parts == ["config"] {
+        return Some(RouteMatch {
+            api: "comment_user_config",
+            params: p,
+        });
+    }
     // 复制链接的短链兜底（`LinkShareItem.java:86-104`）。
     if parts[0] == "short-url" {
         return Some(RouteMatch {

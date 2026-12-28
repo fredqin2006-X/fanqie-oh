@@ -11,10 +11,23 @@ import 'ai_client.dart';
 import 'ai_credentials.dart';
 import 'ai_models.dart';
 import 'ai_prompt.dart';
+import 'ai_punctuation.dart';
+import 'ai_reader_comments.dart';
+import 'ai_text_quality.dart';
 import 'ai_request_foreground.dart';
 import 'ai_protocol.dart';
 import 'ai_settings.dart';
 import 'ai_store.dart';
+
+/// 读者留言加载等步骤在取消时抛出的异常。
+///
+/// 与普通加载失败区分开：普通失败按没有留言继续，取消必须直接放弃请求。
+class AiRequestCancelled implements Exception {
+  const AiRequestCancelled();
+
+  @override
+  String toString() => 'REQUEST_ABORTED';
+}
 
 class AiTaskResult {
   const AiTaskResult({
@@ -30,6 +43,7 @@ class AiTaskResult {
     this.budgetMessage,
     this.rawResponse,
     this.usage = const AiUsage(),
+    this.fromCache = false,
   });
 
   final bool ok;
@@ -43,8 +57,11 @@ class AiTaskResult {
   final bool needsBudgetConfirmation;
   final String? budgetMessage;
 
-  /// Actual model content and provider usage of the final HTTP attempt.
-  /// Unknown usage stays unknown; estimated progress never enters this result.
+  /// 直接命中正式缓存，没有发起新的模型请求。
+  final bool fromCache;
+
+  /// 最后一次 HTTP 尝试的模型实际返回内容与提供商用量。
+  /// 用量未知时保持未知；估算进度不会写入这个结果。
   final String? rawResponse;
   final AiUsage usage;
 }
@@ -86,12 +103,18 @@ class AiCoordinator {
     bool confirmedOverBudget = false,
     bool automatic = false,
     String? behaviorPromptOverride,
-    // Test-console input snapshots; privacy and budget gates still read live
-    // settings before every HTTP request. Pass both snapshots together.
+    // 测试控制台输入的快照；隐私与预算门禁每次真正发 HTTP 前仍会读取
+    // 实时设置。两个快照必须成对传入。
     AiEffectiveSettings? settingsSnapshot,
     AiProviderProfile? providerSnapshot,
     bool allowRetries = true,
     bool? restoreCensoredWords,
+    // 本章读者留言：由程序整理的数据，只作为参考交给模型，不当作指令。
+    List<AiReaderComment>? comments,
+    // 读者留言的惰性加载器：正式缓存未命中、预算/开关/授权等全部门禁通过并且
+    // 即将真正发起模型请求时才会调用，缓存命中或被门禁拦下的请求不会碰段评
+    // 接口。加载失败按没有留言继续。
+    Future<List<AiReaderComment>> Function()? commentsLoader,
     Future<void>? cancelTrigger,
     void Function(AiRunState state)? onState,
     void Function(AiStreamProgress progress)? onProgress,
@@ -110,9 +133,9 @@ class AiCoordinator {
         ? _settings.resolvedPrompt(bookId)
         : AiResolvedPrompt(
             text: behaviorPromptOverride,
-            hash: _sha(behaviorPromptOverride),
+            hash: aiIntegrityHash(behaviorPromptOverride),
             source: 'trial',
-            promptId: 'trial_${_sha(behaviorPromptOverride)}',
+            promptId: 'trial_${aiIntegrityHash(behaviorPromptOverride)}',
             restoreCensoredWords: restore,
           );
     final key = _generationKey(bookId, snapshot.canonicalHash);
@@ -136,6 +159,7 @@ class AiCoordinator {
           runId: cachedFormal.activeRunId,
           snapshot: snapshot,
           formal: cachedFormal,
+          fromCache: true,
         );
       }
     }
@@ -193,8 +217,15 @@ class AiCoordinator {
     final generation = forceRefresh ? previous + 1 : previous;
     if (forceRefresh) _generations[key] = generation;
     final runId = _newId('run');
-    final configHash = _configHash(prompt, provider, model, restore);
-    final run = AiRunRecord(
+    var resolvedComments = comments;
+    final configHash = _configHash(
+      prompt,
+      provider,
+      model,
+      restore,
+      _commentFingerprint(resolvedComments),
+    );
+    var run = AiRunRecord(
       runId: runId,
       kind: kind,
       bookId: bookId,
@@ -210,12 +241,12 @@ class AiCoordinator {
     await _store.putRun(run);
     onState?.call(AiRunState.running);
 
-    final messages = aiBuildChatMessages(
-      behaviorPrompt: prompt.text,
-      outputMode: outputMode,
-      restoreCensoredWords: restore,
-      userContent: snapshot.requestText,
-    );
+    // 重复与标点线索等真正要拼请求消息时再分析，避免门禁/缓存/null/取消
+    // 路径上做无效的全章计算。
+    String? repeatSegment;
+    String? punctuationSegment;
+    // 请求消息等评论加载完再拼：重试与修复轮复用同一份，评论只加载一次。
+    List<Map<String, String>>? messages;
     final timeout = Duration(seconds: effective.requestTimeoutSeconds);
     var requestCount = 0;
     String? lastRawResponse;
@@ -229,7 +260,14 @@ class AiCoordinator {
 
     late final AiRequestLease foreground;
     try {
-      foreground = await AiRequestForeground.acquire();
+      foreground = await AiRequestForeground.acquire(
+        title: automatic
+            ? 'AI 预校对'
+            : kind == AiRunKind.trial
+            ? 'AI 试校对'
+            : 'AI 校对',
+        bookId: bookId,
+      );
     } on AiNetworkException catch (error) {
       await _store.putRun(
         run.copyWith(
@@ -253,6 +291,26 @@ class AiCoordinator {
       );
     }
 
+    void reportState(AiRunState state) {
+      switch (state) {
+        case AiRunState.running:
+          foreground.update('正在连接模型…');
+        case AiRunState.validating:
+          foreground.update('正在校验修改…');
+        case AiRunState.repairing:
+          foreground.update('正在重试校对…');
+        case AiRunState.success:
+          foreground.finish('校对已完成');
+        case AiRunState.cancelled:
+          foreground.finish('校对已取消');
+        case AiRunState.failed ||
+            AiRunState.storageFailed ||
+            AiRunState.interrupted:
+          foreground.finish('校对失败');
+      }
+      onState?.call(state);
+    }
+
     final foregroundAbort = foreground.abortTrigger;
     final abortTrigger = foregroundAbort == null
         ? cancelTrigger
@@ -261,7 +319,14 @@ class AiCoordinator {
         : Future.any<void>([foregroundAbort, cancelTrigger]);
 
     var aborted = false;
-    abortTrigger?.then((_) => aborted = true);
+    void markAborted() {
+      aborted = true;
+    }
+
+    abortTrigger?.then<void>(
+      (_) => markAborted(),
+      onError: (Object _, StackTrace _) => markAborted(),
+    );
 
     try {
       while (true) {
@@ -286,7 +351,7 @@ class AiCoordinator {
               detail: gate.message,
             ),
           );
-          onState?.call(blockedState);
+          reportState(blockedState);
           return AiTaskResult(
             ok: false,
             runId: runId,
@@ -333,7 +398,7 @@ class AiCoordinator {
               detail: reserved.reason ?? '预算已达上限',
             ),
           );
-          onState?.call(blockedState);
+          reportState(blockedState);
           return AiTaskResult(
             ok: false,
             runId: runId,
@@ -352,22 +417,112 @@ class AiCoordinator {
         // privacy/device gates immediately before the HTTP call and give the
         // reserved slot back if the user revoked consent meanwhile.
         final live = _settings.resolve(bookId);
-        final liveBlock = aborted
-            ? 'REQUEST_ABORTED'
-            : !live.enabled
-            ? 'DISABLED'
-            : _settings.device.deviceDisabled
-            ? 'DEVICE_DISABLED'
-            : !_settings.device.cloudConsent
-            ? 'CONSENT_REQUIRED'
-            : null;
+        var liveBlock = _liveBlockCode(live, aborted: aborted);
+        if (liveBlock == null && messages == null) {
+          // 评论只在确实要发模型请求时才加载：预算门、前台租约、实时授权复查
+          // 都已通过。重试/修复轮复用同一份评论，不会重复请求段评接口。
+          if (resolvedComments == null && commentsLoader != null) {
+            var commentsAborted = false;
+            try {
+              if (abortTrigger == null) {
+                resolvedComments = await commentsLoader();
+              } else {
+                final marker = Object();
+                final outcome = await Future.any<Object?>([
+                  commentsLoader().then<Object?>((value) => value),
+                  abortTrigger.then<Object?>(
+                    (_) => marker,
+                    onError: (Object _, StackTrace _) => marker,
+                  ),
+                ]);
+                if (identical(outcome, marker)) {
+                  commentsAborted = true;
+                } else {
+                  resolvedComments = outcome as List<AiReaderComment>;
+                }
+              }
+            } on AiRequestCancelled {
+              commentsAborted = true;
+            } catch (_) {
+              // 评论加载失败按没有留言继续；但停止/取消不能被当成「无评论」。
+              commentsAborted = aborted;
+              if (!commentsAborted) {
+                resolvedComments = const <AiReaderComment>[];
+              }
+            }
+            if (!commentsAborted && aborted) commentsAborted = true;
+            if (commentsAborted) {
+              await _budget.release(reservation);
+              await _store.putRun(
+                run.copyWith(
+                  state: AiRunState.cancelled,
+                  attemptCount: requestCount,
+                  finishedAt: DateTime.now(),
+                  errorCodes: const ['REQUEST_ABORTED'],
+                  detail: '用户停止了本次校对',
+                ),
+              );
+              reportState(AiRunState.cancelled);
+              return AiTaskResult(
+                ok: false,
+                runId: runId,
+                snapshot: snapshot,
+                error: '已停止本次校对',
+                errorCodes: const ['REQUEST_ABORTED'],
+                requestCount: requestCount,
+                rawResponse: lastRawResponse,
+                usage: lastUsage,
+              );
+            }
+            final updatedConfigHash = _configHash(
+              prompt,
+              provider,
+              model,
+              restore,
+              _commentFingerprint(resolvedComments),
+            );
+            if (updatedConfigHash != configHash) {
+              run = run.copyWith(configSnapshotHash: updatedConfigHash);
+              await _store.putRun(run);
+            }
+            // 评论加载可能耗时，期间用户取消或撤回授权时要重新拦住。
+            final liveAfter = _settings.resolve(bookId);
+            liveBlock = _liveBlockCode(liveAfter, aborted: aborted);
+          }
+          if (liveBlock == null) {
+            // 重复线索交给模型处理；即使本地没有发现重复，这一段也会固定注入
+            // 语义判断规则，只把线索列表置空（见 aiBuildRepeatCheckPrompt）。
+            repeatSegment ??= aiBuildRepeatCheckPrompt(
+              aiRepeatHintLines(analyzeAiTextQuality(snapshot.paragraphs)),
+            );
+            // 标点与符号问题同样在本地比对，位置直接交给模型。
+            punctuationSegment ??= aiBuildPunctuationCheckPrompt(
+              aiPunctuationHintLines(analyzeAiPunctuation(snapshot.paragraphs)),
+            );
+            // 读者留言只是参考数据：模型只能拿它定位「作者可能写错了哪里」。
+            final commentSegment =
+                resolvedComments == null || resolvedComments.isEmpty
+                ? null
+                : aiBuildReaderCommentPrompt(resolvedComments);
+            messages = aiBuildChatMessages(
+              behaviorPrompt: prompt.text,
+              outputMode: outputMode,
+              restoreCensoredWords: restore,
+              userContent: snapshot.requestText,
+              repeatSegment: repeatSegment,
+              punctuationSegment: punctuationSegment,
+              commentSegment: commentSegment,
+            );
+          }
+        }
         if (liveBlock != null) {
           await _budget.release(reservation);
           final message = switch (liveBlock) {
             'DISABLED' => 'AI 阅读优化未开启',
             'DEVICE_DISABLED' => '本机已停用 AI 请求',
             'REQUEST_ABORTED' => '已停止本次校对',
-            _ => '还没有同意把章节正文发送给第三方',
+            _ =>
+              _settings.device.cloudConsentBlockedReason ?? '需要同意上传章节正文与读者评论',
           };
           await _store.putRun(
             run.copyWith(
@@ -378,7 +533,7 @@ class AiCoordinator {
               detail: message,
             ),
           );
-          onState?.call(AiRunState.cancelled);
+          reportState(AiRunState.cancelled);
           return AiTaskResult(
             ok: false,
             runId: runId,
@@ -390,6 +545,7 @@ class AiCoordinator {
             usage: lastUsage,
           );
         }
+        final chatMessages = messages!;
         // The user's confirmation covers this one HTTP call, not every retry.
         overBudgetConfirmed = false;
         requestCount++;
@@ -402,12 +558,21 @@ class AiCoordinator {
             profile: requestProfile,
             apiKey: apiKey,
             model: model,
-            messages: messages,
+            messages: chatMessages,
             outputMode: outputMode,
             timeout: timeout,
             stream: true,
             attempt: attemptNo,
-            onProgress: onProgress,
+            onProgress: (progress) {
+              foreground.update(
+                progress.contentChars > 0
+                    ? '正在生成修改…'
+                    : progress.reasoningChars > 0
+                    ? '正在思考…'
+                    : '正在连接模型…',
+              );
+              onProgress?.call(progress);
+            },
             abortTrigger: abortTrigger,
           );
         } on AiNetworkException catch (error) {
@@ -456,7 +621,7 @@ class AiCoordinator {
                 detail: '用户停止了本次校对',
               ),
             );
-            onState?.call(AiRunState.cancelled);
+            reportState(AiRunState.cancelled);
             return AiTaskResult(
               ok: false,
               runId: runId,
@@ -483,6 +648,7 @@ class AiCoordinator {
             requestProfile = provider.copyWith(
               reasoningEffort: AiReasoningEffort.off,
             );
+            foreground.update('正在重试校对…');
             onNotice?.call('本次思考用尽输出，已切换为关闭思考重试');
             debugPrint(
               '[AI] thinking exhausted output; retrying with thinking disabled',
@@ -505,7 +671,7 @@ class AiCoordinator {
                   detail: '用户停止或前台服务已结束',
                 ),
               );
-              onState?.call(AiRunState.cancelled);
+              reportState(AiRunState.cancelled);
               return AiTaskResult(
                 ok: false,
                 runId: runId,
@@ -531,7 +697,7 @@ class AiCoordinator {
               detail: networkError.message,
             ),
           );
-          onState?.call(AiRunState.failed);
+          reportState(AiRunState.failed);
           return AiTaskResult(
             ok: false,
             runId: runId,
@@ -555,7 +721,7 @@ class AiCoordinator {
               detail: '模型响应过大',
             ),
           );
-          onState?.call(AiRunState.failed);
+          reportState(AiRunState.failed);
           return AiTaskResult(
             ok: false,
             runId: runId,
@@ -567,7 +733,7 @@ class AiCoordinator {
             usage: lastUsage,
           );
         }
-        onState?.call(AiRunState.validating);
+        reportState(AiRunState.validating);
         lastValidation = _validator.validateContent(text, snapshot);
         if (lastValidation.valid) {
           if (kind == AiRunKind.trial || kind == AiRunKind.promptOptimize) {
@@ -578,7 +744,7 @@ class AiCoordinator {
                 finishedAt: DateTime.now(),
               ),
             );
-            onState?.call(AiRunState.success);
+            reportState(AiRunState.success);
             return AiTaskResult(
               ok: true,
               runId: runId,
@@ -598,7 +764,7 @@ class AiCoordinator {
                 errorCodes: const ['STALE_GENERATION'],
               ),
             );
-            onState?.call(AiRunState.cancelled);
+            reportState(AiRunState.cancelled);
             return AiTaskResult(
               ok: false,
               runId: runId,
@@ -637,7 +803,7 @@ class AiCoordinator {
                   errorCodes: const ['STALE_GENERATION'],
                 ),
               );
-              onState?.call(AiRunState.cancelled);
+              reportState(AiRunState.cancelled);
               return AiTaskResult(
                 ok: current != null,
                 runId: runId,
@@ -660,7 +826,7 @@ class AiCoordinator {
                 detail: '$error',
               ),
             );
-            onState?.call(AiRunState.storageFailed);
+            reportState(AiRunState.storageFailed);
             return AiTaskResult(
               ok: false,
               runId: runId,
@@ -679,7 +845,7 @@ class AiCoordinator {
               finishedAt: DateTime.now(),
             ),
           );
-          onState?.call(AiRunState.success);
+          reportState(AiRunState.success);
           return AiTaskResult(
             ok: true,
             runId: runId,
@@ -710,7 +876,7 @@ class AiCoordinator {
               detail: '内容纠错次数已用完',
             ),
           );
-          onState?.call(AiRunState.failed);
+          reportState(AiRunState.failed);
           return AiTaskResult(
             ok: false,
             runId: runId,
@@ -725,7 +891,7 @@ class AiCoordinator {
         }
 
         contentRepairs++;
-        if (messages.length > 8) {
+        if (chatMessages.length > 8) {
           await _store.putRun(
             run.copyWith(
               state: AiRunState.failed,
@@ -734,7 +900,7 @@ class AiCoordinator {
               errorCodes: const ['RETRY_CONTEXT_EXCEEDED'],
             ),
           );
-          onState?.call(AiRunState.failed);
+          reportState(AiRunState.failed);
           return AiTaskResult(
             ok: false,
             runId: runId,
@@ -747,13 +913,13 @@ class AiCoordinator {
             usage: lastUsage,
           );
         }
-        messages
+        chatMessages
           ..add({'role': 'assistant', 'content': text})
           ..add({
             'role': 'user',
-            'content': _repairMessage(lastValidation.errors),
+            'content': aiBuildRepairMessage(lastValidation.errors),
           });
-        onState?.call(AiRunState.repairing);
+        reportState(AiRunState.repairing);
       }
     } finally {
       await foreground.release();
@@ -791,8 +957,11 @@ class AiCoordinator {
     if (_settings.device.deviceDisabled) {
       return const _Gate('DEVICE_DISABLED', '本机已停用 AI 请求');
     }
-    if (!_settings.device.cloudConsent) {
-      return const _Gate('CONSENT_REQUIRED', '还没有同意把章节正文发送给第三方');
+    if (!_settings.device.hasCloudConsent) {
+      return _Gate(
+        'CONSENT_REQUIRED',
+        _settings.device.cloudConsentBlockedReason ?? '需要同意上传章节正文与读者评论',
+      );
     }
     final decision = await _budget.check(bookId: bookId, automatic: automatic);
     if (!decision.allowed) {
@@ -809,18 +978,6 @@ class AiCoordinator {
       );
     }
     return null;
-  }
-
-  String _repairMessage(List<AiValidationIssue> errors) {
-    final payload = jsonEncode({
-      'code': 'OUTPUT_VALIDATION_FAILED',
-      'errors': errors.map((e) => e.toJson()).toList(),
-    });
-    return '请重新生成完整 JSON 对象和完整 edits 数组，保留正确项并修复全部错误。\n'
-        '不要把错误项删掉后只返回剩余项；不要输出解释。\n'
-        '$payload\n'
-        '重复 original 必须扩大包含未改上下文的片段；replacement 同时保留对应未改上下文；'
-        '所有项不得重叠，且 original 必须完整落在一个段落内。';
   }
 
   AiFormalCacheEntry _formalEntry({
@@ -856,12 +1013,25 @@ class AiCoordinator {
     );
   }
 
+  /// 实时授权/开关/取消门禁的状态码；null 表示可以继续发请求。
+  String? _liveBlockCode(AiEffectiveSettings live, {required bool aborted}) =>
+      aborted
+      ? 'REQUEST_ABORTED'
+      : !live.enabled
+      ? 'DISABLED'
+      : _settings.device.deviceDisabled
+      ? 'DEVICE_DISABLED'
+      : !_settings.device.hasCloudConsent
+      ? 'CONSENT_REQUIRED'
+      : null;
+
   String _configHash(
     AiResolvedPrompt prompt,
     AiProviderProfile provider,
     String model,
     bool restoreCensoredWords,
-  ) => _sha(
+    String commentFingerprint,
+  ) => aiIntegrityHash(
     jsonEncode({
       'provider': provider.id,
       'endpoint': provider.baseUrl,
@@ -871,19 +1041,30 @@ class AiCoordinator {
       'reasoningEffort': provider.reasoningEffort.name,
       'prompt': prompt.text,
       'restoreCensoredWords': restoreCensoredWords,
+      'comments': commentFingerprint,
     }),
   );
 
-  static String _sha(String value) {
-    // Avoid importing crypto in this orchestration file; the snapshot already
-    // provides SHA-256 for content. A stable non-crypto config digest is enough
-    // for metadata, while integrity comes from the formal record's content.
-    var hash = 2166136261;
-    for (final code in value.codeUnits) {
-      hash ^= code;
-      hash = (hash * 16777619) & 0x7fffffff;
-    }
-    return hash.toRadixString(16);
+  /// 读者评论的内容指纹：条数相同但内容变了也要区分，便于审计配置。
+  ///
+  /// 注意正式缓存的键只包含正文哈希（见 `runFormal` 开头的命中早退），
+  /// 评论变化不会自动使旧校对结果失效；只有用户手动重新校对（forceRefresh）
+  /// 时才会带上新评论重新请求。
+  String _commentFingerprint(List<AiReaderComment>? comments) {
+    if (comments == null || comments.isEmpty) return '';
+    return aiIntegrityHash(
+      jsonEncode([
+        for (final comment in comments)
+          [
+            comment.paragraphIndex,
+            comment.comment,
+            comment.quoted,
+            comment.start,
+            comment.end,
+            comment.isAuthor,
+          ],
+      ]),
+    );
   }
 
   static String _newId(String prefix) {

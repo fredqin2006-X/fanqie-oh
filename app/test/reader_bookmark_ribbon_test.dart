@@ -10,10 +10,8 @@ import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/pages/reader_page.dart';
 import 'package:fqapp/services/app_theme_style.dart';
 import 'package:fqapp/services/chapter_text_formatter.dart';
-import 'package:fqapp/services/encrypted_hive.dart';
 import 'package:fqapp/services/reader_bookmark_store.dart';
 import 'package:fqapp/services/reader_device.dart';
-import 'package:fqapp/services/secure_key_provider.dart';
 import 'package:fqapp/widgets/reader/reader_chapter_layout.dart';
 import 'package:fqapp/widgets/reader/reader_joined_scroll.dart';
 import 'package:fqapp/widgets/reader/reader_paged_view.dart';
@@ -58,11 +56,7 @@ void main() {
     );
     directory = await Directory.systemTemp.createTemp('fqapp-ribbon-reader-');
     Hive.init(directory.path);
-    await EncryptedHive.openBox<dynamic>(
-      Hive,
-      'reader_bookmarks_v1',
-      keys: SecureKeyProvider(storage: InMemorySecureKeyStorage()),
-    );
+    await Hive.openBox<dynamic>('reader_bookmarks_v1');
     previousHiveReady = ReaderBookmarkStore.hiveReady;
     ReaderBookmarkStore.hiveReady = true;
     persisted = ReaderBookmarkStore(hive: Hive);
@@ -76,12 +70,14 @@ void main() {
     persisted.changes.dispose();
     style.dispose();
     ReaderBookmarkStore.hiveReady = previousHiveReady;
-    await Hive.close();
+    if (Hive.isBoxOpen('reader_bookmarks_v1')) {
+      await Hive.box<dynamic>('reader_bookmarks_v1').close();
+    }
     await directory.delete(recursive: true);
   });
 
   test(
-    'encrypted store persists anchors and notifies additions and deletions',
+    'plaintext store persists anchors and notifies additions and deletions',
     () async {
       final mark = _mark(25);
       await persisted.add(mark);
@@ -114,7 +110,13 @@ void main() {
         content: ChapterContent.fromCacheText(_text(_chapters[0])),
         spec: rendered.spec,
       );
-      final block = layout.blocks[25];
+      final block = layout.blocks.firstWhere(
+        (block) =>
+            !block.isTitle &&
+            !block.isImage &&
+            layout.spec.verticalPadding + block.top >
+                controller.position.viewportDimension * 2,
+      );
       final line = block.lines.first;
       final top = layout.spec.verticalPadding + block.top + line.top;
       final bottom = top + line.height;
@@ -123,35 +125,35 @@ void main() {
       );
       expect(top, greaterThan(controller.position.viewportDimension * 2));
       await bookmarks.add(mark);
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(find.byKey(_ribbon), findsNothing);
 
       // Only scrolling changes here: no menu or parent rebuild should be needed.
       controller.jumpTo(top - controller.position.viewportDimension - 1);
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(find.byKey(_ribbon), findsNothing);
       controller.jumpTo(top - controller.position.viewportDimension + 1);
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(find.byKey(_ribbon), findsOneWidget);
 
       // A partially clipped first line is still visible and remains bookmarked.
       controller.jumpTo(top + line.height / 2);
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(find.byKey(_ribbon), findsOneWidget);
       controller.jumpTo(bottom + 1);
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(find.byKey(_ribbon), findsNothing);
       controller.jumpTo(top - 1);
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(find.byKey(_ribbon), findsOneWidget);
 
       await bookmarks.remove(mark.key);
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(find.byKey(_ribbon), findsNothing);
       expect(await bookmarks.loadBook(_bookId), isEmpty);
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox.shrink());
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
     },
   );
 
@@ -170,14 +172,14 @@ void main() {
       expect((await bookmarks.loadBook(_bookId)).single.key, mark.key);
 
       await tester.drag(find.byType(PageView), const Offset(-310, 0));
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(
         tester.widget<ReaderPagedView>(find.byType(ReaderPagedView)).pageIndex,
         1,
       );
       expect(_visibleRibbons(tester), isEmpty);
       await tester.drag(find.byType(PageView), const Offset(310, 0));
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(
         tester.widget<ReaderPagedView>(find.byType(ReaderPagedView)).pageIndex,
         0,
@@ -185,11 +187,11 @@ void main() {
       expect(_visibleRibbons(tester), hasLength(1));
 
       await bookmarks.remove(mark.key);
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(find.byKey(_ribbon), findsNothing);
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox.shrink());
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
     },
   );
 
@@ -208,7 +210,7 @@ void main() {
       final otherChapter = _mark(0, chapter: 1);
       await bookmarks.add(nextPage);
       await bookmarks.add(otherChapter);
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(_visibleRibbons(tester), isEmpty);
 
       await _pull(tester, '添加');
@@ -228,7 +230,7 @@ void main() {
       );
       expect(extra.key, isNot(added.key));
       await bookmarks.add(extra);
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(
         layout.pageForOffset(layout.displayOffsetForSource(extra.sourceOffset)),
         0,
@@ -249,7 +251,7 @@ void main() {
       expect(find.text('已添加书签'), findsOneWidget);
       expect(_visibleRibbons(tester), hasLength(1));
       await tester.drag(find.byType(PageView), const Offset(-310, 0));
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(
         tester.widget<ReaderPagedView>(find.byType(ReaderPagedView)).pageIndex,
         1,
@@ -287,19 +289,19 @@ void main() {
       for (final mark in [first, second, nextPage, otherChapter]) {
         await bookmarks.add(mark);
       }
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       final gate = Completer<void>();
       bookmarks.removeGate = gate.future;
       await _pull(tester, '删除');
       expect(bookmarks.removedKeys, [first.key]);
       await tester.drag(find.byType(PageView), const Offset(-310, 0));
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(
         tester.widget<ReaderPagedView>(find.byType(ReaderPagedView)).pageIndex,
         1,
       );
       gate.complete();
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(bookmarks.removedKeys, [first.key, second.key]);
       expect(
         (await bookmarks.loadBook(_bookId)).map((mark) => mark.key),
@@ -379,10 +381,10 @@ void main() {
       );
       expect(joined.chapterStart(1), greaterThan(layout.spec.viewport.height));
       await bookmarks.add(mark);
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
 
       joined.jumpToChapterOffset(1, top + line.height / 2);
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(joined.position!.index, 1);
       expect(joined.position!.scroll, closeTo(top + line.height / 2, .01));
       expect(
@@ -392,17 +394,17 @@ void main() {
       expect(find.byKey(_ribbon), findsOneWidget);
 
       joined.jumpToChapterOffset(1, top + line.height + 1);
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(find.byKey(_ribbon), findsNothing);
       joined.jumpToChapterOffset(1, top - 1);
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(find.byKey(_ribbon), findsOneWidget);
       await bookmarks.remove(mark.key);
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(find.byKey(_ribbon), findsNothing);
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox.shrink());
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
     },
   );
 }
@@ -419,7 +421,7 @@ Future<void> _pull(WidgetTester tester, String operation) async {
   await tester.pump();
   expect(find.text('松手$operation书签'), findsOneWidget);
   await gesture.up();
-  await tester.pumpAndSettle();
+  await pumpReaderAndSettle(tester);
 }
 
 /// PageView keeps adjacent pages mounted. A saved mark only counts when its
@@ -456,7 +458,8 @@ Future<void> _mount(
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.resetPhysicalSize);
   addTearDown(tester.view.resetDevicePixelRatio);
-  await tester.pumpWidget(
+  await pumpReaderWidget(
+    tester,
     AppUiHost(
       store: style,
       home: ReaderPage(
@@ -473,10 +476,10 @@ Future<void> _mount(
       ),
     ),
   );
-  await tester.pumpAndSettle();
+  await pumpReaderAndSettle(tester);
 }
 
-/// Deterministic widget-time storage; the real encrypted store is exercised
+/// Deterministic widget-time storage; the real plaintext store is exercised
 /// separately because its write queue must not cross fake/real async zones.
 class _Bookmarks extends ReaderBookmarkStore {
   final _records = <String, ReaderBookmark>{};
@@ -490,8 +493,12 @@ class _Bookmarks extends ReaderBookmarkStore {
       _records.values.where((mark) => mark.bookId == bookId).toList();
 
   @override
-  Future<void> add(ReaderBookmark record) async {
+  Future<void> add(
+    ReaderBookmark record, {
+    bool preserveExisting = false,
+  }) async {
     if (failAdd) throw StateError('add failed');
+    if (preserveExisting && _records.containsKey(record.key)) return;
     _records[record.key] = record;
     changes.value++;
   }

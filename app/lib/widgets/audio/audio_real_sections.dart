@@ -243,6 +243,21 @@ class AudioRealSubtitle extends StatelessWidget {
   /// 展开态入口；S6 接页内全文，这里允许为空。
   final VoidCallback? onExpand;
 
+  static Shader _fadeEdges(Rect bounds) {
+    final height = bounds.height;
+    return LinearGradient(
+      begin: Alignment.topCenter,
+      end: Alignment.bottomCenter,
+      colors: const [
+        Color(0x00FFFFFF),
+        Color(0xFFFFFFFF),
+        Color(0xFFFFFFFF),
+        Color(0x00FFFFFF),
+      ],
+      stops: [0, fadeExtent / height, 1 - fadeExtent / height, 1],
+    ).createShader(bounds);
+  }
+
   const AudioRealSubtitle({
     super.key,
     required this.track,
@@ -281,22 +296,7 @@ class AudioRealSubtitle extends StatelessWidget {
                     )
                   : ShaderMask(
                       blendMode: BlendMode.dstIn,
-                      shaderCallback: (bounds) => LinearGradient(
-                        begin: Alignment.topCenter,
-                        end: Alignment.bottomCenter,
-                        colors: const [
-                          Color(0x00FFFFFF),
-                          Color(0xFFFFFFFF),
-                          Color(0xFFFFFFFF),
-                          Color(0x00FFFFFF),
-                        ],
-                        stops: [
-                          0,
-                          fadeExtent / height,
-                          1 - fadeExtent / height,
-                          1,
-                        ],
-                      ).createShader(bounds),
+                      shaderCallback: _fadeEdges,
                       child: AudioSubtitleScroller(
                         track: track,
                         position: position,

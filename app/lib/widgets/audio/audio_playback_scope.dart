@@ -15,10 +15,25 @@ class AudioPlaybackScope extends StatefulWidget {
   /// Supplies the cold-start idle capsule. Null disables it.
   final RecentListenLoader? recentListen;
 
-  static Future<void> startSystemTts(BuildContext context, SystemTtsBook book) {
+  static Future<void> startSystemTts(
+    BuildContext context,
+    SystemTtsBook book, {
+    LegadoHttpTtsRule? httpRule,
+  }) {
     final owner = context.findAncestorStateOfType<_AudioPlaybackScopeState>();
     if (owner == null) throw StateError('当前阅读入口不支持持续朗读');
-    return owner.startSystemTts(book);
+    return owner.startSystemTts(book, httpRule: httpRule);
+  }
+
+  /// Applies updated TTS preferences live to an active system-TTS session, if any.
+  static Future<void> applySystemTtsPreferences(
+    BuildContext context,
+    SystemTtsPreferences prefs,
+  ) {
+    final owner = context.findAncestorStateOfType<_AudioPlaybackScopeState>();
+    final tts = owner?._tts;
+    if (tts == null || tts.closed) return Future<void>.value();
+    return tts.applyPreferences(prefs);
   }
 
   /// Stops a system-TTS session for [bookId], if one exists. Used before an AI
@@ -29,6 +44,22 @@ class AudioPlaybackScope extends StatefulWidget {
   ) {
     final owner = context.findAncestorStateOfType<_AudioPlaybackScopeState>();
     return owner?.stopSystemTtsForBook(bookId) ?? Future<void>.value();
+  }
+
+  /// Reuses the current system-TTS session when its book and chapter match.
+  static Future<bool> jumpActiveTtsToOffset(
+    BuildContext context, {
+    required String bookId,
+    required String chapterId,
+    required int offset,
+  }) {
+    final owner = context.findAncestorStateOfType<_AudioPlaybackScopeState>();
+    return owner?.jumpActiveTtsToOffset(
+          bookId: bookId,
+          chapterId: chapterId,
+          offset: offset,
+        ) ??
+        Future<bool>.value(false);
   }
 
   /// 在后台起播，不打开听书页；实现见 [ReaderAudioBridge]（同库 part）。
@@ -72,18 +103,6 @@ class AudioPlaybackScope extends StatefulWidget {
   static bool togglePlayback(BuildContext context, String bookId) {
     final owner = context.findAncestorStateOfType<_AudioPlaybackScopeState>();
     return owner?.togglePlayback(bookId) ?? false;
-  }
-
-  /// 阅读页手动翻页：把这本书的播放暂停。
-  ///
-  /// 官方 `handlePlayWhenPageChange`（`AudioSyncReaderController.java:1242-1295`）
-  /// 在同章翻页时 `pausePlayer()` 并亮出「原进度 / 从本页听」。和
-  /// [togglePlayback] 不同，这里只在正在播时暂停；已经是暂停态时调用不会反着
-  /// 播起来。
-  static void pauseIfPlaying(BuildContext context, String bookId) {
-    context.findAncestorStateOfType<_AudioPlaybackScopeState>()?.pauseIfPlaying(
-      bookId,
-    );
   }
 
   /// 把朗读切到 [chapterId]，并从 [position] 起播（双击跳读，可跨章）。
@@ -178,10 +197,16 @@ class _AudioPlaybackScopeState extends State<AudioPlaybackScope> {
   }
 
   Future<void> _beforePlay(NativePlayer player) async {
-    await _tts?.pause();
+    final tts = _tts;
+    // HTTP narration starts a native player for each sentence. Pausing its
+    // own session here would dispose that player before it can start.
+    if (tts != null && !identical(player, tts.httpPlayer)) {
+      await tts.pause();
+    }
     final session = _session;
     if (session == null || session._closed) return;
-    if (identical(player, session._player)) {
+    if (identical(player, session._player) ||
+        identical(player, session._stagedSelection?.player)) {
       await NativePlayer.pauseOthers(player);
     } else {
       await session._pauseForOtherMedia();
@@ -205,6 +230,22 @@ class _AudioPlaybackScopeState extends State<AudioPlaybackScope> {
     final session = _session;
     if (session == null || session._closed || !session._ready) return false;
     unawaited(session._seekTo(position));
+    return true;
+  }
+
+  Future<bool> jumpActiveTtsToOffset({
+    required String bookId,
+    required String chapterId,
+    required int offset,
+  }) async {
+    final tts = _tts;
+    if (tts == null ||
+        tts.closed ||
+        tts.book.bookId != bookId ||
+        tts.chapter.itemId != chapterId) {
+      return false;
+    }
+    await tts.openChapter(tts.index, offset: offset);
     return true;
   }
 
@@ -251,19 +292,6 @@ class _AudioPlaybackScopeState extends State<AudioPlaybackScope> {
     return true;
   }
 
-  /// 见 [AudioPlaybackScope.pauseIfPlaying]。
-  void pauseIfPlaying(String bookId) {
-    final tts = _tts;
-    if (tts != null && !tts.closed && tts.book.bookId == bookId) {
-      if (tts.wantPlay || tts.loading) unawaited(tts.pause());
-      return;
-    }
-    final session = _session;
-    if (session == null || session._closed) return;
-    if (!_sessionBookMatches(bookId) || !session._ready) return;
-    if (session._wantPlay) unawaited(session._pauseForOtherMedia());
-  }
-
   /// 见 [AudioPlaybackScope.jumpToChapter]。换章要重新加载音频源，所以不像
   /// [seekActive] 那样要求 _ready —— 正在缓冲中跳读也是合法操作。
   /// 见 [AudioPlaybackScope.timelineForChapter]。
@@ -282,7 +310,7 @@ class _AudioPlaybackScopeState extends State<AudioPlaybackScope> {
     if (index == session._index && session._subtitles.isNotEmpty) {
       return Future.value(session._subtitles);
     }
-    final key = '${session._toneId}|$audioChapterId';
+    final key = '${session._bookId}|${session._toneId}|$audioChapterId';
     final cached = _timelineCache[key];
     if (cached != null) return Future.value(cached);
     final pending = _timelinePending[key];
@@ -342,36 +370,21 @@ class _AudioPlaybackScopeState extends State<AudioPlaybackScope> {
         // 别名书（真人讲书的原著）：阅读页传的是原著 id，会话记的是音频
         // 专辑 id。命中别名时只复用，不关闭重开。
         final aliased = current._bookId != request.bookId;
-        if ((!request.resumeSession || request.startPosition != null) &&
+        if ((!request.resumeSession ||
+                request.startPosition != null ||
+                request.startParagraph != null ||
+                request.startFraction != null) &&
             request.chapters.isNotEmpty) {
-          final chapter =
-              request.chapters[request.startIndex.clamp(
-                0,
-                request.chapters.length - 1,
-              )];
-          final audioChapterId = _audioChapterIdFor(chapter.itemId);
-          if (audioChapterId != null) {
-            final index = current._chapters.indexWhere(
-              (c) => c.itemId == audioChapterId,
-            );
-            if (index >= 0) {
-              unawaited(
-                current._openChapter(
-                  index,
-                  position: request.startPosition,
-                  paragraph: request.startParagraph,
-                  fraction: request.startFraction,
-                  toneId: request.initialToneId,
-                  restoreHistory: true,
-                  autoplay: request.autoplay,
-                ),
+          final applied = await current._applyExplicitSourceRequest(request);
+          if (applied) return current;
+          if (aliased) {
+            if (mounted) {
+              ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+                const SnackBar(content: Text('当前声音无法定位这一段，请从听书页选择章节')),
               );
-              return current;
             }
+            return current;
           }
-          // 别名章节映射不到当前音频集：保持当前播放，拿原著 id 新建会话
-          // 只会得到一个不存在的音频书。
-          if (aliased) return current;
           // A refreshed directory can remove an old chapter. Start the exact
           // requested directory instead of silently retaining another chapter.
         } else {
@@ -410,7 +423,11 @@ class _AudioPlaybackScopeState extends State<AudioPlaybackScope> {
     await session?.close();
   }
 
-  Future<void> startSystemTts(SystemTtsBook book) {
+  Future<void> startSystemTts(
+    SystemTtsBook book, {
+    LegadoHttpTtsRule? httpRule,
+  }) async {
+    if (httpRule == null) requireSystemTtsSupport();
     final next = _queue.then((_) async {
       if (!mounted || book.chapters.isEmpty) return;
       await _closeCurrent();
@@ -419,6 +436,7 @@ class _AudioPlaybackScopeState extends State<AudioPlaybackScope> {
       late final SystemTtsPlayback session;
       session = SystemTtsPlayback(
         book,
+        httpRule: httpRule,
         beforePlay: () async {
           if (mounted && identical(_tts, session)) {
             await NativePlayer.pauseOthers();
@@ -471,8 +489,21 @@ class _AudioPlaybackScopeState extends State<AudioPlaybackScope> {
   Future<bool> resumeWithEngine(ListenEngine engine) async {
     final tts = _tts;
     if (tts != null && !tts.closed) {
-      if (engine == ListenEngine.system) {
+      if ((engine == ListenEngine.system && !tts.isHttpTts) ||
+          (engine == ListenEngine.http && tts.isHttpTts)) {
         await tts.resume();
+        return true;
+      }
+      if (engine == ListenEngine.http) {
+        await LegadoHttpTtsStore.instance.load();
+        final rule = LegadoHttpTtsStore.instance.selectedRule;
+        if (rule == null) return false;
+        await startSystemTts(tts.book, httpRule: rule);
+        return true;
+      }
+      if (engine == ListenEngine.system) {
+        if (!supportsSystemTts) return false;
+        await startSystemTts(tts.book);
         return true;
       }
       final book = tts.book;
@@ -481,7 +512,7 @@ class _AudioPlaybackScopeState extends State<AudioPlaybackScope> {
         title: book.title,
         cover: book.coverUrl,
         chapters: book.chapters,
-        startIndex: tts.index,
+        startIndex: tts.canonicalIndex,
       );
       try {
         final override = AudioPlaybackScope.startListeningOverride;
@@ -499,7 +530,7 @@ class _AudioPlaybackScopeState extends State<AudioPlaybackScope> {
     }
     final session = _session;
     if (session != null && !session._closed && session._ready) {
-      if (engine == ListenEngine.system) return false;
+      if (engine != ListenEngine.smart) return false;
       // 选择当前引擎只恢复播放，不能把缓冲中或已恢复的会话反向暂停。
       if (!session._wantPlay) await session._togglePlayback();
       return true;
@@ -507,13 +538,16 @@ class _AudioPlaybackScopeState extends State<AudioPlaybackScope> {
     return false;
   }
 
-  /// 这次换引擎是否必须经过阅读页：音频 → 系统朗读要正文，scope 给不出；
-  /// 系统朗读切智能朗读也优先走阅读页，起点（当前页）与跟随都留在书页。
+  /// 这次换引擎是否必须经过阅读页：音频 → 系统/HTTP 朗读要正文，scope 给不出；
+  /// 系统/HTTP 朗读切智能朗读也优先走阅读页，起点（当前页）与跟随都留在书页。
   bool _switchNeedsReader(ListenEngine engine) {
     final tts = _tts;
-    if (tts != null && !tts.closed) return engine == ListenEngine.smart;
+    if (tts != null && !tts.closed) {
+      return engine == ListenEngine.smart ||
+          (engine == ListenEngine.http) != tts.isHttpTts;
+    }
     final session = _session;
-    return session != null && !session._closed && engine == ListenEngine.system;
+    return session != null && !session._closed && engine != ListenEngine.smart;
   }
 
   /// Use the same audio/novel identity mapping as the reader's other controls.
@@ -551,7 +585,7 @@ class _AudioPlaybackScopeState extends State<AudioPlaybackScope> {
                 title: book.title,
                 cover: book.coverUrl,
                 chapters: book.chapters,
-                startIndex: session.index,
+                startIndex: session.canonicalIndex,
                 localOnly: book.localOnly,
                 chapterLoader: book.textLoader,
               ),

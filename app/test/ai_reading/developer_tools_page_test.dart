@@ -16,7 +16,9 @@ import 'package:fqapp/services/ai_reading/ai_controller.dart';
 import 'package:fqapp/services/ai_reading/ai_coordinator.dart';
 import 'package:fqapp/services/ai_reading/ai_credentials.dart';
 import 'package:fqapp/services/ai_reading/ai_prompt.dart';
+import 'package:fqapp/services/ai_reading/ai_punctuation.dart';
 import 'package:fqapp/services/ai_reading/ai_settings.dart';
+import 'package:fqapp/services/ai_reading/ai_text_quality.dart';
 import 'package:fqapp/services/ai_reading/ai_models.dart';
 import 'package:fqapp/services/app_style_tokens.dart';
 import 'package:fqapp/services/app_theme_style.dart';
@@ -752,6 +754,16 @@ void main() {
           behaviorPrompt: '全局校对规则',
           outputMode: AiOutputMode.jsonObject,
           restoreCensoredWords: true,
+          repeatSegment: aiBuildRepeatCheckPrompt(
+            aiRepeatHintLines(
+              analyzeAiTextQuality(aiSandboxSample.split('\n')),
+            ),
+          ),
+          punctuationSegment: aiBuildPunctuationCheckPrompt(
+            aiPunctuationHintLines(
+              analyzeAiPunctuation(aiSandboxSample.split('\n')),
+            ),
+          ),
         ),
       );
       expect(
@@ -857,6 +869,14 @@ void main() {
             behaviorPrompt: '下一次自定义规则',
             outputMode: AiOutputMode.jsonObject,
             restoreCensoredWords: false,
+            repeatSegment: aiBuildRepeatCheckPrompt(
+              aiRepeatHintLines(analyzeAiTextQuality('下一次的正文'.split('\n'))),
+            ),
+            punctuationSegment: aiBuildPunctuationCheckPrompt(
+              aiPunctuationHintLines(
+                analyzeAiPunctuation('下一次的正文'.split('\n')),
+              ),
+            ),
           ),
         ),
         findsOneWidget,

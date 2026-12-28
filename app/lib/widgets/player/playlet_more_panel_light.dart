@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import 'drama_orientation_row.dart';
 import 'player_toast.dart';
 import 'quality_icon.dart';
 
@@ -266,6 +267,7 @@ class PlayletMorePanelLight extends StatelessWidget {
                         foreground: _foreground(context),
                         labelStyle: _labelStyle(context),
                       ),
+                    const DramaOrientationRow(),
                   ]),
                 ],
               ),

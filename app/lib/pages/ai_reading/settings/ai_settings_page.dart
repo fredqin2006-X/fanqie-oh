@@ -97,7 +97,7 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
       await _saveGlobal(_settings.global.copyWith(enabled: false));
       return;
     }
-    if (!_settings.device.cloudConsent) {
+    if (!_settings.device.hasCloudConsent) {
       final profile = _settings.provider(_settings.global.providerId);
       final agreed = await showAiConsentDialog(
         context,
@@ -119,12 +119,31 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
 
   /// Withdraws the consent that was granted when the AI master switch was first
   /// enabled. Granting stays in that dialog, so no second consent entry exists.
+  /// 旧版只同意过章节正文的用户，需要明确重新同意发送章节正文与读者评论。
+  Future<void> _renewConsent() async {
+    final profile = _settings.provider(_settings.global.providerId);
+    final agreed = await showAiConsentDialog(
+      context,
+      host: profile?.host ?? '尚未配置的提供商',
+      model: _settings.global.modelId,
+    );
+    if (!agreed || !mounted) return;
+    try {
+      await _controller.setCloudConsent(true);
+    } catch (error) {
+      if (!mounted) return;
+      aiShowSnack(context, '保存云端同意失败：$error');
+    }
+  }
+
   Future<void> _toggleConsent() async {
     if (!_settings.device.cloudConsent) return;
     final confirmed = await showSettingsConfirmDialog(
       context: context,
-      title: '撤回云端正文传输同意？',
-      message: '撤回后不会再发起新请求；已保存的校对结果仍可查看。',
+      title: '撤回云端传输同意？',
+      message:
+          '撤回后不会再发起新请求，也不会再发送章节正文或读者评论；'
+          '已保存的校对结果仍可查看。',
       confirmLabel: '撤回同意',
       destructive: true,
     );
@@ -874,7 +893,14 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
   }
 
   Widget _advancedCard(BuildContext context) {
-    final consented = _settings.device.cloudConsent;
+    final device = _settings.device;
+    final consented = device.cloudConsent;
+    final needsRenewal = device.needsConsentRenewal;
+    ButtonStyle compactButtonStyle() => TextButton.styleFrom(
+      padding: const EdgeInsets.symmetric(horizontal: 8),
+      minimumSize: const Size(0, 32),
+      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+    );
     return SettingsGroupCard(
       children: [
         SettingsRow(
@@ -886,17 +912,25 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
             MaterialPageRoute<void>(builder: (_) => const DeveloperToolsPage()),
           ),
         ),
+        if (needsRenewal)
+          SettingsRow(
+            icon: Icons.cloud_sync_outlined,
+            title: '云端内容上传授权已更新',
+            subtitle: '旧授权只覆盖章节正文，需重新同意后才能发送章节正文与读者评论',
+            trailing: TextButton(
+              key: const ValueKey('ai_consent_renew'),
+              onPressed: _renewConsent,
+              style: compactButtonStyle(),
+              child: const Text('重新同意'),
+            ),
+          ),
         if (consented)
           SettingsRow(
             icon: Icons.cloud_outlined,
-            title: '正文上传授权',
+            title: '云端内容上传授权',
             trailing: TextButton(
               onPressed: _toggleConsent,
-              style: TextButton.styleFrom(
-                padding: const EdgeInsets.symmetric(horizontal: 8),
-                minimumSize: const Size(0, 32),
-                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-              ),
+              style: compactButtonStyle(),
               child: const Text('撤销'),
             ),
           ),

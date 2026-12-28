@@ -4,6 +4,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/services/listening_session.dart';
 import 'package:fqapp/services/reader_preferences.dart';
 import 'package:fqapp/services/reader_device.dart';
+import 'package:fqapp/services/reader_config_values.dart';
+import 'package:fqapp/widgets/reader/reader_configurable_tips.dart';
 import 'package:fqapp/widgets/reader/reader_player_pill.dart';
 import 'package:fqapp/widgets/reader/reader_status_bar.dart';
 
@@ -30,6 +32,11 @@ void main() {
     double scale = 1,
     bool reducedMotion = false,
     bool statusBar = false,
+    bool customFooter = false,
+    bool controlsVisible = false,
+    bool highlightOnScreen = true,
+    VoidCallback? onReturnOriginalProgress,
+    VoidCallback? onListenFromPage,
     ReaderThemePreset preset = ReaderThemePreset.light,
   }) async {
     await tester.pumpWidget(
@@ -45,9 +52,25 @@ void main() {
               child: ReaderPlayerPillHost(
                 bookId: 'book',
                 viewportChanges: viewport,
-                highlightOnScreen: () => true,
+                highlightOnScreen: () => highlightOnScreen,
+                onReturnOriginalProgress: onReturnOriginalProgress,
+                onListenFromPage: onListenFromPage,
                 preset: preset,
-                footerBuilder: statusBar
+                controlsVisible: controlsVisible,
+                footerBuilder: customFooter
+                    ? (player) => ReaderConfigurableTips(
+                        style: const ReaderConfigValues({'footerMode': 1}),
+                        header: false,
+                        preset: preset,
+                        status: ReaderDeviceStatus(time: DateTime(2026)),
+                        bookTitle: 'Book',
+                        chapterTitle: 'Chapter',
+                        progress: .42,
+                        chapterIndex: 0,
+                        chapterCount: 20,
+                        playerControl: player,
+                      )
+                    : statusBar
                     ? (player) => ReaderStatusBar(
                         preset: preset,
                         playerControl: player,
@@ -68,6 +91,93 @@ void main() {
       ),
     );
     await tester.pump();
+  }
+
+  testWidgets('narrow large text sync actions fit below prose and respond', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(240, 568));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    var original = 0;
+    var listen = 0;
+    await mount(
+      tester,
+      scale: 2.5,
+      statusBar: true,
+      highlightOnScreen: false,
+      onReturnOriginalProgress: () => original++,
+      onListenFromPage: () => listen++,
+    );
+    await tester.pump(const Duration(milliseconds: 350));
+    await tester.pump(const Duration(milliseconds: 350));
+    final body = tester.getRect(find.byKey(const ValueKey('body')));
+    final pill = tester.getRect(find.byKey(const ValueKey('reader_sync_pill')));
+    expect(pill.top, greaterThanOrEqualTo(body.bottom));
+    expect(pill.bottom, lessThanOrEqualTo(544));
+    expect(pill.left, greaterThanOrEqualTo(0));
+    expect(pill.right, lessThanOrEqualTo(240));
+    await tester.tap(find.byKey(const ValueKey('reader_sync_return_original')));
+    await tester.tap(
+      find.byKey(const ValueKey('reader_sync_listen_from_here')),
+    );
+    expect(original, 1);
+    expect(listen, 1);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  for (final customFooter in [false, true]) {
+    testWidgets(
+      '${customFooter ? 'custom hidden' : 'hidden'} footer reclaims space and keeps playback outside text',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(360, 640));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        ListeningSession.instance.clear();
+        await mount(tester, customFooter: customFooter);
+        final noSession = tester.getRect(find.byKey(const ValueKey('body')));
+        expect(noSession.bottom, 616); // 640 less the 24dp safe inset.
+        expect(find.byKey(const ValueKey('reader-player-slot')), findsNothing);
+
+        ListeningSession.instance.update(
+          bookId: 'book',
+          chapterId: 'chapter',
+          chapterTitle: 'Chapter',
+          position: Duration.zero,
+          duration: const Duration(minutes: 1),
+          playing: true,
+        );
+        await tester.pump();
+        await tester.pump();
+        final playing = tester.getRect(find.byKey(const ValueKey('body')));
+        expect(playing.top, noSession.top);
+        void expectSeparatePlayer() {
+          final pill = tester.getRect(
+            find.byKey(const ValueKey('reader_player_pill')),
+          );
+          expect(pill.top, greaterThanOrEqualTo(playing.bottom));
+          expect(pill.bottom, lessThanOrEqualTo(616));
+          expect(tester.getRect(find.byKey(const ValueKey('body'))), playing);
+        }
+
+        expectSeparatePlayer();
+        await tester.pump(const Duration(seconds: 5));
+        await tester.pump(const Duration(milliseconds: 350));
+        expectSeparatePlayer();
+        await mount(tester, customFooter: customFooter, controlsVisible: true);
+        await tester.pump(const Duration(milliseconds: 350));
+        expect(find.byType(ReaderPlayerPill), findsNothing);
+        expect(tester.getRect(find.byKey(const ValueKey('body'))), playing);
+        await mount(tester, customFooter: customFooter);
+        await tester.pump(const Duration(milliseconds: 350));
+        expectSeparatePlayer();
+        ListeningSession.instance.clear();
+        await tester.pump();
+        await tester.pump();
+        expect(tester.getRect(find.byKey(const ValueKey('body'))), noSession);
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
   }
 
   for (final size in [

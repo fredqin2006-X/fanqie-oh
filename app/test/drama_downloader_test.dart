@@ -5,6 +5,8 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:fqapp/models/media_item.dart';
+import 'package:fqapp/services/api_client.dart';
+import 'package:fqapp/services/download_manager.dart';
 import 'package:fqapp/services/drama_download_store.dart';
 import 'package:fqapp/services/drama_downloader.dart';
 import 'package:fqapp/services/episode_source_cache.dart';
@@ -36,13 +38,22 @@ class _FakeCdn {
 
   /// 恒 403 的路径：模拟过期的签名直链。
   String get staleUrl => 'http://127.0.0.1:${server.port}/stale';
+  int staleStatus = HttpStatus.forbidden;
+  int? firstStatus;
+  int requests = 0;
 
   Future<void> start() async {
     server = await HttpServer.bind('127.0.0.1', 0);
     server.listen((request) async {
+      requests++;
       // /stale 路径恒 403：模拟过期的签名直链。
       if (request.uri.path == '/stale') {
-        request.response.statusCode = 403;
+        request.response.statusCode = staleStatus;
+        await request.response.close();
+        return;
+      }
+      if (requests == 1 && firstStatus != null) {
+        request.response.statusCode = firstStatus!;
         await request.response.close();
         return;
       }
@@ -232,6 +243,81 @@ void main() {
     expect(downloader.value.single.status, DramaDownloadStatus.completed);
   });
 
+  test('HTTP 410 直链会刷新后完成', () async {
+    cdn.staleStatus = HttpStatus.gone;
+    var calls = 0;
+    final downloader = buildDownloader(
+      resolve: (episode) async =>
+          EpisodeSource(++calls == 1 ? cdn.staleUrl : cdn.url),
+    );
+    await downloader.enqueue(drama: drama(1), episodes: drama(1).episodes);
+    await settle(downloader);
+
+    expect(calls, 2);
+    expect(downloader.value.single.status, DramaDownloadStatus.completed);
+  });
+
+  test('刷新后仍失效会按原有次数终止', () async {
+    final downloader = buildDownloader(
+      resolve: (episode) async => EpisodeSource(cdn.staleUrl),
+    );
+    await downloader.enqueue(drama: drama(1), episodes: drama(1).episodes);
+    await settle(downloader);
+
+    expect(downloader.value.single.status, DramaDownloadStatus.failed);
+    expect(cdn.requests, 4);
+    expect(downloader.value.single.error, contains('403'));
+  });
+
+  test('CDN 404 会终止且不重试', () async {
+    cdn.firstStatus = HttpStatus.notFound;
+    final downloader = buildDownloader(
+      resolve: (episode) async => EpisodeSource(cdn.url),
+    );
+    await downloader.enqueue(drama: drama(1), episodes: drama(1).episodes);
+    await settle(downloader);
+
+    expect(downloader.value.single.status, DramaDownloadStatus.failed);
+    expect(cdn.requests, 1);
+  });
+
+  test('无效播放地址只取流一次', () async {
+    var calls = 0;
+    final downloader = buildDownloader(
+      resolve: (episode) async {
+        calls++;
+        return const EpisodeSource('');
+      },
+    );
+    await downloader.enqueue(drama: drama(1), episodes: drama(1).episodes);
+    await settle(downloader);
+
+    expect(downloader.value.single.status, DramaDownloadStatus.failed);
+    expect(calls, 1);
+    expect(cdn.requests, 0);
+  });
+
+  test('取流 HTTP 状态独立于展示文案决定是否重试', () async {
+    var calls = 0;
+    final downloader = buildDownloader(
+      resolve: (episode) async {
+        calls++;
+        if (calls == 1) {
+          throw const ApiException(
+            'HTTP 404',
+            statusCode: HttpStatus.serviceUnavailable,
+          );
+        }
+        return EpisodeSource(cdn.url);
+      },
+    );
+    await downloader.enqueue(drama: drama(1), episodes: drama(1).episodes);
+    await settle(downloader);
+
+    expect(calls, 2);
+    expect(downloader.value.single.status, DramaDownloadStatus.completed);
+  });
+
   test('waiting 态任务可直接暂停，恢复前不会被 pump 捡走', () async {
     final gate = Completer<void>();
     final downloader = buildDownloader(
@@ -336,6 +422,154 @@ void main() {
       ),
       isTrue,
     );
+  });
+
+  test('漫剧取消会中断正在收流的全部连接，清理半成品且不再发起请求', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    final requested = <String>[];
+    server.listen((request) async {
+      requested.add(request.uri.path);
+      // Keep the body open after a progress update, without waiting for EOF.
+      request.response.contentLength = 1024 * 1024;
+      request.response.add(Uint8List(320 * 1024));
+      await request.response.flush();
+    });
+    final series = CachedDrama(
+      id: 'manju1',
+      title: '测试漫剧',
+      cover: '',
+      kind: 'manju',
+      episodes: drama(8).episodes,
+    );
+    final engine = buildDownloader(
+      resolve: (episode) async => EpisodeSource(
+        'http://127.0.0.1:${server.port}/${episode.itemId}',
+        'abcd',
+        const [],
+      ),
+    );
+    final manager = DownloadManager(
+      dramaDownloader: engine,
+      includeGlobalNovels: false,
+    );
+    await engine.enqueue(drama: series, episodes: series.episodes);
+    await _waitFor(
+      () => engine.value.where((task) => task.received > 0).length == 3,
+    );
+    // A queued episode may have a partial file from an earlier session.
+    await File('${videoDir.path}/ep6.mp4.part').writeAsBytes([1, 2, 3]);
+    expect(manager.tasks.single.kind, 'manju');
+    await manager
+        .cancel(manager.tasks.single)
+        .timeout(const Duration(seconds: 3));
+    expect(requested, unorderedEquals(['/ep0', '/ep1', '/ep2']));
+    expect(engine.value, isEmpty);
+    expect(await store.totalBytes(), 0);
+    expect(videoDir.listSync().whereType<File>(), isEmpty);
+  });
+
+  test('取消整剧时同时停止并发集，不能在清理期间启动下一集', () async {
+    final started = <String>[];
+    final gate = Completer<void>();
+    final engine = buildDownloader(
+      concurrency: 2,
+      resolve: (episode) async {
+        started.add(episode.itemId);
+        if (episode.itemId != 'ep0') await gate.future;
+        return EpisodeSource(cdn.url, 'abcd', const []);
+      },
+    );
+    final manager = DownloadManager(
+      dramaDownloader: engine,
+      includeGlobalNovels: false,
+    );
+    final series = drama(8);
+    await engine.enqueue(drama: series, episodes: series.episodes);
+    await _waitFor(() => started.length == 3);
+    final saved = await store.episode('ep0');
+    expect(saved, isNotNull);
+    final cancellation = manager.cancel(manager.tasks.single);
+    final afterTap = manager.tasks;
+    gate.complete();
+    await cancellation;
+    expect(started, unorderedEquals(['ep0', 'ep1', 'ep2']));
+    expect(cdn.requests, 1);
+    expect(afterTap, isEmpty);
+    expect(manager.tasks, isEmpty);
+    expect(File(saved!.filePath).lengthSync(), saved.bytes);
+    expect(await store.isDownloaded('ep0'), isTrue);
+  });
+
+  test('取消手动下载不影响同剧自动预缓存，旧取流回调不能启动下载', () async {
+    final gate = Completer<void>();
+    final started = <String>[];
+    final engine = buildDownloader(
+      concurrency: 2,
+      resolve: (episode) async {
+        started.add(episode.itemId);
+        await gate.future;
+        return EpisodeSource(cdn.url, 'abcd', const []);
+      },
+    );
+    final manager = DownloadManager(
+      dramaDownloader: engine,
+      includeGlobalNovels: false,
+    );
+    final series = drama(4);
+    await engine.enqueue(
+      drama: series,
+      episodes: [series.episodes.first],
+      auto: true,
+    );
+    await engine.enqueue(
+      drama: series,
+      episodes: series.episodes.skip(1).toList(),
+    );
+    await _waitFor(() => started.length == 2);
+    final cancellation = manager.cancel(manager.tasks.single);
+    try {
+      await cancellation.timeout(const Duration(seconds: 2));
+    } finally {
+      gate.complete();
+      await cancellation;
+      await settle(engine);
+    }
+    expect(engine.value.single.auto, isTrue);
+    expect(await store.isDownloaded('ep0'), isTrue);
+    expect(cdn.requests, 1);
+    expect(started, unorderedEquals(['ep0', 'ep1']));
+  });
+
+  test('取消也覆盖还在读取缓存目录的同剧追加批次，之后可以立即重下', () async {
+    final gated = _GatedEpisodeStore(videoDir);
+    final engine = DramaDownloader(
+      store: gated,
+      resolve: (_) async => EpisodeSource(cdn.url, 'abcd', const []),
+    );
+    final manager = DownloadManager(
+      dramaDownloader: engine,
+      includeGlobalNovels: false,
+    );
+    final series = drama(5);
+    await engine.enqueue(drama: series, episodes: [series.episodes.first]);
+    engine.pause('ep0');
+    expect(manager.tasks.single.canCancel, isTrue);
+    final adding = engine.enqueue(
+      drama: series,
+      episodes: series.episodes.skip(1).toList(),
+    );
+    await gated.started.future;
+    final cancel = manager.cancel(manager.tasks.single);
+    gated.release.complete();
+    await adding;
+    await cancel;
+    expect(engine.value, isEmpty);
+    expect(cdn.requests, 0);
+    await engine.enqueue(drama: series, episodes: [series.episodes.last]);
+    await settle(engine);
+    expect(await gated.isDownloaded('ep4'), isTrue);
+    expect(cdn.requests, 1);
   });
 
   test('discard 清任务与半成品，不影响已完成集', () async {
@@ -577,4 +811,19 @@ Future<void> _waitFor(bool Function() condition) async {
     await Future<void>.delayed(const Duration(milliseconds: 10));
   }
   fail('条件在时限内未满足');
+}
+
+class _GatedEpisodeStore extends MemoryDramaDownloadStore {
+  _GatedEpisodeStore(Directory root) : super(videoDirectory: root);
+  final started = Completer<void>();
+  final release = Completer<void>();
+
+  @override
+  Future<CachedEpisode?> episode(String itemId) async {
+    if (itemId == 'ep2' && !started.isCompleted) {
+      started.complete();
+      await release.future;
+    }
+    return super.episode(itemId);
+  }
 }

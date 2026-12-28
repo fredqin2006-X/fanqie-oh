@@ -8,9 +8,12 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/pages/cached_dramas_page.dart';
+import 'package:fqapp/pages/player_page.dart';
+import 'package:fqapp/services/app_theme.dart';
 import 'package:fqapp/services/app_theme_style.dart';
 import 'package:fqapp/services/drama_download_store.dart';
 import 'package:fqapp/services/drama_downloader.dart';
+import 'package:fqapp/services/drama_feature_preferences.dart';
 import 'package:fqapp/services/episode_source_cache.dart';
 import 'package:fqapp/services/platform_capabilities.dart';
 import 'package:fqapp/widgets/cache/cache_page_widgets.dart';
@@ -172,24 +175,28 @@ void main() {
 
   for (final platform in TargetPlatform.values) {
     for (final classic in [false, true]) {
-      testWidgets('$platform 经典=$classic：空态引导符合平台能力', (tester) async {
-        await pumpDramaCacheWithStyle(tester, classic: classic);
+      testWidgets(
+        '$platform 经典=$classic：空态引导符合平台能力',
+        (tester) async {
+          await pumpDramaCacheWithStyle(tester, classic: classic);
 
-        expect(find.textContaining('暂无离线缓存'), findsOneWidget);
-        if (!supportsVideoPlayback) {
-          expect(
-            find.text('当前平台暂不支持视频播放，可在此查看和删除已有缓存；缓存不会被自动清理。'),
-            findsOneWidget,
-          );
-          expect(find.textContaining('更多 → 离线缓存'), findsNothing);
-          expect(find.textContaining('加密离线播放'), findsNothing);
-        } else {
-          expect(
-            find.text('播放页「更多 → 离线缓存」选择想下载的集；下载的内容不会被自动清理。'),
-            findsOneWidget,
-          );
-        }
-      }, variant: TargetPlatformVariant({platform}));
+          expect(find.textContaining('暂无离线缓存'), findsOneWidget);
+          if (!supportsVideoPlayback) {
+            expect(
+              find.text('当前平台暂不支持视频播放，可在此查看和删除已有缓存；缓存不会被自动清理。'),
+              findsOneWidget,
+            );
+            expect(find.textContaining('更多 → 离线缓存'), findsNothing);
+            expect(find.textContaining('加密离线播放'), findsNothing);
+          } else {
+            expect(
+              find.text('播放页「更多 → 离线缓存」选择想下载的集；下载的内容不会被自动清理。'),
+              findsOneWidget,
+            );
+          }
+        },
+        variant: TargetPlatformVariant({platform}),
+      );
     }
   }
 
@@ -220,6 +227,103 @@ void main() {
     expect(find.byKey(const ValueKey('download-task-ep9')), findsOneWidget);
     // 任务在 resolver 里卡住：状态已是「下载中」（_pump 先置态再跑）。
     expect(find.text('下载中'), findsOneWidget);
+  });
+
+  testWidgets('可取消单集任务且不触碰已经完成的缓存', (tester) async {
+    final gate = Completer<EpisodeSource>();
+    final pending = DramaDownloader(
+      store: store,
+      concurrency: 1,
+      resolve: (_) => gate.future,
+    );
+    await pending.enqueue(
+      drama: CachedDrama(
+        id: 'series1',
+        title: '测试剧',
+        cover: '',
+        episodes: [
+          Chapter(itemId: 'ep0', title: '第一集', volumeName: ''),
+          Chapter(itemId: 'ep1', title: '第二集', volumeName: ''),
+        ],
+      ),
+      episodes: [
+        Chapter(itemId: 'ep0', title: '第一集', volumeName: ''),
+        Chapter(itemId: 'ep1', title: '第二集', volumeName: ''),
+      ],
+    );
+    await tester.runAsync(() async {
+      for (var attempt = 0; attempt < 50; attempt++) {
+        if (pending.value.any(
+              (task) => task.status == DramaDownloadStatus.downloading,
+            ) &&
+            pending.value.any(
+              (task) => task.status == DramaDownloadStatus.waiting,
+            )) {
+          break;
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+    });
+    expect(pending.value.map((task) => task.itemId).toSet(), {'ep0', 'ep1'});
+    expect(pending.value.map((task) => task.status).toSet(), {
+      DramaDownloadStatus.downloading,
+      DramaDownloadStatus.waiting,
+    });
+    await tester.pumpWidget(
+      MaterialApp(
+        home: CachedDramasPage(store: store, downloader: pending),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const ValueKey('download-pause-ep1')), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('download-pause-ep1')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('download-resume-ep1')), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('download-cancel-ep1')));
+    await tester.pumpAndSettle();
+    expect(pending.value.map((task) => task.itemId), ['ep0']);
+    expect(await store.isDownloaded('ep1'), isFalse);
+
+    gate.complete(EpisodeSource('http://127.0.0.1:1/unused.mp4'));
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 50)),
+    );
+  });
+
+  testWidgets('墨水屏下离线缓存集行原地提示，保留缓存管理', (tester) async {
+    addTearDown(() => einkModeNotifier.value = false);
+    einkModeNotifier.value = true;
+    await seed();
+    await pumpPage(tester);
+    await tester.tap(find.text('测试剧'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('drama-episode-ep1')));
+    await tester.pumpAndSettle();
+    expect(find.byType(PlayerPage), findsNothing);
+    expect(find.text(DramaFeaturePreferences.hiddenReason), findsOneWidget);
+    expect(find.byKey(const ValueKey('drama-episode-ep1')), findsOneWidget);
+  });
+
+  testWidgets('离线缓存集行打开对应集号播放', (tester) async {
+    await seed();
+    final observer = _CapturePlayer();
+    await tester.pumpWidget(
+      MaterialApp(
+        navigatorObservers: [observer],
+        home: CachedDramasPage(store: store, downloader: downloader),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('测试剧'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('drama-episode-ep1')));
+    await tester.pumpAndSettle();
+    final player = observer.player!;
+    expect(player.startIndex, 1);
+    expect(player.eps[player.startIndex].itemId, 'ep1');
+    expect(player.shortSeries, isTrue);
   });
 
   testWidgets('删除整剧后回到空态：引擎不残留已完成任务行', (tester) async {
@@ -282,37 +386,43 @@ void main() {
     expect(find.text('已完成'), findsNothing);
   });
 
-  testWidgets('经典主题恢复缓存统计、设置卡列表与 AppBar 管理动作', (tester) async {
-    await seed();
-    await pumpDramaCacheWithStyle(tester, classic: true);
+  testWidgets(
+    '经典主题恢复缓存统计、设置卡列表与 AppBar 管理动作',
+    (tester) async {
+      await seed();
+      await pumpDramaCacheWithStyle(tester, classic: true);
 
-    expect(find.byType(ClassicFeaturePage), findsOneWidget);
-    expect(find.byType(ArchiveFeaturePage), findsNothing);
-    expect(find.byType(CacheSummaryCard), findsOneWidget);
-    expect(find.text('已缓存 1 部 · 共 2 集'), findsOneWidget);
-    expect(
-      find.text(supportsVideoPlayback ? '占用空间：4.0 KB · 加密离线播放' : '占用空间：4.0 KB'),
-      findsOneWidget,
-    );
-    expect(find.byType(ArchiveSection), findsNothing);
-    expect(find.byKey(const ValueKey('dramas-more-actions')), findsNothing);
-    expect(find.byKey(const ValueKey('dramas-pause-all')), findsOneWidget);
-    expect(find.byKey(const ValueKey('dramas-resume-all')), findsOneWidget);
-    expect(find.byKey(const ValueKey('dramas-clear-all')), findsOneWidget);
-    // 没有在途任务时暂停/继续禁用，清空可用。
-    expect(
-      tester
-          .widget<IconButton>(find.byKey(const ValueKey('dramas-pause-all')))
-          .onPressed,
-      isNull,
-    );
-    expect(
-      tester
-          .widget<IconButton>(find.byKey(const ValueKey('dramas-clear-all')))
-          .onPressed,
-      isNotNull,
-    );
-  }, variant: TargetPlatformVariant(TargetPlatform.values.toSet()));
+      expect(find.byType(ClassicFeaturePage), findsOneWidget);
+      expect(find.byType(ArchiveFeaturePage), findsNothing);
+      expect(find.byType(CacheSummaryCard), findsOneWidget);
+      expect(find.text('已缓存 1 部 · 共 2 集'), findsOneWidget);
+      expect(
+        find.text(
+          supportsVideoPlayback ? '占用空间：4.0 KB · 加密离线播放' : '占用空间：4.0 KB',
+        ),
+        findsOneWidget,
+      );
+      expect(find.byType(ArchiveSection), findsNothing);
+      expect(find.byKey(const ValueKey('dramas-more-actions')), findsNothing);
+      expect(find.byKey(const ValueKey('dramas-pause-all')), findsOneWidget);
+      expect(find.byKey(const ValueKey('dramas-resume-all')), findsOneWidget);
+      expect(find.byKey(const ValueKey('dramas-clear-all')), findsOneWidget);
+      // 没有在途任务时暂停/继续禁用，清空可用。
+      expect(
+        tester
+            .widget<IconButton>(find.byKey(const ValueKey('dramas-pause-all')))
+            .onPressed,
+        isNull,
+      );
+      expect(
+        tester
+            .widget<IconButton>(find.byKey(const ValueKey('dramas-clear-all')))
+            .onPressed,
+        isNotNull,
+      );
+    },
+    variant: TargetPlatformVariant(TargetPlatform.values.toSet()),
+  );
 
   testWidgets('经典 AppBar 清空全部仍走确认并刷新空态', (tester) async {
     await seed();
@@ -500,6 +610,18 @@ void main() {
     return (id: 'series$index', offset: contentTop - rect.top);
   }
   return null;
+}
+
+// 只检查入参，避免在缓存页测试中启动原生播放器。
+class _CapturePlayer extends NavigatorObserver {
+  PlayerPage? player;
+
+  @override
+  void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    if (previousRoute == null || route is! MaterialPageRoute) return;
+    player = route.builder(navigator!.context) as PlayerPage;
+    scheduleMicrotask(() => navigator!.pop());
+  }
 }
 
 class _CountingDownloader extends DramaDownloader {

@@ -11,14 +11,22 @@ import '../services/api_client.dart';
 import '../services/app_log.dart';
 import '../services/app_style_tokens.dart';
 import '../services/app_theme_style.dart';
+import '../services/theme_package.dart';
 import '../services/book_open_preferences.dart';
 import '../services/chapter_cache_store.dart';
+import '../services/connectivity_status.dart';
 import '../services/desktop_platform.dart';
+import '../services/drama_feature_preferences.dart';
 import '../services/frame_stats.dart';
 import '../services/shell_visibility.dart';
 import '../services/home_continue_preferences.dart';
 import '../services/home_page_affinity.dart';
+import '../services/legado_source_store.dart';
 import '../services/library_store.dart';
+import '../services/plugin_manager.dart';
+import '../widgets/book_source_switcher.dart';
+import 'legado_book_pages.dart';
+import 'plugin_source_pages.dart';
 import '../widgets/home/classic_home_feed_states.dart';
 import '../widgets/home/classic_home_skeleton.dart';
 import '../widgets/home/classic_home_stream_footer.dart';
@@ -36,12 +44,12 @@ import '../widgets/home/home_skeleton.dart';
 import '../widgets/home/home_tab_bar.dart';
 import '../widgets/home/ugc_story_feed.dart';
 import '../widgets/desktop_shell_scope.dart';
+import '../widgets/theme_backdrop.dart';
 import '../widgets/tab_swipe_area.dart';
 import 'cached_book_reader.dart';
 import 'category_page.dart';
 import 'detail_page.dart';
 import 'rank_page.dart';
-import 'search_page.dart';
 import 'home_provider.dart';
 
 /// 书城首页：以书为主的书架。
@@ -139,6 +147,14 @@ class _HomePageState extends ConsumerState<HomePage> {
   int _localRevision = 0;
   Timer? _loadMoreTimer;
   bool _visible = false;
+  bool _routeVisible = true;
+  bool _localDirty = false;
+  late final _sources = Listenable.merge([
+    PluginManager.instance,
+    LegadoSourceStore.instance,
+  ]);
+  List<HomeCategory>? _visibleCategories;
+  bool? _categoriesWithDrama;
 
   /// Cached slivers capture geometry/props as well as data. Include the
   /// interpolated radius so AnimatedTheme cannot leave a halfway value cached.
@@ -192,6 +208,7 @@ class _HomePageState extends ConsumerState<HomePage> {
   @override
   void initState() {
     super.initState();
+    DramaFeaturePreferences.visibility.addListener(_onDramaChanged);
     final store = LibraryStore.instance;
     if (store.isInitialized) {
       _historyListenable = store.historyListenable
@@ -202,15 +219,45 @@ class _HomePageState extends ConsumerState<HomePage> {
       _onLocalDataChanged,
     );
     unawaited(HomeContinuePreferences.instance.load());
+    unawaited(PluginManager.instance.init());
+    unawaited(LegadoSourceStore.instance.init());
     shellVisibleTab.addListener(_onShellVisibility);
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) ref.read(homeProvider.notifier).load();
-    });
+    PluginManager.instance.addListener(_onSourceChanged);
+    LegadoSourceStore.instance.addListener(_onSourceChanged);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _onSourceChanged());
+  }
+
+  bool? _showDefault;
+
+  void _onSourceChanged() {
+    if (!mounted || _showDefault == usingDefaultBookSource) return;
+    setState(() => _showDefault = usingDefaultBookSource);
+    _loadMoreTimer?.cancel();
+    _loadMoreTimer = null;
+    if (usingDefaultBookSource) {
+      unawaited(ref.read(homeProvider.notifier).load());
+    }
+  }
+
+  void _onDramaChanged() {
+    _tabProgress.value = 0;
+    _blocksBody = null;
+    _gridSliver = null;
+    _onLocalDataChanged();
+    final index = ref.read(homeProvider).tabIndex;
+    if (index < homeCategories.length &&
+        !DramaFeaturePreferences.allowsLabel(homeCategories[index].label)) {
+      _selectTab(0);
+    }
   }
 
   void _onLocalDataChanged() {
     if (!mounted) return;
     // 阅读史/开关变了：继续阅读那一行要跟着换，「复用旧 body」的判据也失效。
+    if (!_visible) {
+      _localDirty = true;
+      return;
+    }
     _localRevision++;
     setState(() {});
   }
@@ -231,11 +278,17 @@ class _HomePageState extends ConsumerState<HomePage> {
       _tabBodies.clear();
       _tabBodyKeys.clear();
     }
+    _routeVisible = ModalRoute.isCurrentOf(context) ?? true;
     final visible =
-        shellVisibleTab.value == null ||
-        shellVisibleTab.value == widget.shellIndex;
+        _routeVisible &&
+        (shellVisibleTab.value == null ||
+            shellVisibleTab.value == widget.shellIndex);
     if (_visible == visible) return;
     _visible = visible;
+    if (visible && _localDirty) {
+      _localDirty = false;
+      _localRevision++;
+    }
     // Muting tickers does not stop this page's pagination timer.
     // Note: .agents/notes/implemented/bug-fix/2026-09-17-persistent-data-and-web-cancellation.md
     if (!_visible) {
@@ -253,10 +306,15 @@ class _HomePageState extends ConsumerState<HomePage> {
   void _onShellVisibility() {
     if (!mounted) return;
     final visible =
-        shellVisibleTab.value == null ||
-        shellVisibleTab.value == widget.shellIndex;
+        _routeVisible &&
+        (shellVisibleTab.value == null ||
+            shellVisibleTab.value == widget.shellIndex);
     if (_visible == visible) return;
     _visible = visible;
+    if (visible && _localDirty) {
+      _localDirty = false;
+      setState(() => _localRevision++);
+    }
     if (!_visible) {
       _loadMoreTimer?.cancel();
       _loadMoreTimer = null;
@@ -271,6 +329,8 @@ class _HomePageState extends ConsumerState<HomePage> {
   void dispose() {
     _loadMoreTimer?.cancel();
     shellVisibleTab.removeListener(_onShellVisibility);
+    PluginManager.instance.removeListener(_onSourceChanged);
+    LegadoSourceStore.instance.removeListener(_onSourceChanged);
     _historyListenable?.removeListener(_onLocalDataChanged);
     HomeContinuePreferences.instance.dismissedId.removeListener(
       _onLocalDataChanged,
@@ -281,11 +341,13 @@ class _HomePageState extends ConsumerState<HomePage> {
     for (final controller in _tabScrolls.values) {
       controller.dispose();
     }
+    DramaFeaturePreferences.visibility.removeListener(_onDramaChanged);
     _tabProgress.dispose();
     super.dispose();
   }
 
   void _onScroll() {
+    if (!usingDefaultBookSource) return;
     if (!mounted || !_visible) return;
     if (_isUgcTab(ref.read(homeProvider).tabIndex)) return;
     if (!_scroll.hasClients) {
@@ -299,6 +361,7 @@ class _HomePageState extends ConsumerState<HomePage> {
 
   /// Short and empty pages must continue even without a user scroll event.
   void _maybeLoadMore() {
+    if (!usingDefaultBookSource) return;
     if (!mounted || !_visible || _loadMoreTimer != null) return;
     final state = ref.read(homeProvider);
     if (_isUgcTab(state.tabIndex)) return;
@@ -342,7 +405,7 @@ class _HomePageState extends ConsumerState<HomePage> {
     final kind = _kindOf(state);
     return [
       for (final item in state.items)
-        if (item.kind == kind) item,
+        if (item.kind == kind && _allowsCard(item)) item,
     ];
   }
 
@@ -373,139 +436,220 @@ class _HomePageState extends ConsumerState<HomePage> {
     _tabStates[state.tabIndex] = state;
     _scheduleExternalSync();
     final palette = HomePalette.of(context);
-    final categories = _categoriesOf(state);
+    final allCategories = _categoriesOf(state);
+    final visibleTabs = [
+      for (var i = 0; i < allCategories.length; i++)
+        if (DramaFeaturePreferences.allowsLabel(allCategories[i].label)) i,
+    ];
+    if (_categoriesWithDrama != DramaFeaturePreferences.visible) {
+      _categoriesWithDrama = DramaFeaturePreferences.visible;
+      _visibleCategories = [
+        for (final index in visibleTabs) allCategories[index],
+      ];
+    }
+    final categories = _visibleCategories!;
+    final tabProgress = AppStyleTokens.of(context).isClassic
+        ? _tabProgress
+        : const AlwaysStoppedAnimation<double>(0);
+    final selected = visibleTabs
+        .indexOf(state.tabIndex)
+        .clamp(0, visibleTabs.length - 1);
+    void selectVisible(int index) {
+      if (index >= 0 && index < visibleTabs.length) {
+        _selectTab(visibleTabs[index]);
+      }
+    }
+
     final textScale = MediaQuery.textScalerOf(context).scale(16) / 16;
     return Scaffold(
       backgroundColor: palette.canvas,
-      body: Align(
-        alignment: Alignment.topCenter,
-        // 阅读宽度：手机/平板压 840（一屏三到五列，再宽眼睛就散）。
-        //
-        // 桌面不吃固定 1440：2560 的窗口里只占一半多，两侧各空 560dp。
-        // 宽度交给窗口后，列数由 homeShelfColumns 按「一格 190dp，钳 6–9 列」
-        // 反推（见 `widgets/home/home_shelf.dart`）：默认六列、全屏九列，
-        // 窗口再宽只把卡片放大，不会往格子里塞更多小封面。
-        child: ConstrainedBox(
-          constraints: BoxConstraints(
-            maxWidth:
-                isWindowsDesktop || MediaQuery.sizeOf(context).width >= 840
-                ? double.infinity
-                : 840,
-          ),
-          child: SafeArea(
-            bottom: false,
-            child: Column(
-              children: [
-                if (isWindowsDesktop && DesktopShellScope.hasFrameOf(context))
-                  DecoratedBox(
-                    decoration: BoxDecoration(
-                      color: palette.canvas,
-                      border: Border(bottom: BorderSide(color: palette.line)),
-                    ),
-                    child: Padding(
-                      padding: const EdgeInsets.only(right: homeGutter),
-                      child: Row(
-                        children: [
-                          Expanded(
-                            child: ValueListenableBuilder<double>(
-                              valueListenable: _tabProgress,
-                              builder: (context, progress, _) => HomeTabBar(
-                                selectedIndex: state.tabIndex,
-                                onSelect: _selectTab,
-                                categories: categories,
-                                progress: progress,
-                                showBottomBorder: false,
+      body: ThemeBackdrop(
+        child: Align(
+          alignment: Alignment.topCenter,
+          // 阅读宽度：手机/平板压 840（一屏三到五列，再宽眼睛就散）。
+          //
+          // 桌面不吃固定 1440：2560 的窗口里只占一半多，两侧各空 560dp。
+          // 宽度交给窗口后，列数由 homeShelfColumns 按「一格 190dp，钳 6–9 列」
+          // 反推（见 `widgets/home/home_shelf.dart`）：默认六列、全屏九列，
+          // 窗口再宽只把卡片放大，不会往格子里塞更多小封面。
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxWidth:
+                  isWindowsDesktop || MediaQuery.sizeOf(context).width >= 840
+                  ? double.infinity
+                  : 840,
+            ),
+            child: SafeArea(
+              bottom: false,
+              child: Column(
+                children: [
+                  if (isWindowsDesktop && DesktopShellScope.hasFrameOf(context))
+                    DecoratedBox(
+                      decoration: BoxDecoration(color: palette.canvas),
+                      child: Padding(
+                        padding: const EdgeInsets.only(right: homeGutter),
+                        child: Row(
+                          children: [
+                            Padding(
+                              padding: const EdgeInsets.only(left: homeGutter),
+                              child: ConstrainedBox(
+                                constraints: const BoxConstraints(
+                                  maxWidth: 160,
+                                ),
+                                child: const BookSourceSwitcherChip(),
                               ),
                             ),
-                          ),
-                          const SizedBox(width: 8),
-                          OutlinedButton.icon(
-                            key: const Key('home_category_button'),
-                            onPressed: _openCategory,
-                            style: OutlinedButton.styleFrom(
-                              foregroundColor: palette.ink,
-                              backgroundColor: palette.surface,
-                              side: BorderSide(color: palette.line),
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 12,
-                              ),
-                              minimumSize: const Size(0, 32),
-                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(8),
-                              ),
-                            ),
-                            icon: Icon(
-                              LucideIcons.layout_grid,
-                              size: 15,
-                              color: palette.ink,
-                            ),
-                            label: const Text(
-                              '分类',
-                              style: TextStyle(
-                                fontSize: 13,
-                                fontWeight: FontWeight.w500,
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: ListenableBuilder(
+                                listenable: _sources,
+                                builder: (context, _) {
+                                  if (!usingDefaultBookSource) {
+                                    return const SizedBox.shrink();
+                                  }
+                                  return ValueListenableBuilder<double>(
+                                    valueListenable: tabProgress,
+                                    builder: (context, progress, _) =>
+                                        HomeTabBar(
+                                          selectedIndex: selected,
+                                          onSelect: selectVisible,
+                                          categories: categories,
+                                          progress: progress,
+                                          showBottomBorder: false,
+                                        ),
+                                  );
+                                },
                               ),
                             ),
-                          ),
-                        ],
+                            const SizedBox(width: 8),
+                            OutlinedButton.icon(
+                              key: const Key('home_category_button'),
+                              onPressed: _openCategory,
+                              style: OutlinedButton.styleFrom(
+                                foregroundColor: palette.ink,
+                                backgroundColor: palette.surface,
+                                side: BorderSide(color: palette.line),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 12,
+                                ),
+                                minimumSize: const Size(0, 32),
+                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(8),
+                                ),
+                              ),
+                              icon: Icon(
+                                LucideIcons.layout_grid,
+                                size: 15,
+                                color: palette.ink,
+                              ),
+                              label: const Text(
+                                '分类',
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w500,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
-                    ),
-                  )
-                else ...[
-                  if (AppStyleTokens.of(context).isClassic)
-                    HomeHero(
-                      onSearch: _openSearch,
-                      onCategory: _openCategory,
-                      cueLoader: widget.cueLoader,
                     )
-                  else
-                    HomeMasthead(
-                      onSearch: _openSearch,
-                      onCategory: _openCategory,
+                  else ...[
+                    if (AppStyleTokens.of(context).isClassic)
+                      HomeHero(
+                        key: ValueKey(usingDefaultBookSource),
+                        leading: usingDefaultBookSource
+                            ? null
+                            : const BookSourceSwitcherChip(embedded: true),
+                        onSearch: _openSearch,
+                        onCategory: _openCategory,
+                        cueLoader: usingDefaultBookSource
+                            ? widget.cueLoader
+                            : null,
+                      )
+                    else
+                      HomeMasthead(
+                        leading: const BookSourceSwitcherChip(),
+                        onSearch: _openSearch,
+                        onCategory: _openCategory,
+                      ),
+                    ListenableBuilder(
+                      listenable: _sources,
+                      builder: (context, _) {
+                        if (!usingDefaultBookSource) {
+                          return const SizedBox.shrink();
+                        }
+                        return ValueListenableBuilder<double>(
+                          valueListenable: tabProgress,
+                          builder: (context, progress, _) => HomeTabBar(
+                            selectedIndex: selected,
+                            onSelect: selectVisible,
+                            categories: categories,
+                            progress: progress,
+                          ),
+                        );
+                      },
                     ),
-                  ValueListenableBuilder<double>(
-                    valueListenable: _tabProgress,
-                    builder: (context, progress, _) => HomeTabBar(
-                      selectedIndex: state.tabIndex,
-                      onSelect: _selectTab,
-                      categories: categories,
-                      progress: progress,
+                  ],
+                  Expanded(
+                    // Headers stay outside both the horizontal transform and
+                    // the vertical viewport, including loading/error states.
+                    child: ListenableBuilder(
+                      listenable: _sources,
+                      builder: (context, _) {
+                        final activeLegado =
+                            LegadoSourceStore.instance.activeSource;
+                        if (activeLegado != null) {
+                          return LegadoSourceHomeBody(source: activeLegado);
+                        }
+                        final effectivePlugin =
+                            PluginManager.instance.activePlugin;
+                        if (effectivePlugin != null) {
+                          final hasToolbar =
+                              !(isWindowsDesktop &&
+                                  DesktopShellScope.hasFrameOf(context));
+                          return PluginSourceHomeBody(
+                            plugin: effectivePlugin,
+                            hasHomeToolbar: hasToolbar,
+                          );
+                        }
+                        return LayoutBuilder(
+                          builder: (context, constraints) {
+                            final gridWidth =
+                                constraints.maxWidth - homeGutter * 2;
+                            // 短页要能自己续上：没有滚动事件时，也让页面在布局后
+                            // 检查一次是否已经到底。
+                            WidgetsBinding.instance.addPostFrameCallback((_) {
+                              if (mounted) _onScroll();
+                            });
+                            return ClipRect(
+                              child: TabSwipeArea.pages(
+                                index: selected,
+                                count: categories.length,
+                                onSelect: selectVisible,
+                                // The header lives outside the swipe area, so it
+                                // cannot see the drag offset; this is how the
+                                // underline learns to follow the finger.
+                                onProgress: (value) {
+                                  if (_tabProgress.value != value) {
+                                    _tabProgress.value = value;
+                                  }
+                                },
+                                pageBuilder: (context, target) => _buildTabPage(
+                                  visibleTabs[target],
+                                  gridWidth,
+                                  textScale,
+                                ),
+                              ),
+                            );
+                          },
+                        );
+                      },
                     ),
                   ),
                 ],
-                Expanded(
-                  // Headers stay outside both the horizontal transform and
-                  // the vertical viewport, including loading/error states.
-                  child: LayoutBuilder(
-                    builder: (context, constraints) {
-                      final gridWidth = constraints.maxWidth - homeGutter * 2;
-                      // 短页要能自己续上：没有滚动事件时，也让页面在布局后
-                      // 检查一次是否已经到底。
-                      WidgetsBinding.instance.addPostFrameCallback((_) {
-                        if (mounted) _onScroll();
-                      });
-                      return ClipRect(
-                        child: TabSwipeArea.pages(
-                          index: state.tabIndex,
-                          count: categories.length,
-                          onSelect: _selectTab,
-                          // The header lives outside the swipe area, so it
-                          // cannot see the drag offset; this is how the
-                          // underline learns to follow the finger.
-                          onProgress: (value) {
-                            if (_tabProgress.value != value) {
-                              _tabProgress.value = value;
-                            }
-                          },
-                          pageBuilder: (context, target) =>
-                              _buildTabPage(target, gridWidth, textScale),
-                        ),
-                      );
-                    },
-                  ),
-                ),
-              ],
+              ),
             ),
           ),
         ),
@@ -570,9 +714,16 @@ class _HomePageState extends ConsumerState<HomePage> {
         ? _tabBodies[target] ??= [SliverToBoxAdapter(child: _skeleton())]
         : _bodyFor(target, saved, gridWidth, textScale);
     return ColoredBox(
-      color: palette.canvas,
+      color:
+          Theme.of(context)
+                  .extension<ThemePresentation>()
+                  ?.background(Theme.of(context).brightness)
+                  .path !=
+              null
+          ? Colors.transparent
+          : palette.canvas,
       child: RefreshIndicator(
-        color: HomePalette.accent,
+        color: HomePalette.accentOf(context),
         backgroundColor: palette.surface,
         onRefresh: _refresh,
         child: CustomScrollView(
@@ -588,26 +739,33 @@ class _HomePageState extends ConsumerState<HomePage> {
   }
 
   Widget _skeleton() => AppStyleTokens.of(context).isClassic
-      ? const ClassicHomeSkeleton()
-      : const HomeSkeleton();
+      ? const ClassicHomeSkeleton(
+          loadingStatus: '正在加载首页推荐…',
+          showLoadingStatus: true,
+        )
+      : const HomeSkeleton(loadingStatus: '正在加载首页推荐…', showLoadingStatus: true);
 
   List<Widget> _contentSlivers(HomeState state, double gridWidth) {
     final classic = AppStyleTokens.of(context).isClassic;
     if (state.error != null &&
         state.items.isEmpty &&
         _cellsOfCurrentTab(state).isEmpty) {
+      final category = state.tabIndex == 0
+          ? '推荐'
+          : ref.read(homeProvider.notifier).identityOf(state.tabIndex).name;
+      final message = '暂时无法加载$category，稍后再试一次。';
       return [
         SliverToBoxAdapter(
           child: classic
               ? ClassicHomeFeedError(
                   headline: '故事还在路上',
-                  message: '暂时无法加载推荐，稍后再试一次。',
+                  message: message,
                   detail: state.error!,
                   onRetry: _refresh,
                 )
               : HomeFeedError(
                   headline: '故事还在路上',
-                  message: '暂时无法加载推荐，稍后再试一次。',
+                  message: message,
                   detail: state.error!,
                   onRetry: _refresh,
                 ),
@@ -752,7 +910,9 @@ class _HomePageState extends ConsumerState<HomePage> {
     final entries = <MediaItem>[];
     final seen = <String>{};
     var rendered = false;
-    for (final cell in cells) {
+    for (final original in cells) {
+      final cell = _visibleCell(original);
+      if (cell == null) continue;
       // 只有真拿到 widget 才算处理过。handles() 为真但 build() 返回 null 时
       // 要落到 card 分支，否则这个块会被静默跳过。
       final custom = HomeCellRenderers.handles(cell.showType)
@@ -939,16 +1099,36 @@ class _HomePageState extends ConsumerState<HomePage> {
       SliverToBoxAdapter(child: SizedBox(height: homeBottomClearance(context)));
 
   void _openSearch() {
-    Navigator.push(
-      context,
-      SearchRoute.open<void>(context, builder: (_) => const SearchPage()),
-    );
+    unawaited(openBookSourceSearch(context));
   }
 
   /// 官方搜索行右上角的「分类」入口（`alx.xml` `i_y`）。官方点它走
   /// `turnToCategoryTab` → `//category` 路由（`BookCategoryActivity` →
   /// `KmpCategoryFragment`）；这里打开同结构的分类页。
   void _openCategory() {
+    final activeLegado = LegadoSourceStore.instance.activeSource;
+    if (activeLegado != null) {
+      Navigator.push(
+        context,
+        MaterialPageRoute<void>(
+          builder: (_) => Scaffold(
+            appBar: AppBar(title: Text('${activeLegado.bookSourceName} · 分类')),
+            body: LegadoSourceHomeBody(source: activeLegado),
+          ),
+        ),
+      );
+      return;
+    }
+    final active = PluginManager.instance.activePlugin;
+    if (active != null) {
+      Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (_) => PluginSourceCategoryPage(plugin: active),
+        ),
+      );
+      return;
+    }
     Navigator.push(
       context,
       MaterialPageRoute(builder: (_) => const CategoryPage()),
@@ -961,6 +1141,27 @@ class _HomePageState extends ConsumerState<HomePage> {
   /// Note: 榜单目录与 rank_id 的来源 — 见
   /// .agents/notes/implemented/feature/2026-09-11-discovery-pages.md
   void _openRanks() {
+    final activeLegado = LegadoSourceStore.instance.activeSource;
+    if (activeLegado != null) {
+      Navigator.push(
+        context,
+        MaterialPageRoute<void>(
+          builder: (_) => Scaffold(
+            appBar: AppBar(title: Text('${activeLegado.bookSourceName} · 榜单')),
+            body: LegadoSourceHomeBody(source: activeLegado),
+          ),
+        ),
+      );
+      return;
+    }
+    final active = PluginManager.instance.activePlugin;
+    if (active != null) {
+      Navigator.push(
+        context,
+        MaterialPageRoute(builder: (_) => PluginSourceRankPage(plugin: active)),
+      );
+      return;
+    }
     Navigator.push(
       context,
       MaterialPageRoute(builder: (_) => const RankPage()),
@@ -983,16 +1184,47 @@ class _HomePageState extends ConsumerState<HomePage> {
     ];
   }
 
+  bool _allowsCard(MediaItem item) =>
+      DramaFeaturePreferences.visible ||
+      (!item.fromDramaCell && DramaFeaturePreferences.allowsKind(item.kind));
+
+  HomeCell? _visibleCell(HomeCell cell) {
+    if (DramaFeaturePreferences.visible) return cell;
+    if (!DramaFeaturePreferences.allowsLabel(cell.name)) return null;
+    final items = cell.items.where(_allowsCard).toList();
+    final children = [for (final child in cell.children) ?_visibleCell(child)];
+    if (items.isEmpty &&
+        children.every((child) => child.isEmpty) &&
+        (cell.showType != kHomeCellRank || !hasVisibleRankChoices(cell))) {
+      return null;
+    }
+    return HomeCell(
+      id: cell.id,
+      name: cell.name,
+      showType: cell.showType,
+      style: cell.style,
+      extra: cell.extra,
+      items: items,
+      children: children,
+      url: cell.url,
+    );
+  }
+
   void _openItem(MediaItem item) {
+    if (!_allowsCard(item)) return;
     openBookDetail(context, item);
   }
 
   Future<void> _resumeItem(MediaItem item) async {
+    final offlineOnly =
+        item.kind == 'manga' && !(await currentConnectivity()).online;
+    if (!mounted) return;
     if (await openRecentBook(
       context,
       item,
       cache: widget.cacheStore,
       readerStore: widget.readerStore,
+      offlineOnly: offlineOnly,
     )) {
       return;
     }

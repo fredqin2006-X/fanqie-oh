@@ -22,6 +22,7 @@ class AppUiHost extends StatelessWidget {
     required this.store,
     required this.home,
     this.navigatorKey,
+    this.brightness = Brightness.light,
     this.followTheme = true,
     this.themeAnimationDuration = const Duration(milliseconds: 200),
   });
@@ -29,12 +30,13 @@ class AppUiHost extends StatelessWidget {
   final AppThemeStyleStore store;
   final Widget home;
   final GlobalKey<NavigatorState>? navigatorKey;
+  final Brightness brightness;
   final bool followTheme;
   final Duration themeAnimationDuration;
 
   Widget _app(AppThemeStyle style) => MaterialApp(
     navigatorKey: navigatorKey,
-    theme: AppTheme.createTheme(Brightness.light, style: style),
+    theme: AppTheme.createTheme(brightness, style: style),
     themeAnimationDuration: themeAnimationDuration,
     builder: (context, child) =>
         AppUiScope(store: store, child: child ?? const SizedBox.shrink()),

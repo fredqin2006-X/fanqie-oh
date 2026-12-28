@@ -53,8 +53,8 @@ void main() {
         _item('123', title: '书旗书', source: 'shuqi'),
       );
     });
-    await tester.pumpWidget(_app());
-    await tester.pumpAndSettle();
+    await pumpReaderWidget(tester, _app());
+    await pumpReaderAndSettle(tester);
 
     expect(find.byKey(const ValueKey('shelf-book-book:123')), findsOneWidget);
     expect(
@@ -74,8 +74,8 @@ void main() {
         _item('123', title: '书旗书', source: 'shuqi'),
       );
     });
-    await tester.pumpWidget(_app());
-    await tester.pumpAndSettle();
+    await pumpReaderWidget(tester, _app());
+    await pumpReaderAndSettle(tester);
 
     await tester.tap(find.byKey(const ValueKey('shelf-book-shuqi/book:123')));
     for (
@@ -90,7 +90,7 @@ void main() {
       await tester.pump();
     }
     expect(find.byType(ShuqiDetailPage, skipOffstage: false), findsOneWidget);
-    await tester.pumpWidget(const SizedBox.shrink());
+    await pumpReaderWidget(tester, const SizedBox.shrink());
   });
 
   testWidgets('离线书旗从书架直读来源缓存并保留原书架元数据', (tester) async {
@@ -145,7 +145,8 @@ void main() {
         'episode': 0,
       };
     var directoryCalls = 0;
-    await tester.pumpWidget(
+    await pumpReaderWidget(
+      tester,
       _app(
         cache: cache,
         readerStore: history,
@@ -156,9 +157,9 @@ void main() {
         },
       ),
     );
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     await tester.tap(find.byKey(const ValueKey('shelf-book-shuqi/book:123')));
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
 
     final reader = tester.widget<ReaderPage>(find.byType(ReaderPage));
     expect(reader.bookId, 'shuqi:123');
@@ -173,8 +174,8 @@ void main() {
     expect(history.reads, greaterThan(0));
     expect(history.entries['123']!['chapterId'], '99');
     expect(history.entries['shuqi:123']!['source'], shuqiSourceId);
-    await tester.pumpWidget(const SizedBox.shrink());
-    await tester.pumpAndSettle();
+    await pumpReaderWidget(tester, const SizedBox.shrink());
+    await pumpReaderAndSettle(tester);
     expect(history.readSeconds, 0, reason: '书旗进度保存，但仍不计入阅读时长');
     expect(tester.takeException(), isNull);
   });
@@ -209,8 +210,8 @@ void main() {
         'time': DateTime.now().millisecondsSinceEpoch - 1,
       });
     });
-    await tester.pumpWidget(_app());
-    await tester.pumpAndSettle();
+    await pumpReaderWidget(tester, _app());
+    await pumpReaderAndSettle(tester);
 
     final fanqie = tester.widget<ShelfNovelRow>(
       find.byKey(const ValueKey('shelf-book-book:123')),
@@ -253,8 +254,8 @@ void main() {
         ],
       ),
     );
-    await tester.pumpWidget(_app(cache: cache));
-    await tester.pumpAndSettle();
+    await pumpReaderWidget(tester, _app(cache: cache));
+    await pumpReaderAndSettle(tester);
 
     expect(find.text('更新'), findsOneWidget);
     final fanqie = tester.widget<ShelfNovelRow>(
@@ -286,8 +287,8 @@ void main() {
         const ChapterCacheStats(chapterCount: 1, byteCount: 100),
       ),
     ]);
-    await tester.pumpWidget(_app(cache: cache));
-    await tester.pumpAndSettle();
+    await pumpReaderWidget(tester, _app(cache: cache));
+    await pumpReaderAndSettle(tester);
     for (var i = 0; i < 10; i++) {
       await tester.runAsync(
         () => Future<void>.delayed(const Duration(milliseconds: 10)),
@@ -305,14 +306,14 @@ void main() {
     );
 
     await tester.tap(find.byKey(const Key('shelf-filter')));
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     final cached = find.byKey(const ValueKey('shelf-filter-source-cached'));
     await tester.ensureVisible(cached);
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     await tester.tap(cached);
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     await tester.tapAt(const Offset(10, 10));
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
 
     expect(find.byKey(const ValueKey('shelf-book-book:123')), findsOneWidget);
     expect(

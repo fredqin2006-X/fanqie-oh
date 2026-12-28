@@ -13,6 +13,8 @@ use crate::endpoints::{Ctx, Params, Server};
 use crate::error::{ApiError, ApiResult};
 
 const BOOK_REVIEWS_PATH: &str = "/novel/commentapi/comment/list/";
+/// 段评内容的新接口（GET，响应是扁平的 `data.comments[]`）。
+const IDEA_COMMENT_LIST_PATH: &str = "/reading/ugc/idea/comment_list/v";
 const IDEA_LIST_PATH: &str = "/novel/commentapi/idea/list/";
 const COMMENT_REPLIES_PATH: &str = "/novel/commentapi/reply/list/";
 const CHAPTER_SUMMARY_PATH: &str = "/reading/reader/item_summary/mget/v";
@@ -231,6 +233,158 @@ fn idea_list_body(item_id: &str, item_version: &str, comment_source: i64) -> Api
     serde_json::to_vec(&body).map_err(|e| ApiError::Internal(e.to_string()))
 }
 
+/// `UgcRelativeType` 里段评所在的容器类型：`group_id` 是章节 id。
+const PARAGRAPH_GROUP_TYPE: i64 = 15;
+
+/// 上游业务码。旧接口失效后用大写的 `Code`/`Message` 信封回 HTTP 200。
+fn business_code(payload: &Value) -> i64 {
+    let code = payload
+        .get("code")
+        .filter(|v| !v.is_null())
+        .or_else(|| payload.get("Code"));
+    match code {
+        Some(Value::Number(n)) => n.as_i64().unwrap_or(-1),
+        Some(Value::String(s)) => s.trim().parse().unwrap_or(-1),
+        _ => 0,
+    }
+}
+
+fn is_business_success(payload: &Value) -> bool {
+    matches!(business_code(payload), 0 | 200)
+}
+
+/// 服务端标记可能是 bool、数字、字符串或对象，统一成 0/1。
+/// 空对象、`0`、`"0"`、`"false"` 都是「没有」。
+fn flag(value: &Value) -> i64 {
+    let set = match value {
+        Value::Null => false,
+        Value::Bool(b) => *b,
+        Value::Number(n) => n.as_f64() != Some(0.0),
+        Value::String(s) => !matches!(s.trim(), "" | "0" | "false"),
+        Value::Array(a) => !a.is_empty(),
+        Value::Object(o) => o.values().any(|v| flag(v) == 1),
+    };
+    i64::from(set)
+}
+
+/// 新接口的一条扁平评论 -> 旧 `data_list[]` 条目。缺 `group_id` 时用容器 id。
+fn legacy_entry(raw: &Value, container_id: &str) -> Value {
+    let user = &raw["user_info"];
+    // 大图优先；两个字段都是 URL 数组。
+    let images: Vec<Value> = ["expand_image_url", "image_url"]
+        .iter()
+        .filter_map(|key| raw[*key].as_array())
+        .find(|list| !list.is_empty())
+        .map(|list| {
+            list.iter()
+                .filter_map(|v| v.as_str().or_else(|| v["web_url"].as_str()))
+                .map(|url| json!({ "web_url": url }))
+                .collect()
+        })
+        .unwrap_or_default();
+    let group_id = match raw["group_id"].as_str() {
+        Some(id) if !id.is_empty() => id,
+        _ => container_id,
+    };
+    json!({
+        "comment": {
+            "comment_id": raw["comment_id"],
+            "group_id": group_id,
+            "has_author_digg": flag(&raw["has_author_digg"]),
+            "comment_expand_status": flag(&raw["comment_expand_status"]),
+            "permission_executed_by": flag(&raw["permission_executed_by"]),
+            "common": {
+                "content": {
+                    "text": raw["text"],
+                    "image_data_list": { "image_data": images },
+                },
+                "create_timestamp": raw["create_timestamp"],
+                "user_info": {
+                    "base_info": {
+                        "user_id": user["user_id"],
+                        "user_name": user["user_name"],
+                        "user_avatar": user["user_avatar"],
+                    },
+                    "user_tag": { "is_author": flag(&user["is_author"]) == 1 },
+                },
+            },
+            "stat": {
+                "digg_count": raw["digg_count"],
+                "reply_count": raw["reply_count"],
+            },
+        },
+    })
+}
+
+/// 新接口响应 -> 旧 `comment/list` 响应，让上层只认一种形状。
+/// 段评接口用 `comments`/`count`，书评接口用 `comment`/`comment_cnt`。
+/// 返回 `None` 表示这份响应不能当作评论页使用。
+fn legacy_page(payload: &Value, container_id: &str) -> Option<Value> {
+    if !is_business_success(payload) {
+        return None;
+    }
+    let data = payload["data"].as_object()?;
+    let comments = match data.get("comments").or_else(|| data.get("comment")) {
+        Some(Value::Array(list)) => list.as_slice(),
+        None | Some(Value::Null) => &[],
+        Some(_) => return None,
+    };
+    let field = |key: &str| data.get(key).cloned().unwrap_or(Value::Null);
+    let next_offset = match field("next_offset") {
+        Value::String(s) => s,
+        Value::Number(n) => n.to_string(),
+        _ => String::new(),
+    };
+    Some(json!({
+        "code": 0,
+        "message": "success",
+        "data": {
+            "data_list": comments
+                .iter()
+                .map(|raw| legacy_entry(raw, container_id))
+                .collect::<Vec<_>>(),
+            "common_list_info": {
+                "total": data
+                    .get("count")
+                    .or_else(|| data.get("comment_cnt"))
+                    .cloned()
+                    .unwrap_or(Value::Null),
+                "has_more": flag(&field("has_more")) == 1 && !next_offset.is_empty(),
+                "cursor": next_offset,
+            },
+        },
+    }))
+}
+
+/// 段评备用取数（issue #4）：旧 `comment/list` 对段评整体返回 `110001`。
+async fn fetch_paragraph_page(ctx: &Ctx, p: &BookReviewParams) -> Option<Value> {
+    let mut query = reading724_params();
+    let offset = int_default(p.cursor.trim(), 0).max(0);
+    for (key, value) in [
+        ("book_id", p.book_id.clone()),
+        ("item_id", p.group_id.clone()),
+        ("item_version", p.item_version.clone()),
+        ("para_index", p.para_index.to_string()),
+        ("count", p.count.to_string()),
+        ("offset", offset.to_string()),
+        ("sort", p.sort.to_string()),
+    ] {
+        set_param(&mut query, key, &value);
+    }
+    let payload = Upstream::new(ctx.up.clone())
+        .json(&UpstreamRequestSpec {
+            mode: UpstreamMode::DeviceSigned,
+            host: HOST_FQNOVEL.to_string(),
+            path: IDEA_COMMENT_LIST_PATH.to_string(),
+            params: query,
+            headers: dragon_read_headers(),
+            ..Default::default()
+        })
+        .await
+        .ok()?;
+    legacy_page(&payload, &p.group_id)
+}
+
 fn handle_book_reviews<'a>(ctx: &'a Ctx, params: &'a Params) -> BoxFuture<'a, ApiResult<Value>> {
     Box::pin(async move {
         let book_id = params.get_str("book_id");
@@ -243,7 +397,7 @@ fn handle_book_reviews<'a>(ctx: &'a Ctx, params: &'a Params) -> BoxFuture<'a, Ap
             ));
         }
 
-        let body = book_review_body(&BookReviewParams {
+        let request = BookReviewParams {
             book_id,
             group_id: group_id.clone(),
             group_type: int_default(&params.get_str("group_type"), 1),
@@ -258,9 +412,10 @@ fn handle_book_reviews<'a>(ctx: &'a Ctx, params: &'a Params) -> BoxFuture<'a, Ap
             sort: int_default(&params.get_str("sort"), 1),
             fold_type: int_default(&params.get_str("fold_type"), 1),
             cursor: params.get_str("cursor"),
-        })?;
+        };
+        let body = book_review_body(&request)?;
 
-        Upstream::new(ctx.up.clone())
+        let primary = Upstream::new(ctx.up.clone())
             .json(&UpstreamRequestSpec {
                 mode: UpstreamMode::DeviceSigned,
                 method: Some("POST".to_string()),
@@ -271,7 +426,18 @@ fn handle_book_reviews<'a>(ctx: &'a Ctx, params: &'a Params) -> BoxFuture<'a, Ap
                 headers: dragon_read_json_headers(),
                 ..Default::default()
             })
-            .await
+            .await;
+
+        if request.group_type != PARAGRAPH_GROUP_TYPE
+            || primary.as_ref().is_ok_and(is_business_success)
+        {
+            return primary;
+        }
+        // 备用也拿不到时返回主接口的原始错误，不能伪装成「没有评论」。
+        match fetch_paragraph_page(ctx, &request).await {
+            Some(page) => Ok(page),
+            None => primary,
+        }
     })
 }
 
@@ -295,18 +461,19 @@ fn handle_playlet_comments<'a>(
             _ => cursor.is_empty(),
         };
 
+        let count = int_default(&params.get_str("count"), 10);
         let body = playlet_comment_body(&PlayletCommentBody {
             series_id: series_id.clone(),
             // SmartHot(1) 是官方默认；「最新」传 TimeDesc(3)。
             sort: int_default(&params.get_str("sort"), 1),
-            count: int_default(&params.get_str("count"), 10),
-            cursor,
+            count,
+            cursor: cursor.clone(),
             need_count,
             tag: params.get_str("tag"),
             insert_ids: split_csv(&params.get_str("insert_comment_ids")),
         })?;
 
-        Upstream::new(ctx.up.clone())
+        let primary = Upstream::new(ctx.up.clone())
             .json(&UpstreamRequestSpec {
                 mode: UpstreamMode::DeviceSigned,
                 method: Some("POST".to_string()),
@@ -317,7 +484,8 @@ fn handle_playlet_comments<'a>(
                 headers: dragon_read_json_headers(),
                 ..Default::default()
             })
-            .await
+            .await;
+        or_series_comments(ctx, primary, &series_id, count, &cursor).await
     })
 }
 
@@ -635,13 +803,13 @@ fn handle_playlet_hot_comments<'a>(
         };
 
         let body = playlet_hot_comment_body(&PlayletHotCommentBody {
-            series_id,
+            series_id: series_id.clone(),
             vid,
             server_channel: int_default(&params.get_str("server_channel"), 17),
             insert_ids: split_csv(&params.get_str("insert_comment_ids")),
         })?;
 
-        Upstream::new(ctx.up.clone())
+        let primary = Upstream::new(ctx.up.clone())
             .json(&UpstreamRequestSpec {
                 mode: UpstreamMode::DeviceSigned,
                 method: Some("POST".to_string()),
@@ -652,7 +820,9 @@ fn handle_playlet_hot_comments<'a>(
                 headers: dragon_read_json_headers(),
                 ..Default::default()
             })
-            .await
+            .await;
+        // 热评固定取 20 条，总数同时是右栏的评论计数。
+        or_series_comments(ctx, primary, &series_id, 20, "").await
     })
 }
 
@@ -738,35 +908,73 @@ fn handle_book_comments_legacy<'a>(
         if book_id.is_empty() {
             return Err(ApiError::BadRequest("缺少book_id参数".to_string()));
         }
-        let count = default_val(&params.get_str("count"), "10");
-        let offset = default_val(&params.get_str("offset"), "0");
-
-        let query: Vec<(String, String)> = vec![
-            ("app_name".to_string(), "novelapp".to_string()),
-            ("channel".to_string(), "0".to_string()),
-            ("book_id".to_string(), book_id),
-            ("device_type".to_string(), "Honor10".to_string()),
-            ("aid".to_string(), "1967".to_string()),
-            ("version_name".to_string(), "5.1.5.32".to_string()),
-            ("count".to_string(), count),
-            ("os_version".to_string(), "9.3.5".to_string()),
-            ("device_platform".to_string(), "android".to_string()),
-            ("version_code".to_string(), "515".to_string()),
-            ("device_id".to_string(), "{device_id}".to_string()),
-            ("offset".to_string(), offset),
-        ];
-
-        Upstream::new(ctx.up.clone())
-            .json(&UpstreamRequestSpec {
-                mode: UpstreamMode::DeviceSigned,
-                host: BOOK_COMMENTS_LEGACY_HOST.to_string(),
-                path: BOOK_COMMENTS_LEGACY_PATH.to_string(),
-                params: query,
-                headers: dragon_read_headers(),
-                ..Default::default()
-            })
-            .await
+        fetch_book_comments(
+            ctx,
+            book_id,
+            default_val(&params.get_str("count"), "10"),
+            default_val(&params.get_str("offset"), "0"),
+        )
+        .await
     })
+}
+
+async fn fetch_book_comments(
+    ctx: &Ctx,
+    book_id: String,
+    count: String,
+    offset: String,
+) -> ApiResult<Value> {
+    let query: Vec<(String, String)> = vec![
+        ("app_name".to_string(), "novelapp".to_string()),
+        ("channel".to_string(), "0".to_string()),
+        ("book_id".to_string(), book_id),
+        ("device_type".to_string(), "Honor10".to_string()),
+        ("aid".to_string(), "1967".to_string()),
+        ("version_name".to_string(), "5.1.5.32".to_string()),
+        ("count".to_string(), count),
+        ("os_version".to_string(), "9.3.5".to_string()),
+        ("device_platform".to_string(), "android".to_string()),
+        ("version_code".to_string(), "515".to_string()),
+        ("device_id".to_string(), "{device_id}".to_string()),
+        ("offset".to_string(), offset),
+    ];
+
+    Upstream::new(ctx.up.clone())
+        .json(&UpstreamRequestSpec {
+            mode: UpstreamMode::DeviceSigned,
+            host: BOOK_COMMENTS_LEGACY_HOST.to_string(),
+            path: BOOK_COMMENTS_LEGACY_PATH.to_string(),
+            params: query,
+            headers: dragon_read_headers(),
+            ..Default::default()
+        })
+        .await
+}
+
+/// 短剧评论的备用取数：书评接口同样接受剧集 id。主接口正常时原样返回；
+/// 备用也失败时保留主接口的原始结果。
+async fn or_series_comments(
+    ctx: &Ctx,
+    primary: ApiResult<Value>,
+    series_id: &str,
+    count: i64,
+    cursor: &str,
+) -> ApiResult<Value> {
+    if primary.as_ref().is_ok_and(is_business_success) {
+        return primary;
+    }
+    let offset = int_default(cursor.trim(), 0).max(0);
+    let fallback = fetch_book_comments(
+        ctx,
+        series_id.to_string(),
+        count.to_string(),
+        offset.to_string(),
+    )
+    .await;
+    match fallback.ok().and_then(|v| legacy_page(&v, series_id)) {
+        Some(page) => Ok(page),
+        None => primary,
+    }
 }
 
 /// Read-only playlet replies: playlet/detail/page/content/y.java:161-165,1143-1161.
@@ -843,24 +1051,41 @@ fn handle_comment_replies<'a>(ctx: &'a Ctx, params: &'a Params) -> BoxFuture<'a,
             ));
         }
 
-        // 官方 7.0.9.32 抓包（`POST /novel/commentapi/reply/list/{comment_id}/v1`）：
-        // 书评回复 `comment_source=501`、段评回复 `503`，`comment_type` 固定 2、
-        // `group_type` 固定 1、`count=20`，`business_param` 只有 `book_id` 与
-        // `need_count`。`comment_source` 是评论命名空间：用错空间时上游照样回 200，
-        // 但 `reply_list` 为空、`total=0`，界面就会把「回复 48」显示成「回复 0」。
+        // 上游按 (comment_source, comment_type, group_type[, server_channel])
+        // 切数据空间：书评回复是 (501, 2, 1)，段评回复是 (503, 1, 1, 38)。用错
+        // 空间时上游照样回 200，但 `reply_list` 为空、`total=0`，界面就会把
+        // 「回复 48」显示成「回复 0」。所以这些值由调用方给，缺省取书评。
         let source = int_default(&params.get_str("comment_source"), 501);
-        let body = json!({
-            "business_param": {
-                "book_id": book_id,
-                "need_count": true,
-            },
+        // 游标是上游给的不透明字符串，原样带回；总数只在首页要一次。
+        let cursor = params.get_str("cursor");
+        let mut business = json!({
+            "book_id": book_id,
+            "need_count": cursor.is_empty(),
+        });
+        for key in ["item_id", "item_version"] {
+            let value = params.get_str(key);
+            if !value.is_empty() {
+                business[key] = json!(value);
+            }
+        }
+        if let Ok(para_index) = params.get_str("para_index").trim().parse::<i64>() {
+            business["para_index"] = json!(para_index);
+        }
+        let mut body = json!({
+            "business_param": business,
             "comment_id": comment_id,
             "comment_source": source,
-            "comment_type": 2,
+            "comment_type": int_default(&params.get_str("comment_type"), 2),
             "count": int_default(&params.get_str("count"), 20).clamp(1, 50),
             "group_id": group_id,
-            "group_type": 1,
+            "group_type": int_default(&params.get_str("group_type"), 1),
         });
+        if let Ok(channel) = params.get_str("server_channel").trim().parse::<i64>() {
+            body["server_channel"] = json!(channel);
+        }
+        if !cursor.is_empty() {
+            body["cursor"] = json!(cursor);
+        }
         let body = serde_json::to_vec(&body).map_err(|e| ApiError::Internal(e.to_string()))?;
 
         Upstream::new(ctx.up.clone())

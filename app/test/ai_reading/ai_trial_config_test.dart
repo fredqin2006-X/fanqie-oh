@@ -12,6 +12,7 @@ import 'package:fqapp/services/ai_reading/ai_coordinator.dart';
 import 'package:fqapp/services/ai_reading/ai_credentials.dart';
 import 'package:fqapp/services/ai_reading/ai_models.dart';
 import 'package:fqapp/services/ai_reading/ai_prompt.dart';
+import 'package:fqapp/services/ai_reading/ai_request_foreground.dart';
 import 'package:fqapp/services/ai_reading/ai_settings.dart';
 import 'package:fqapp/services/ai_reading/ai_store.dart';
 import 'package:fqapp/services/ai_reading/ai_trials.dart';
@@ -154,6 +155,33 @@ void main() {
       expect(secondConfigs.single, isNot(firstConfigs.single));
     },
   );
+
+  test('停止全部后多章试验不再请求下一章，取消状态可从账本读回', () async {
+    var calls = 0;
+    final transport = MockClient((request) async {
+      calls++;
+      if (calls == 1) AiRequestForeground.debugServiceStopped();
+      return _emptyEdits();
+    });
+    addTearDown(transport.close);
+    final service = AiTrialService(
+      coordinator: AiCoordinator(
+        client: AiChatCompletionsClient(client: transport),
+      ),
+    );
+    final result = await service.run(
+      bookId: 'trial-book',
+      candidatePrompt: _behavior,
+      chapters: _chapters,
+      feedbackCases: const [],
+    );
+    expect(calls, 1);
+    expect(result.state, 'cancelled');
+    final saved = (await store.trials()).singleWhere(
+      (t) => t.trialId == result.trialId,
+    );
+    expect(saved.state, 'cancelled');
+  });
 
   test(
     'formal and sandbox run hashes describe the prompt and option sent',

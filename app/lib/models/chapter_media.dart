@@ -42,9 +42,17 @@ class ComicImage {
     this.width,
     this.height,
     this.headers = const {},
-  });
+  }) : localPath = null;
+
+  ComicImage.local(String path)
+    : localPath = path,
+      url = Uri.file(path).toString(),
+      width = null,
+      height = null,
+      headers = const {};
 
   final String url;
+  final String? localPath;
   final int? width;
   final int? height;
   final Map<String, String> headers;

@@ -2,6 +2,8 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 
 import '../../services/app_theme.dart';
+import '../../services/renderer_capabilities.dart';
+import '../../services/theme_package.dart';
 import '../../services/app_theme_style.dart';
 import '../../services/app_style_tokens.dart';
 import 'src/performance_preferences.dart';
@@ -114,10 +116,14 @@ class WenkuTonalColors extends ThemeExtension<WenkuTonalColors> {
         action: scheme.onSurface,
       );
     }
-    if (style == AppThemeStyle.classic) {
-      final background = dark
-          ? const Color(0xFF151517)
-          : const Color(0xFFF6F6F6);
+    if (style != AppThemeStyle.archive) {
+      final background = switch (style) {
+        AppThemeStyle.minimal =>
+          dark ? const Color(0xFF111113) : const Color(0xFFF2F3F5),
+        AppThemeStyle.study =>
+          dark ? const Color(0xFF17191A) : const Color(0xFFF5F1E8),
+        _ => dark ? const Color(0xFF151517) : const Color(0xFFF6F6F6),
+      };
       return WenkuTonalColors(
         pageStart: background,
         pageEnd: background,
@@ -217,7 +223,7 @@ abstract final class WenkuTheme {
         style: style,
       );
     }
-    if (style == AppThemeStyle.classic) {
+    if (style != AppThemeStyle.archive) {
       return _withWenkuExtensions(
         AppTheme.createTheme(requestedBrightness, oledMode: oled, style: style),
         eink: false,
@@ -390,6 +396,8 @@ class _WenkuScopeState extends State<WenkuScope>
     with SingleTickerProviderStateMixin {
   late final AnimationController _entrance;
   bool _started = false;
+  Record? _themeKey;
+  late ThemeData _theme;
 
   @override
   void initState() {
@@ -418,12 +426,14 @@ class _WenkuScopeState extends State<WenkuScope>
   }
 
   void _syncMotion() {
-    final media = MediaQuery.maybeOf(context);
     final eink = einkModeNotifier.value;
     final reduce =
-        widget.reduceMotion ??
-        ((media?.disableAnimations ?? false) ||
-            (widget.performance.enabled && !widget.performance.motion));
+        (widget.reduceMotion ??
+            MediaQuery.maybeDisableAnimationsOf(context) ??
+            false) ||
+        !widget.performance.motion ||
+        !PerformanceScope.of(context).motion ||
+        usesSoftwareGpuRendering;
     if (!widget.entrance || eink || reduce) {
       _entrance
         ..stop()
@@ -445,35 +455,75 @@ class _WenkuScopeState extends State<WenkuScope>
 
   @override
   Widget build(BuildContext context) {
-    final media =
-        MediaQuery.maybeOf(context) ??
-        const MediaQueryData(size: Size(800, 600));
     final outer = Theme.of(context);
     final eink = einkModeNotifier.value;
+    final softwareGpu = usesSoftwareGpuRendering;
+    final effectivePerformance = softwareGpu
+        ? const PerformancePreferences(enabled: true)
+        : widget.performance.restrictedBy(PerformanceScope.of(context));
     final oled = !eink && oledActive(systemBrightness: outer.brightness);
-    final highContrast = widget.highContrast ?? media.highContrast;
-    final reduceMotion = widget.reduceMotion ?? media.disableAnimations;
+    final highContrast =
+        widget.highContrast ?? MediaQuery.maybeHighContrastOf(context) ?? false;
+    final reduceMotion =
+        widget.reduceMotion ??
+        MediaQuery.maybeDisableAnimationsOf(context) ??
+        false;
     final disableAnimations =
         reduceMotion ||
         eink ||
-        (widget.performance.enabled && !widget.performance.motion);
-    final effectiveMedia = media.copyWith(
+        softwareGpu ||
+        (effectivePerformance.enabled && !effectivePerformance.motion);
+    final tokens = AppStyleTokens.of(context);
+    final colors = eink ? null : outer.extension<ThemeColors>();
+    final presentation = eink ? null : outer.extension<ThemePresentation>();
+    final key = (
+      outer.brightness,
+      eink,
+      oled,
+      highContrast,
+      tokens.style,
+      tokens.panelRadius,
+      colors,
+      presentation,
+    );
+    if (_themeKey != key) {
+      final baseTheme = WenkuTheme.create(
+        outer.brightness,
+        eink: eink,
+        oled: oled,
+        highContrast: highContrast,
+        style: tokens.style,
+      );
+      final themed =
+          colors?.apply(baseTheme, radius: tokens.panelRadius) ?? baseTheme;
+      final withTypography = presentation?.typography.apply(themed) ?? themed;
+      _theme = withTypography.copyWith(
+        extensions: [
+          ...withTypography.extensions.values,
+          ?presentation,
+          if (colors != null)
+            WenkuTonalColors(
+              pageStart: colors.background,
+              pageEnd: colors.background,
+              milk: colors.card,
+              darkMilk: colors.text,
+              glassSurface: colors.card,
+              active: colors.accent,
+              track: colors.line,
+              thumb: colors.onAccent,
+              action: colors.accent,
+            ),
+        ],
+      );
+      _themeKey = key;
+    }
+    return EffectMediaQuery(
       disableAnimations: disableAnimations,
       highContrast: highContrast,
-    );
-    final theme = WenkuTheme.create(
-      outer.brightness,
-      eink: eink,
-      oled: oled,
-      highContrast: highContrast,
-      style: AppStyleTokens.of(context).style,
-    );
-    return MediaQuery(
-      data: effectiveMedia,
       child: Theme(
-        data: theme,
+        data: _theme,
         child: PerformanceScope(
-          preferences: widget.performance,
+          preferences: effectivePerformance,
           explicitReduceMotion: disableAnimations,
           child: ArchiveMotionScope(
             animation: _entrance,

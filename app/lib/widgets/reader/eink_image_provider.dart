@@ -81,8 +81,14 @@ class EinkImageProvider extends ImageProvider<EinkImageKey> {
     // 否则 Isolate.run 会在发送闭包时抛 unsendable，整条处理链退化成原图。
     final width = image.width;
     final height = image.height;
+    final pixels = TransferableTypedData.fromList([rgba]);
     final processed = await Isolate.run(
-      () => einkDitherPixels(rgba, width, height),
+      () => einkDitherPixels(
+        pixels.materialize().asUint8List(),
+        width,
+        height,
+        inPlace: true,
+      ),
     );
     final result = Completer<ui.Image>();
     ui.decodeImageFromPixels(

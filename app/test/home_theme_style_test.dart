@@ -108,7 +108,7 @@ void main() {
     ) async {
       final heights = <AppThemeStyle, double>{};
       for (final style in AppThemeStyle.values) {
-        final classic = style == AppThemeStyle.classic;
+        final classic = style != AppThemeStyle.archive;
         late double extent;
         await tester.pumpWidget(
           MaterialApp(

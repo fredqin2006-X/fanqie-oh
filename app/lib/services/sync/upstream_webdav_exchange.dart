@@ -5,9 +5,13 @@ import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 
+import '../../models/backup_extras.dart';
 import '../../models/library_backup.dart';
+import '../../models/reader_marks_backup.dart';
 import '../../models/shelf_identity.dart';
 import '../../models/webdav_sync_document.dart';
+import '../reader_bookmark_store.dart';
+import '../reader_underline_store.dart';
 import '../shelf_store.dart';
 import '../webdav_client.dart';
 import 'sync_document.dart';
@@ -56,7 +60,7 @@ class UpstreamWebDavExchange {
           // proposal. The original writer can no longer cancel it on a 412.
           final adopted = _Proposal(
             pending.baseHash,
-            pending.publicBytes,
+            pending.upgradedBytes ?? pending.publicBytes,
             pending.document,
           );
           final reservation = _encode(state.committed, adopted);
@@ -65,7 +69,7 @@ class UpstreamWebDavExchange {
           if (_hash(saved.bytes) != _hash(reservation)) continue;
           journalEtag = saved.etag;
           final written = await publicFile.write(
-            pending.publicBytes,
+            adopted.publicBytes,
             state.publicFile.etag,
           );
           if (!written) continue;
@@ -218,6 +222,39 @@ class UpstreamWebDavExchange {
     return _RemoteState(file, metadata, document, committed, pending);
   });
 
+  // _project takes the daily maximum with the previous public file. A
+  // journal can therefore select 30s while its own projection contains 60s.
+  // Accept only maxima reproducible from the same live concurrent records.
+  static bool _isProjectedStat(
+    SyncDocument document,
+    String key,
+    Map<String, dynamic>? selected,
+    Map<String, dynamic>? projected,
+  ) {
+    if (!key.startsWith('rt|') || selected == null || projected == null) {
+      return false;
+    }
+    final versions = document.records[key];
+    if (versions == null || versions.length < 2) return false;
+    final days = <String, double>{};
+    for (final version in versions) {
+      final raw = version.value?['days'];
+      if (raw is! Map) return false;
+      for (final entry in raw.entries) {
+        final seconds = entry.value;
+        if (entry.key is! String ||
+            seconds is! num ||
+            !seconds.isFinite ||
+            seconds < 0) {
+          return false;
+        }
+        final day = entry.key as String;
+        if (seconds > (days[day] ?? 0)) days[day] = seconds.toDouble();
+      }
+    }
+    return syncJson({...selected, 'days': days}) == syncJson(projected);
+  }
+
   static SyncDocument _merge(_RemoteState state, SyncDocument local) {
     var base = state.committed;
     if (state.pending case final pending?) {
@@ -247,14 +284,70 @@ class UpstreamWebDavExchange {
           removed[id] = row.value;
         }
       }
+      final remoteHasGroups = remote.backup.groups.isNotEmpty;
+      final remoteHasMarks =
+          remote.backup.readingMarks != null &&
+          !remote.backup.readingMarks!.isEmpty;
+      final remoteHasStats =
+          remote.backup.readingStats != null &&
+          !remote.backup.readingStats!.isEmpty;
+      final remoteHasReplacements =
+          remote.backup.textReplacements != null &&
+          !remote.backup.textReplacements!.isEmpty;
+      final remoteHasThemes =
+          remote.backup.themes != null && !remote.backup.themes!.isEmpty;
+      final remoteHasSettings =
+          remote.backup.settings != null && !remote.backup.settings!.isEmpty;
+      bool omittedDomain(String key) {
+        if ((key.startsWith('gp|') || key.startsWith('ga|')) &&
+            !remoteHasGroups) {
+          return true;
+        }
+        if ((key.startsWith('bm|') ||
+                key.startsWith('up|') ||
+                key.startsWith('ur|')) &&
+            !remoteHasMarks) {
+          return true;
+        }
+        if (key.startsWith('rt|') && !remoteHasStats) return true;
+        if ((key.startsWith('tr|') || key.startsWith('trm|')) &&
+            !remoteHasReplacements) {
+          return true;
+        }
+        if ((key.startsWith('th|') || key.startsWith('thp|')) &&
+            !remoteHasThemes) {
+          return true;
+        }
+        if (key.startsWith('st|') && !remoteHasSettings) return true;
+        return false;
+      }
+
+      var staleProgress = false;
+      var otherChanges = false;
       for (final key in {...before.keys, ...incoming.keys, ...removed.keys}) {
         final value = incoming[key];
+        if (value == null && omittedDomain(key)) {
+          // Older builds' fqapp-sync.json omits expanded domains; never treat
+          // absence of an unsupported domain as causal deletion of local data.
+          continue;
+        }
         if (value == null && before[key] == null) {
           if (!removed.containsKey(key) || upstream.records.containsKey(key)) {
             continue;
           }
         } else if (syncJson(value) == syncJson(before[key])) {
           continue;
+        }
+        // A restored public file has no causal metadata. Promoting a stale
+        // read to an external edit would make it supersede the journal.
+        final readTime = bookProgressTime(key, value);
+        if (readTime != null &&
+            readTime < (bookProgressTime(key, before[key]) ?? 0)) {
+          staleProgress = true;
+          continue;
+        }
+        if (!_isProjectedStat(upstream, key, before[key], value)) {
+          otherChanges = true;
         }
         upstream.change(
           key,
@@ -264,6 +357,13 @@ class UpstreamWebDavExchange {
               removed[key] ??
               (value?['time'] ?? value?['addedAt'] ?? value?['at']) as int? ??
               remote.backup.createdAt.millisecondsSinceEpoch,
+        );
+      }
+      // Only repair a pure progress regression automatically. Replaying the
+      // rest of an old snapshot could delete new rows or resurrect old ones.
+      if (staleProgress && otherChanges) {
+        throw const SyncFailure(
+          '云端阅读进度较旧，其他记录也有变化，已停止本次写入。请检查 WebDAV 同步文件与合并日志是否来自同一份备份。',
         );
       }
     }
@@ -320,15 +420,60 @@ class UpstreamWebDavExchange {
           ).compareTo(LibraryBackup.historyIdentity(b)),
         );
     final watchedIds = desired.watched.keys.toList()..sort();
+    // Preserve local-book marks from previous public file alongside synced portable marks.
+    final projectedMarks = _mergeProjectedMarks(
+      desired.readingMarks,
+      old?.readingMarks,
+    );
+    final projectedStats = ReadingStatsBackup.merge(
+      desired.readingStats,
+      old?.readingStats,
+    );
     final backup = LibraryBackup.capture(
       shelf: shelf,
       history: history,
       watched: {for (final id in watchedIds) id: desired.watched[id]!},
       createdAt: old?.createdAt,
       aiData: old?.aiData,
-      groups: old?.groups ?? const {},
+      groups: desired.groups.isNotEmpty
+          ? desired.groups
+          : (old?.groups ?? const {}),
+      readingMarks: projectedMarks,
+      readingStats: projectedStats.isEmpty ? null : projectedStats,
+      textReplacements: desired.textReplacements ?? old?.textReplacements,
+      themes: desired.themes ?? old?.themes,
+      settings: desired.settings ?? old?.settings,
     );
     return WebDavSyncDocument(backup, removed).encode();
+  }
+
+  static ReaderMarksBackup? _mergeProjectedMarks(
+    ReaderMarksBackup? desired,
+    ReaderMarksBackup? old,
+  ) {
+    if (desired == null && old == null) return null;
+    final bookmarks = <ReaderBookmark>[
+      ...?desired?.bookmarks,
+      for (final b in old?.bookmarks ?? const <ReaderBookmark>[])
+        if (b.bookId.startsWith('local_')) b,
+    ];
+    final paragraphs = <ReaderUnderline>[
+      ...?desired?.paragraphs,
+      for (final p in old?.paragraphs ?? const <ReaderUnderline>[])
+        if (p.bookId.startsWith('local_')) p,
+    ];
+    final selections = <ReaderRangeUnderline>[
+      ...?desired?.selections,
+      for (final s in old?.selections ?? const <ReaderRangeUnderline>[])
+        if (s.bookId.startsWith('local_')) s,
+    ];
+    final merged = ReaderMarksBackup(
+      bookmarks: bookmarks,
+      paragraphs: paragraphs,
+      selections: selections,
+      localBooks: old?.localBooks ?? const {},
+    );
+    return merged.isEmpty ? null : merged;
   }
 
   static bool _sameProjection(Uint8List candidate, Uint8List? current) =>
@@ -380,14 +525,22 @@ class _RemoteState {
 }
 
 class _Proposal {
-  _Proposal(this.baseHash, this.publicBytes, this.document, {String? writer})
-    : writer =
-          writer ??
-          '${DateTime.now().microsecondsSinceEpoch}-${Random.secure().nextInt(1 << 30)}';
+  _Proposal(
+    this.baseHash,
+    this.publicBytes,
+    this.document, {
+    String? writer,
+    this.upgradedBytes,
+  }) : writer =
+           writer ??
+           '${DateTime.now().microsecondsSinceEpoch}-${Random.secure().nextInt(1 << 30)}';
 
   final String? baseHash;
   final String writer;
   final Uint8List publicBytes;
+  // In-memory only. When the old writer stopped before the public PUT,
+  // adopt its edits without briefly publishing an obsolete chapter.
+  final Uint8List? upgradedBytes;
   final SyncDocument document;
   String get targetHash => sha256.convert(publicBytes).toString();
 
@@ -397,8 +550,32 @@ class _Proposal {
     final document = SyncDocument.fromJson(
       json['document'] as Map<String, dynamic>,
     );
-    if (syncJson(SyncSnapshot.fromBackup(projection.backup).values) !=
-        syncJson(SyncSnapshot.fromDocument(document).values)) {
+    final actual = SyncSnapshot.fromBackup(projection.backup).values;
+    bool matches({required bool legacyWall}) {
+      final expected = SyncSnapshot.fromDocument(
+        document,
+        legacyWall: legacyWall,
+      ).values;
+      if (expected.length != actual.length) return false;
+      for (final entry in expected.entries) {
+        final value = actual[entry.key];
+        if (syncJson(value) != syncJson(entry.value) &&
+            !UpstreamWebDavExchange._isProjectedStat(
+              document,
+              entry.key,
+              entry.value,
+              value,
+            )) {
+          return false;
+        }
+      }
+      return true;
+    }
+
+    // Validate a complete projection under one rule, never cherry-pick
+    // winners per book. Keep the original bytes for base/target hash checks.
+    final upgrade = !matches(legacyWall: false);
+    if (upgrade && !matches(legacyWall: true)) {
       throw const FormatException('WebDAV 待提交文件与合并日志不一致');
     }
     return _Proposal(
@@ -406,6 +583,9 @@ class _Proposal {
       bytes,
       document,
       writer: json['writer'] as String,
+      upgradedBytes: upgrade
+          ? UpstreamWebDavExchange._project(document, projection)
+          : null,
     );
   }
 

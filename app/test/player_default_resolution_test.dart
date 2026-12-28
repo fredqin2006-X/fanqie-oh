@@ -67,9 +67,11 @@ void main() {
     'settings exposes and persists default resolution across reopening',
     (tester) async {
       await tester.pumpWidget(const MaterialApp(home: SettingsPage()));
-      await tester.tap(find.text('短剧'));
+      await tester.tap(find.text('听书与短剧'));
       await tester.pumpAndSettle();
       expect(find.text('最高可用'), findsOneWidget);
+      await tester.ensureVisible(find.text('默认分辨率'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('默认分辨率'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('720P'));
@@ -78,7 +80,7 @@ void main() {
       expect(find.text('720P'), findsOneWidget);
       await tester.tap(find.byTooltip('返回'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('短剧'));
+      await tester.tap(find.text('听书与短剧'));
       await tester.pumpAndSettle();
       expect(find.text('720P'), findsOneWidget);
       await tester.pumpWidget(const SizedBox.shrink());

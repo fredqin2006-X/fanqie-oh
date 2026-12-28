@@ -31,6 +31,15 @@ class PerformancePreferences {
   bool get motion => allows(PerformanceEffect.motion);
   bool get animatedIcons => allows(PerformanceEffect.animatedIcons);
   bool get shelf3d => allows(PerformanceEffect.shelf3d);
+  PerformancePreferences restrictedBy(PerformancePreferences outer) {
+    if (!outer.enabled) return this;
+    if (!enabled) return outer;
+    return PerformancePreferences(
+      enabled: true,
+      effects: Set.unmodifiable(effects.intersection(outer.effects)),
+    );
+  }
+
   bool get needsRuntimeEffects => glass || edgeBlur;
 
   @override
@@ -71,4 +80,32 @@ class PerformanceScope extends InheritedWidget {
   bool updateShouldNotify(PerformanceScope oldWidget) =>
       preferences != oldWidget.preferences ||
       explicitReduceMotion != oldWidget.explicitReduceMotion;
+}
+
+/// Read all fields only at the boundary that forwards them. An inset animation
+/// must not recreate the theme or popup content above this widget.
+class EffectMediaQuery extends StatelessWidget {
+  const EffectMediaQuery({
+    super.key,
+    required this.disableAnimations,
+    this.highContrast,
+    required this.child,
+  });
+  final bool disableAnimations;
+  final bool? highContrast;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final media =
+        MediaQuery.maybeOf(context) ??
+        const MediaQueryData(size: Size(800, 600));
+    return MediaQuery(
+      data: media.copyWith(
+        disableAnimations: disableAnimations,
+        highContrast: highContrast,
+      ),
+      child: child,
+    );
+  }
 }

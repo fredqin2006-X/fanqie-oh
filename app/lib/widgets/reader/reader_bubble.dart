@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../models/chapter_ideas.dart';
+import '../../services/reader_content_config.dart';
 import '../../services/reader_preferences.dart';
 import 'reader_theme.dart';
 
@@ -98,8 +99,40 @@ class ReaderBubbleMetrics {
     );
   }
 
+  /// Configuration scales the existing font-size class, not its mask choice.
+  /// Apply after [forCount] so the overflow label retains the same size step.
+  ReaderBubbleMetrics configured() {
+    final scale =
+        ReaderContentConfig.global
+            .number('paragraphCommentIcon.size', 16)
+            .clamp(8, 48) /
+        16;
+    if (scale == 1) return this;
+    return ReaderBubbleMetrics(
+      textSize: textSize * scale,
+      width: width * scale,
+      height: height * scale,
+      asset: asset,
+    );
+  }
+
   /// Counts above this are shown as `99+`.
   static const overflowThreshold = 99;
+}
+
+Color readerParagraphBubbleColor(ReaderThemePreset preset, {Color? textColor}) {
+  final config = ReaderContentConfig.global;
+  if (config.flag('paragraphCommentIcon.followTextColor', true)) {
+    return textColor ?? preset.textColor;
+  }
+  return Color(
+    config.integer(
+      preset.isDark
+          ? 'paragraphCommentIcon.nightColor'
+          : 'paragraphCommentIcon.dayColor',
+      0xff888888,
+    ),
+  );
 }
 
 /// The count bubble drawn at the end of a paragraph that has paragraph
@@ -116,6 +149,7 @@ class ReaderParagraphBubble extends StatelessWidget {
   final int count;
   final ReaderBubbleMetrics metrics;
   final ReaderThemePreset preset;
+  final Color? textColor;
   final VoidCallback? onTap;
 
   const ReaderParagraphBubble({
@@ -123,6 +157,7 @@ class ReaderParagraphBubble extends StatelessWidget {
     required this.count,
     required this.metrics,
     required this.preset,
+    this.textColor,
     this.onTap,
   });
 
@@ -132,8 +167,8 @@ class ReaderParagraphBubble extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final size = metrics.forCount(count);
-    final color = preset.mutedTextColor;
+    final size = metrics.forCount(count).configured();
+    final color = readerParagraphBubbleColor(preset, textColor: textColor);
     final bubble = SizedBox(
       width: size.width,
       height: size.height,

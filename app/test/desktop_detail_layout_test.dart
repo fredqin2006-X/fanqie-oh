@@ -6,7 +6,6 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:fqapp/models/media_item.dart';
@@ -15,7 +14,9 @@ import 'package:fqapp/pages/reader_page.dart';
 import 'package:fqapp/services/desktop_platform.dart';
 import 'package:fqapp/widgets/desktop_app_frame.dart';
 import 'package:fqapp/widgets/desktop_shell_scope.dart';
+
 import 'support/fakes.dart';
+import 'support/flutter_test_compat.dart';
 
 const _capture = bool.fromEnvironment('FQAPP_CAPTURE_LAYOUT');
 const _boundary = Key('desktop-detail-capture');

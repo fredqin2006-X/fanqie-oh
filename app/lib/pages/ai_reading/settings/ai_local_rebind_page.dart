@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../../models/media_item.dart';
+import '../../../services/ai_reading/ai_backup.dart';
 import '../../../services/ai_reading/ai_chapter_snapshot.dart';
 import '../../../services/ai_reading/ai_controller.dart';
 import '../../../services/ai_reading/ai_feedback.dart';
@@ -8,14 +9,15 @@ import '../../../services/ai_reading/ai_models.dart';
 import '../../../services/ai_reading/ai_store.dart';
 import '../../../services/chapter_text_formatter.dart';
 import '../../../services/imported_book_store.dart';
+import '../../../services/reader_chapter_order.dart';
 import '../../../widgets/ai_reading/ai_ui.dart';
 import '../../../widgets/home/home_design.dart';
 import '../../../widgets/settings/settings_widgets.dart';
 import 'ai_settings_widgets.dart';
 
-/// Pending feedback assets from local books whose book/chapter ids changed.
-/// A chapter is selected from the currently imported book; binding is allowed
-/// only when its canonical body hash and every stored source offset match.
+/// Pending feedback and book prompts from local books whose ids changed.
+/// Feedback requires a matching chapter hash and source offsets. Book prompts
+/// instead require explicit confirmation of the currently imported book.
 class AiLocalRebindPage extends StatefulWidget {
   const AiLocalRebindPage({super.key, this.bookId, this.title});
 
@@ -29,6 +31,8 @@ class AiLocalRebindPage extends StatefulWidget {
 class _AiLocalRebindPageState extends State<AiLocalRebindPage> {
   List<AiPendingBinding> _bindings = const [];
   List<Chapter> _chapters = const [];
+  List<Chapter> _sourceChapters = const [];
+  VoidCallback? _unsubscribeOrder;
   Chapter? _chapter;
   AiChapterSnapshot? _snapshot;
   bool _loading = true;
@@ -40,7 +44,28 @@ class _AiLocalRebindPageState extends State<AiLocalRebindPage> {
   @override
   void initState() {
     super.initState();
+    final bookId = widget.bookId;
+    if (bookId != null) {
+      _unsubscribeOrder = ReaderChapterOrder.instance.subscribe(
+        bookId,
+        () async {
+          if (!mounted) return;
+          setState(() {
+            _chapters = ReaderChapterOrder.instance.chapters(
+              bookId,
+              _sourceChapters,
+            );
+          });
+        },
+      );
+    }
     _load();
+  }
+
+  @override
+  void dispose() {
+    _unsubscribeOrder?.call();
+    super.dispose();
   }
 
   Future<void> _load() async {
@@ -55,8 +80,13 @@ class _AiLocalRebindPageState extends State<AiLocalRebindPage> {
       var chapters = const <Chapter>[];
       final bookId = widget.bookId;
       if (bookId != null && bookId.startsWith('local_')) {
+        await ReaderChapterOrder.instance.load();
         final book = await ImportedBookStore.instance.book(bookId);
-        chapters = book?.chapters ?? const [];
+        _sourceChapters = book?.chapters ?? const [];
+        chapters = ReaderChapterOrder.instance.chapters(
+          bookId,
+          _sourceChapters,
+        );
       }
       if (!mounted) return;
       final previous = _chapter?.itemId;
@@ -71,7 +101,8 @@ class _AiLocalRebindPageState extends State<AiLocalRebindPage> {
               );
         _loading = false;
       });
-      if (_chapter != null) {
+      if (_chapter != null &&
+          bindings.any((binding) => binding.aggregate != null)) {
         await _loadSnapshot(_chapter!);
       }
     } catch (error) {
@@ -153,7 +184,10 @@ class _AiLocalRebindPageState extends State<AiLocalRebindPage> {
                           overflow: TextOverflow.ellipsis,
                         ),
                         trailing: selected
-                            ? const Icon(Icons.check, color: HomePalette.accent)
+                            ? Icon(
+                                Icons.check,
+                                color: HomePalette.accentOf(context),
+                              )
                             : null,
                         onTap: () => Navigator.of(context).pop(chapter),
                       );
@@ -172,16 +206,26 @@ class _AiLocalRebindPageState extends State<AiLocalRebindPage> {
   }
 
   bool _matches(AiPendingBinding binding) {
+    final aggregate = binding.aggregate;
+    if (aggregate == null) {
+      return widget.bookId?.startsWith('local_') == true &&
+          _chapters.isNotEmpty;
+    }
     final snapshot = _snapshot;
     if (snapshot == null) return false;
     if (binding.canonicalHash != snapshot.canonicalHash ||
         binding.canonicalVersion != snapshot.canonicalVersion) {
       return false;
     }
-    return AiFeedbackService.aggregateFitsSnapshot(binding.aggregate, snapshot);
+    return AiFeedbackService.aggregateFitsSnapshot(aggregate, snapshot);
   }
 
   Future<void> _bind(AiPendingBinding binding) async {
+    final pendingAggregate = binding.aggregate;
+    if (pendingAggregate == null) {
+      await _bindPrompt(binding);
+      return;
+    }
     final bookId = widget.bookId;
     final chapter = _chapter;
     final snapshot = _snapshot;
@@ -206,8 +250,8 @@ class _AiLocalRebindPageState extends State<AiLocalRebindPage> {
       context: context,
       title: '绑定到本章？',
       message:
-          '将把 ${binding.aggregate.cases.length} 条反馈、'
-          '${binding.aggregate.protections.length} 条保护绑定到「${chapter.title}」。'
+          '将把 ${pendingAggregate.cases.length} 条反馈、'
+          '${pendingAggregate.protections.length} 条保护绑定到「${chapter.title}」。'
           '绑定只建立章节映射，不会改写正文。',
       confirmLabel: '确认绑定',
     );
@@ -215,7 +259,7 @@ class _AiLocalRebindPageState extends State<AiLocalRebindPage> {
     setState(() => _busyBindingId = binding.id);
     try {
       final aggregate = AiFeedbackService.rebindAggregate(
-        aggregate: binding.aggregate,
+        aggregate: pendingAggregate,
         bookId: bookId,
         chapterId: chapter.itemId,
       );
@@ -233,11 +277,38 @@ class _AiLocalRebindPageState extends State<AiLocalRebindPage> {
     }
   }
 
+  Future<void> _bindPrompt(AiPendingBinding binding) async {
+    final bookId = widget.bookId;
+    if (bookId == null || !_matches(binding)) return;
+    final confirmed = await showSettingsConfirmDialog(
+      context: context,
+      title: '绑定到本书？',
+      message:
+          '将把来源 ${binding.sourceBookId} 的提示词绑定到「${widget.title ?? bookId}」。'
+          '请确认是同一本书；本书已有的提示词会保留。\n\n'
+          '${binding.behaviorPrompt}',
+      confirmLabel: '确认绑定',
+    );
+    if (!confirmed || !mounted) return;
+    setState(() => _busyBindingId = binding.id);
+    try {
+      await AiBackupService.instance.bindBookPrompt(binding, bookId);
+      if (!mounted) return;
+      aiShowSnack(context, '本书提示词已绑定');
+      await _load();
+    } catch (error) {
+      if (!mounted) return;
+      aiShowSnack(context, '绑定失败：$error');
+    } finally {
+      if (mounted) setState(() => _busyBindingId = null);
+    }
+  }
+
   Future<void> _delete(AiPendingBinding binding) async {
     final confirmed = await showSettingsConfirmDialog(
       context: context,
       title: '删除这条待处理记录？',
-      message: '删除后无法自动重新定位这段反馈，且不可恢复。',
+      message: '删除后无法重新绑定这条资产，且不可恢复。',
       confirmLabel: '删除',
       destructive: true,
     );
@@ -317,7 +388,8 @@ class _AiLocalRebindPageState extends State<AiLocalRebindPage> {
           : ListView(
               padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
               children: [
-                if (_chapters.isNotEmpty) ...[
+                if (_chapters.isNotEmpty &&
+                    _bindings.any((binding) => binding.aggregate != null)) ...[
                   const SettingsSectionHeader(title: '匹配章节'),
                   const SizedBox(height: 8),
                   SettingsGroupCard(
@@ -341,7 +413,7 @@ class _AiLocalRebindPageState extends State<AiLocalRebindPage> {
                     padding: const EdgeInsets.only(top: 16),
                     child: AiInfoCard(
                       title: '没有待处理记录',
-                      body: '本地书换设备或重新导入后，旧反馈会出现在这里。',
+                      body: '恢复本地书备份后，旧反馈和本书提示词会出现在这里。',
                       icon: Icons.check_circle_outline,
                       tone: AiStatusTone.ok,
                     ),
@@ -357,10 +429,11 @@ class _AiLocalRebindPageState extends State<AiLocalRebindPage> {
                           title: binding.title.isEmpty
                               ? '未命名章节'
                               : binding.title,
-                          subtitle:
-                              '来源章节 ${binding.sourceChapterId}，'
-                              '用例 ${binding.aggregate.cases.length} 条，'
-                              '${aiFormatDateTime(binding.createdAt)}',
+                          subtitle: binding.aggregate == null
+                              ? '来源书籍 ${binding.sourceBookId}，请确认书籍后绑定'
+                              : '来源章节 ${binding.sourceChapterId}，'
+                                    '用例 ${binding.aggregate!.cases.length} 条，'
+                                    '${aiFormatDateTime(binding.createdAt)}',
                           trailing: _bindingTrailing(binding, palette),
                         ),
                     ],
@@ -387,7 +460,8 @@ class _AiLocalRebindPageState extends State<AiLocalRebindPage> {
   }
 
   Widget _bindingTrailing(AiPendingBinding binding, HomePalette palette) {
-    if (_snapshotLoading || _busyBindingId == binding.id) {
+    if ((_snapshotLoading && binding.aggregate != null) ||
+        _busyBindingId == binding.id) {
       return const SizedBox(
         width: 22,
         height: 22,

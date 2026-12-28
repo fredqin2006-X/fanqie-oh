@@ -53,7 +53,9 @@ class CategoryDimRail extends StatelessWidget {
                     // 墨屏黑字两档同色，选中只靠字重 + 指示条区分。
                     fontWeight: einkSelected ? FontWeight.w700 : null,
                     color: selected
-                        ? (palette.eink ? palette.ink : HomePalette.accent)
+                        ? (palette.eink
+                              ? palette.ink
+                              : HomePalette.accentOf(context))
                         : palette.ink,
                   ),
                 ),

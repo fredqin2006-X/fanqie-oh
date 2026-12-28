@@ -8,6 +8,7 @@
 /// (a ready-made `2.6万人点评` label).
 library;
 
+import 'comment_identity.dart';
 import 'comment_image.dart';
 
 /// One book review.
@@ -24,6 +25,12 @@ class BookComment {
     this.userName = '',
     this.userAvatar = '',
     this.isAuthor = false,
+    this.authorLiked = false,
+    this.userId = '',
+    this.groupId = '',
+    this.dateSuffixText = '',
+    this.collapsedByServer = false,
+    this.hiddenByPermission = false,
   });
 
   final String id;
@@ -41,6 +48,23 @@ class BookComment {
   final String userName;
   final String userAvatar;
   final bool isAuthor;
+
+  /// 书籍作者给这条评论点过赞：段评看 `user_action.author_digg_time`，
+  /// 书评看 `has_author_digg`。官方在昵称后挂一个「作者赞过」小标。
+  final bool authorLiked;
+  final String userId;
+  final String groupId;
+
+  /// Server-rendered relative time (官方 `date_suffix_text`), e.g. 「刚刚」.
+  /// Empty means the payload carried none and the local formatter is used.
+  final String dateSuffixText;
+
+  /// 官方 `comment_expand_status`: the server already folded this comment.
+  final bool collapsedByServer;
+
+  /// 官方 `permission_executed_by`: the comment was hidden by a moderator, so
+  /// the list must show a placeholder instead of the body.
+  final bool hiddenByPermission;
 
   /// Upstream scores are 0-10; the五角星 row shows halves of that.
   double get stars => (score.clamp(0, 10)) / 2;
@@ -95,6 +119,8 @@ class BookComment {
     if (text.isEmpty && imageUrls.isEmpty) return null;
     final user = raw['user_info'];
     final userMap = user is Map ? user : const {};
+    final base = userMap['base_info'];
+    final baseMap = base is Map ? base : const {};
     return BookComment(
       id: _string(raw['comment_id']),
       text: text,
@@ -105,8 +131,11 @@ class BookComment {
       readSeconds: _int(raw['read_duration']),
       createdAt: _timestamp(raw['create_timestamp']),
       userName: _string(userMap['user_name']),
-      userAvatar: _string(userMap['user_avatar']),
+      userId: commentUserId(baseMap, userMap),
+      userAvatar: parseCommentAvatarUrl(userMap['user_avatar']),
       isAuthor: userMap['is_author'] == true,
+      authorLiked: _authorLikedOf(raw),
+      collapsedByServer: _flag(raw['comment_expand_status']),
     );
   }
 }
@@ -184,10 +213,8 @@ Map<String, dynamic>? resolveCommentData(Map<String, dynamic> payload) {
 /// counters under `common_list_info`, unlike the book-review endpoint's flat
 /// `comment[]` plus `comment_cnt`. Both are normalized to [BookCommentPage].
 BookCommentPage parseParagraphComments(Map<String, dynamic> payload) {
-  // Any non-success business code means there is no usable page (103001
-  // "invalid param", 1301008 "no available speech text", ...). Returning an
-  // empty page keeps the caller on the "no comments" path instead of surfacing
-  // a failure for a section that is only decoration.
+  // ApiClient.paragraphComments surfaces business errors before parsing so
+  // the sheet can offer a retry. Keep direct parsing tolerant of unusable data.
   final code = payload['code'];
   if (code != null && code != 0 && code != 200) {
     return const BookCommentPage();
@@ -245,17 +272,67 @@ BookComment? _paragraphComment(dynamic comment, dynamic stat) {
   final tag = userMap['user_tag'];
   final tagMap = tag is Map ? tag : const {};
   return BookComment(
-    id: _string(comment['comment_id']),
+    id: _string(comment['comment_id'] ?? commonMap['comment_id']),
     text: text,
     imageUrls: imageUrls,
     diggCount: _int(statMap['digg_count']),
-    replyCount: _int(statMap['reply_count']),
+    replyCount: _replyCountOf(statMap, comment, commonMap),
     readSeconds: _int(statMap['read_duration']),
     createdAt: _timestamp(commonMap['create_timestamp']),
     userName: _string(baseMap['user_name']),
-    userAvatar: _string(baseMap['user_avatar']),
+    userAvatar: parseCommentAvatarUrl(baseMap['user_avatar']),
     isAuthor: tagMap['is_author'] == true,
+    authorLiked: _authorLikedOf(comment),
+    // The legacy paragraph response repeats the book author's ID in
+    // user_id_str on every row. Only user_id identifies the person posting.
+    userId: commentUserId(baseMap, userMap),
+    groupId: _string(comment['group_id'] ?? commonMap['group_id']),
+    dateSuffixText: _string(commonMap['date_suffix_text']),
+    collapsedByServer: _flag(
+      comment['comment_expand_status'] ?? commonMap['comment_expand_status'],
+    ),
+    hiddenByPermission: _flag(
+      comment['permission_executed_by'] ?? commonMap['permission_executed_by'],
+    ),
   );
+}
+
+/// Truthiness for a server flag that may arrive as bool, number or string.
+bool _flag(dynamic value) {
+  if (value == null) return false;
+  if (value is bool) return value;
+  if (value is num) return value != 0;
+  final text = value.toString().trim();
+  return text.isNotEmpty && text != '0' && text.toLowerCase() != 'false';
+}
+
+/// 作者是否赞过这条评论。
+///
+/// 段评只给 `user_action.author_digg_time`（点赞时间戳，0/缺省表示没点过），
+/// 书评列表给扁平字段 `has_author_digg`；两种都接受。
+bool _authorLikedOf(dynamic raw) {
+  if (raw is! Map) return false;
+  if (_flag(raw['has_author_digg'])) return true;
+  final action = raw['user_action'];
+  return action is Map && _flag(action['author_digg_time']);
+}
+
+/// 回复数在几个地方出现过：段评放在 `comment.stat.reply_count`，书评列表放在
+/// 扁平字段，短剧用 `sub_comment_count`。取第一个非零值——同一个键优先，
+/// 避免上游把回复数搬到别的层级后整块评论都不显示回复入口。
+int _replyCountOf(Map statMap, Map commentMap, Map commonMap) {
+  final candidates = <dynamic>[
+    statMap['reply_count'],
+    commentMap['reply_count'],
+    commonMap['reply_count'],
+    commentMap['reply_cnt'],
+    statMap['sub_comment_count'],
+  ];
+  for (final value in candidates) {
+    final parsed = _int(value);
+    if (parsed > 0) return parsed;
+  }
+  return 0;
 }
 
 /// The upstream cursor is a JSON string such as `{"offset":20}`; keep the

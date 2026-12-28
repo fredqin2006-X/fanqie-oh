@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -5,10 +6,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive_ce/hive.dart';
 
-import 'package:fqapp/services/encrypted_hive.dart';
 import 'package:fqapp/services/reader_bookmark_store.dart';
 import 'package:fqapp/services/reader_preferences.dart';
-import 'package:fqapp/services/secure_key_provider.dart';
+import 'package:fqapp/services/reader_search_options.dart';
+import 'package:fqapp/services/reader_search_isolate.dart';
 import 'package:fqapp/widgets/reader/reader_bookmarks_panel.dart';
 import 'package:fqapp/widgets/reader/reader_find_panel.dart';
 import 'package:fqapp/widgets/wenku/src/performance_preferences.dart';
@@ -45,6 +46,12 @@ Widget _host(Widget child) => MaterialApp(
   home: Scaffold(body: child),
 );
 
+Object? _slowSearchWorker(Object? _) {
+  final until = DateTime.now().add(const Duration(seconds: 5));
+  while (DateTime.now().isBefore(until)) {}
+  return true;
+}
+
 void main() {
   group('literal chapter search', () {
     test('empty and over-120 UTF-16-unit queries have no matches', () async {
@@ -70,6 +77,61 @@ void main() {
         (150, 155, 1),
       ]);
       expect(() => result.matches.clear(), throwsUnsupportedError);
+    });
+
+    test(
+      'regex supports options, ignores zero-width hits and is cancellable',
+      () async {
+        final matches = await findInReader(
+          const [ReaderFindParagraph(start: 3, text: 'aA aa')],
+          r'a+',
+          options: const ReaderSearchOptions(
+            regularExpression: true,
+            caseSensitive: true,
+          ),
+        );
+        expect(matches.matches.map((match) => (match.start, match.end)), [
+          (3, 4),
+          (6, 8),
+        ]);
+        final zeroWidth = await findInReader(
+          const [ReaderFindParagraph(start: 0, text: 'abc')],
+          r'(?=.)',
+          options: const ReaderSearchOptions(regularExpression: true),
+        );
+        expect(zeroWidth.matches, isEmpty);
+
+        final cancellation = ReaderSearchCancellation()..cancel();
+        await expectLater(
+          findInReader(
+            const [ReaderFindParagraph(start: 0, text: 'abc')],
+            'a',
+            options: const ReaderSearchOptions(regularExpression: true),
+            cancellation: cancellation,
+          ),
+          throwsStateError,
+        );
+      },
+    );
+
+    test('bounded worker is killed at deadline and on cancellation', () async {
+      await expectLater(
+        runReaderSearchBounded<bool>(
+          _slowSearchWorker,
+          null,
+          deadline: const Duration(milliseconds: 20),
+        ),
+        throwsA(isA<TimeoutException>()),
+      );
+      final cancellation = ReaderSearchCancellation();
+      final task = runReaderSearchBounded<bool>(
+        _slowSearchWorker,
+        null,
+        deadline: const Duration(seconds: 5),
+        cancellation: cancellation,
+      );
+      Timer.run(cancellation.cancel);
+      await expectLater(task, throwsStateError);
     });
 
     test('Unicode case folding preserves UTF-16 offsets and Chinese', () async {
@@ -115,6 +177,29 @@ void main() {
         expect((match.start, match.end, match.paragraph), (65547, 65549, 0));
       },
     );
+
+    testWidgets('invalid regex displays the actionable pattern error', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        _host(
+          const ReaderFindPanel(
+            paragraphs: [ReaderFindParagraph(start: 0, text: 'text')],
+            preset: ReaderThemePreset.light,
+          ),
+        ),
+      );
+      await tester.tap(find.byKey(const ValueKey('reader-search-regex')));
+      await tester.pump();
+      final field = tester.widget<TextField>(
+        find.byKey(const ValueKey('reader-find-field')),
+      );
+      field.controller!.text = '[';
+      await tester.pump(const Duration(milliseconds: 181));
+      await tester.pump();
+      expect(find.textContaining('正则表达式无效：'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
 
     test('IME helper distinguishes composition from cursor selection', () {
       expect(
@@ -188,6 +273,68 @@ void main() {
       },
     );
 
+    testWidgets('repeated regex submission cancels the previous worker', (
+      tester,
+    ) async {
+      final cancellations = <ReaderSearchCancellation>[];
+      await tester.pumpWidget(
+        _host(
+          ReaderFindPanel(
+            paragraphs: [ReaderFindParagraph(start: 0, text: '${'a' * 2000}b')],
+            preset: ReaderThemePreset.light,
+            onCancellationStartedForTesting: cancellations.add,
+          ),
+        ),
+      );
+      await tester.tap(find.byKey(const ValueKey('reader-search-regex')));
+      await tester.pump();
+
+      const query = r'(a+)+$';
+      final field = tester.widget<TextField>(
+        find.byKey(const ValueKey('reader-find-field')),
+      );
+      field.controller!.text = query;
+      tester
+          .widget<TextField>(find.byKey(const ValueKey('reader-find-field')))
+          .onSubmitted!(query);
+      tester
+          .widget<TextField>(find.byKey(const ValueKey('reader-find-field')))
+          .onSubmitted!(query);
+
+      expect(cancellations, hasLength(2));
+      expect(cancellations.first.cancelled, isTrue);
+      expect(cancellations.last.cancelled, isFalse);
+
+      field.controller!.clear();
+      expect(cancellations.last.cancelled, isTrue);
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('initial query searches right away', (tester) async {
+      await tester.pumpWidget(
+        _host(
+          const ReaderFindPanel(
+            paragraphs: [ReaderFindParagraph(start: 29, text: '重复的句子')],
+            preset: ReaderThemePreset.light,
+            initialQuery: '重复',
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump();
+      final field = tester.widget<TextField>(
+        find.byKey(const ValueKey('reader-find-field')),
+      );
+      expect(field.controller!.text, '重复');
+      expect(find.text('1 处匹配'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('reader-find-result-0')),
+        findsOneWidget,
+      );
+      expect(tester.takeException(), isNull);
+    });
+
     testWidgets(
       'chapter replacement cancels pending search and returns new global anchor',
       (tester) async {
@@ -196,7 +343,7 @@ void main() {
         ]);
         addTearDown(paragraphs.dispose);
         await tester.pumpWidget(_host(const SizedBox(key: ValueKey('anchor'))));
-        final selected = showJellySheet<ReaderFindMatch>(
+        final selected = showJellySheet<ReaderFindPanelSelection>(
           context: tester.element(find.byKey(const ValueKey('anchor'))),
           reduceMotion: true,
           builder: (_) => ValueListenableBuilder<List<ReaderFindParagraph>>(
@@ -221,7 +368,8 @@ void main() {
         await tester.pump();
         await tester.tap(find.byKey(const ValueKey('reader-find-result-0')));
         await tester.pumpAndSettle();
-        final match = (await selected)!;
+        final session = (await selected)!;
+        final match = session.matches[session.selectedIndex];
         expect((match.start, match.end), (999, 1004));
         expect(tester.takeException(), isNull);
       },
@@ -294,9 +442,8 @@ void main() {
     );
   });
 
-  group('local encrypted bookmark storage', () {
+  group('local plaintext bookmark storage', () {
     late Directory dir;
-    late SecureKeyProvider keys;
     late Box<dynamic> box;
     late ReaderBookmarkStore store;
     late bool wasReady;
@@ -304,12 +451,7 @@ void main() {
     setUp(() async {
       dir = await Directory.systemTemp.createTemp('fqapp-reader-bookmarks-');
       Hive.init(dir.path);
-      keys = SecureKeyProvider(storage: InMemorySecureKeyStorage());
-      box = await EncryptedHive.openBox<dynamic>(
-        Hive,
-        'reader_bookmarks_v1',
-        keys: keys,
-      );
+      box = await Hive.openBox<dynamic>('reader_bookmarks_v1');
       wasReady = ReaderBookmarkStore.hiveReady;
       ReaderBookmarkStore.hiveReady = true;
       store = ReaderBookmarkStore(hive: Hive);
@@ -323,7 +465,7 @@ void main() {
     });
 
     test(
-      'serialized add/remove, book isolation, encrypted reopen and notification',
+      'serialized add/remove, book isolation, plaintext reopen and notification',
       () async {
         await Future.wait([
           store.add(_at(2)),
@@ -338,18 +480,14 @@ void main() {
         await store.remove(_at(1).key);
         expect(store.changes.value, 4);
         await box.close();
-        // Reopen through the same shared encryption setup without a platform key channel.
-        box = await EncryptedHive.openBox<dynamic>(
-          Hive,
-          'reader_bookmarks_v1',
-          keys: keys,
-        );
+        // Reopen through the original plaintext box without a platform key channel.
+        box = await Hive.openBox<dynamic>('reader_bookmarks_v1');
         expect((await store.loadBook('book')).single.sourceOffset, 2);
         final reopened = ReaderBookmarkStore(hive: Hive);
         addTearDown(reopened.changes.dispose);
         expect((await reopened.loadBook('other')).single.sourceOffset, 3);
-        expect(await Hive.boxExists('reader_bookmarks_v1_enc'), isTrue);
-        expect(await Hive.boxExists('reader_bookmarks_v1'), isFalse);
+        expect(await Hive.boxExists('reader_bookmarks_v1'), isTrue);
+        expect(await Hive.boxExists('reader_bookmarks_v1_enc'), isFalse);
       },
     );
 
@@ -563,7 +701,7 @@ void main() {
   });
 }
 
-/// Fault injection around a real encrypted Hive box, without a platform channel.
+/// Fault injection around a real plaintext Hive box, without a platform channel.
 class _FaultyHive implements HiveInterface {
   _FaultyHive(this.wrapped);
   final _FaultyBox wrapped;
@@ -572,6 +710,9 @@ class _FaultyHive implements HiveInterface {
   @override
   dynamic noSuchMethod(Invocation invocation) {
     if (failOpen) throw StateError('open failed');
+    if (invocation.memberName == #openBox) {
+      return Future<Box<dynamic>>.value(wrapped);
+    }
     if (invocation.memberName == #isBoxOpen) return true;
     if (invocation.memberName == #box) return wrapped;
     return super.noSuchMethod(invocation);
@@ -627,7 +768,13 @@ class _PanelStore extends ReaderBookmarkStore {
   }
 
   @override
-  Future<void> add(ReaderBookmark record) async {
+  Future<void> add(
+    ReaderBookmark record, {
+    bool preserveExisting = false,
+  }) async {
+    if (preserveExisting && records.any((entry) => entry.key == record.key)) {
+      return;
+    }
     saves++;
     records.add(record);
     changes.value++;

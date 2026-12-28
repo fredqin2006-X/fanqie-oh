@@ -65,7 +65,8 @@ void main() {
     await tester.binding.setSurfaceSize(const Size(400, 800));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     final requested = <int>[];
-    await tester.pumpWidget(
+    await pumpReaderWidget(
+      tester,
       _app(
         text: '第一段。\n\n第二段。',
         ideasLoader: (itemId) async => ChapterIdeas.fromPayload(const {
@@ -84,13 +85,13 @@ void main() {
         },
       ),
     );
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
 
     final button = find.byKey(const ValueKey('reader-scroll-chapter-comments'));
     await tester.ensureVisible(button);
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     await tester.tap(button);
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
 
     // The 章末 entry must open the greatest paragraph key (the end bucket),
     // not the bucket with the most comments.

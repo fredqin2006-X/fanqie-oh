@@ -1,5 +1,9 @@
+import 'dart:convert';
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/services/backend_transport.dart';
+import 'package:fqapp/services/core_library_manager.dart';
 
 /// The bridge runtime is a process-wide one-shot: a successful load is reused,
 /// but a load that fails must not be cached, or the app could never start the
@@ -85,6 +89,59 @@ void main() {
 
       expect(attempts, 0);
       expect(resets, 0);
+    },
+  );
+
+  test(
+    'an imported runtime initialization failure retries the bundled core',
+    () async {
+      final support = await Directory.systemTemp.createTemp(
+        'core-runtime-fallback-',
+      );
+      addTearDown(() async {
+        CoreLibraryManager.setInstanceForTest(null);
+        if (await support.exists()) await support.delete(recursive: true);
+      });
+      final backend = Directory('${support.path}/backend');
+      await backend.create(recursive: true);
+      await File(
+        '${backend.path}/imported-core.dll',
+      ).writeAsString('candidate');
+      await File('${backend.path}/core_library.json').writeAsString(
+        jsonEncode({
+          'selected': true,
+          'attempting': false,
+          'importedFile': 'imported-core.dll',
+        }),
+      );
+      final manager = CoreLibraryManager(supportDirectory: () async => support);
+      await manager.prepareForStartup();
+      CoreLibraryManager.setInstanceForTest(manager);
+
+      var initialized = false;
+      var attempts = 0;
+      var resets = 0;
+      RustBackendTransport.runtimeInitialized = () => initialized;
+      RustBackendTransport.disposeRuntime = () {
+        initialized = false;
+        resets++;
+      };
+      RustBackendTransport.runtimeInitializer = () async {
+        attempts++;
+        if (attempts == 1) {
+          initialized = true;
+          throw StateError('imported core rejected the shell');
+        }
+        initialized = true;
+      };
+
+      await RustBackendTransport.ensureRuntime();
+
+      expect(attempts, 2);
+      expect(resets, 1);
+      expect(initialized, isTrue);
+      expect(manager.currentState.source, CoreLibrarySource.bundled);
+      expect(manager.currentState.recoveryNotice, isTrue);
     },
   );
 }

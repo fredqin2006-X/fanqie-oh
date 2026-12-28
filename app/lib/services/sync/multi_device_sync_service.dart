@@ -10,12 +10,21 @@ import 'package:flutter/foundation.dart'
 import 'package:flutter/widgets.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:hive_ce/hive.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../models/backup_extras.dart';
 import '../../models/library_backup.dart';
-import '../encrypted_hive.dart';
+import '../../models/reader_marks_backup.dart';
+import '../app_theme_style.dart';
+import '../backup_snapshot_store.dart';
 import '../harmony_secure_key_storage.dart';
 import '../library_store.dart';
+import '../portable_settings_store.dart';
+import '../reader_bookmark_store.dart';
+import '../reader_underline_store.dart';
+import '../shelf_group_store.dart';
 import '../shelf_store.dart';
+import '../text_replacement_store.dart';
 import '../webdav_client.dart';
 import '../legacy_webdav_config_store.dart';
 import 'sync_document.dart';
@@ -25,6 +34,7 @@ import 'sync_transport.dart';
 import 'cloud_sync_transport.dart';
 import 'sync_settings_store.dart';
 import 'upstream_webdav_exchange.dart';
+import '../app_hive.dart';
 
 String newSyncIdentity() => List.generate(
   16,
@@ -86,9 +96,80 @@ class MultiDeviceSyncService extends ChangeNotifier
   static final instance = MultiDeviceSyncService._();
 
   static const _secrets = _SyncSecrets();
+  static const _configuredMarkerKey = 'fqapp_multi_device_sync_configured_v1';
   Box<dynamic>? _box;
   bool _ready = false;
+  bool _listenersAttached = false;
+  bool _secureStorageAvailable = true;
+  String? _secureStorageWarning;
+  List<String> _lastSkippedDomains = const [];
   Future<void>? _initializing;
+
+  @visibleForTesting
+  Future<SharedPreferences> Function()? preferencesProviderForTest;
+  @visibleForTesting
+  Future<List<ReaderBookmark>> Function()? bookmarksReaderForTest;
+  @visibleForTesting
+  Future<
+    ({List<ReaderUnderline> paragraphs, List<ReaderRangeUnderline> selections})
+  >
+  Function()?
+  underlinesReaderForTest;
+
+  bool get secureStorageAvailable => _secureStorageAvailable;
+  String? get secureStorageWarning => _secureStorageWarning;
+  List<String> get lastSkippedDomains => _lastSkippedDomains;
+
+  @visibleForTesting
+  SyncDocument get documentForTesting => _document;
+
+  @visibleForTesting
+  SyncSnapshot get baselineForTesting => _baseline;
+
+  @visibleForTesting
+  Future<bool> captureForTesting() => _serial(_capture);
+
+  @visibleForTesting
+  void resetForTesting() {
+    _ready = false;
+    _initializing = null;
+    _box = null;
+    _config = {};
+    _providerConfigs.clear();
+    _legacyWebDav = null;
+    _pendingRecovery = null;
+    _document = SyncDocument();
+    _baseline = SyncSnapshot({});
+    _actor = '';
+    _profile = '';
+    _sequence = 0;
+    _failures = 0;
+    _published = '';
+    lastSuccess = null;
+    status = '未配置多端同步';
+    _secureStorageAvailable = true;
+    _secureStorageWarning = null;
+    _lastSkippedDomains = const [];
+    _stopping = false;
+    _journalDirty = false;
+    _upstreamEstablished = false;
+    preferencesProviderForTest = null;
+    bookmarksReaderForTest = null;
+    underlinesReaderForTest = null;
+    if (_listenersAttached) {
+      unawaited(_historySubscription?.cancel());
+      _historySubscription = null;
+      LibraryStore.instance.watchedListenable.removeListener(_changed);
+      LibraryStore.instance.readTimeListenable.removeListener(_readTimeChanged);
+      ShelfStore.instance.listenable.removeListener(_changed);
+      ShelfGroupStore.instance.listenable.removeListener(_changed);
+      TextReplacementStore.instance.changes.removeListener(_changed);
+      AppThemeStyleStore.instance.removeListener(_changed);
+      WidgetsBinding.instance.removeObserver(this);
+      _listenersAttached = false;
+    }
+  }
+
   Map<String, String> _config = {};
   final Map<String, Map<String, String>> _providerConfigs = {};
   WebDavConfig? _legacyWebDav;
@@ -110,6 +191,7 @@ class MultiDeviceSyncService extends ChangeNotifier
         'endpoint': legacy.directory,
         'username': legacy.username,
         'password': legacy.password,
+        if (legacy.allowInsecureTls) 'allowInsecureTls': 'true',
       };
     }
     return const {};
@@ -122,7 +204,9 @@ class MultiDeviceSyncService extends ChangeNotifier
     if (provider == 'webdav-compat') {
       final saved = _providerConfigs[provider];
       if (saved != null) return Map.unmodifiable(saved);
-      final legacy = Map.of(_savedWebDav())..remove('profile');
+      final legacy = Map.of(_savedWebDav())
+        ..remove('profile')
+        ..remove('allowInsecureTls');
       return Map.unmodifiable({...legacy, 'provider': provider});
     }
     if (provider == 'webdav') {
@@ -167,8 +251,8 @@ class MultiDeviceSyncService extends ChangeNotifier
     return result;
   }
 
-  Future<void> initialize() {
-    if (_ready) return Future.value();
+  Future<void> initialize({bool force = false}) {
+    if (_ready && !force && _secureStorageAvailable) return Future.value();
     final active = _initializing;
     if (active != null) return active;
     late final Future<void> task;
@@ -177,6 +261,41 @@ class MultiDeviceSyncService extends ChangeNotifier
     });
     _initializing = task;
     return task;
+  }
+
+  Future<bool?> _readConfiguredMarker() async {
+    try {
+      final prefs =
+          await (preferencesProviderForTest ?? SharedPreferences.getInstance)();
+      return prefs.getBool(_configuredMarkerKey) ?? false;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _writeConfiguredMarker(bool configured) async {
+    try {
+      final prefs =
+          await (preferencesProviderForTest ?? SharedPreferences.getInstance)();
+      await prefs.setBool(_configuredMarkerKey, configured);
+    } catch (_) {
+      // Non-secret hint marker; secure storage remains authoritative when available.
+    }
+  }
+
+  void _attachListeners() {
+    if (_listenersAttached) return;
+    _listenersAttached = true;
+    _historySubscription = LibraryStore.instance.historyChanges.listen(
+      _historyChanged,
+    );
+    LibraryStore.instance.watchedListenable.addListener(_changed);
+    LibraryStore.instance.readTimeListenable.addListener(_readTimeChanged);
+    ShelfStore.instance.listenable.addListener(_changed);
+    ShelfGroupStore.instance.listenable.addListener(_changed);
+    TextReplacementStore.instance.changes.addListener(_changed);
+    AppThemeStyleStore.instance.addListener(_changed);
+    WidgetsBinding.instance.addObserver(this);
   }
 
   Future<void> _initialize() async {
@@ -188,21 +307,40 @@ class MultiDeviceSyncService extends ChangeNotifier
     _providerConfigs.clear();
     _legacyWebDav = null;
     _pendingRecovery = null;
+    _secureStorageAvailable = true;
+    _secureStorageWarning = null;
     try {
-      _box ??= await EncryptedHive.openBox(
-        Hive,
-        'multi_device_sync_v1',
-        requireEncryption: true,
-      );
-      final saved = await _secrets.read(
-        key: 'fqapp.multi-device-sync.config.v1',
-      );
+      _box ??= await AppHive.openBox(Hive, 'multi_device_sync_v1');
+      final configuredMarker = await _readConfiguredMarker();
+      final hasLocalProfileJournal = _box!.isNotEmpty;
+      String? saved;
+      String? profiles;
+      try {
+        saved = await _secrets.read(key: 'fqapp.multi-device-sync.config.v1');
+        profiles = await _secrets.read(
+          key: 'fqapp.multi-device-sync.providers.v1',
+        );
+      } catch (_) {
+        // When sync has never been configured (marker explicitly false and no
+        // local sync journal), an unavailable system secure store must not
+        // lock the user out of the sync overview page.
+        if (configuredMarker == false && !hasLocalProfileJournal) {
+          _secureStorageAvailable = false;
+          _secureStorageWarning = '系统安全存储暂不可用，当前未启用多端同步；恢复系统密钥服务后可配置并保存凭据。';
+          _profile = '';
+          _applyPreparedProfile(_newPreparedProfile());
+          LibraryStore.instance.keepHistoryForSync = false;
+          _ready = true;
+          status = '未配置多端同步（系统安全存储暂不可用）';
+          _attachListeners();
+          notifyListeners();
+          return;
+        }
+        rethrow;
+      }
       if (saved != null) {
         _config = Map<String, String>.from(jsonDecode(saved) as Map);
       }
-      final profiles = await _secrets.read(
-        key: 'fqapp.multi-device-sync.providers.v1',
-      );
       if (profiles != null) {
         final raw = jsonDecode(profiles) as Map;
         for (final entry in raw.entries) {
@@ -220,6 +358,10 @@ class MultiDeviceSyncService extends ChangeNotifier
         }
         _providerConfigs[provider] = Map.of(_config);
       }
+      if ((_config.isNotEmpty || _providerConfigs.isNotEmpty) &&
+          configuredMarker != true) {
+        await _writeConfiguredMarker(true);
+      }
       try {
         _legacyWebDav = await LegacyWebDavConfigStore.readSavedConfig();
       } catch (_) {
@@ -234,12 +376,7 @@ class MultiDeviceSyncService extends ChangeNotifier
       if (needsWebDavReview) {
         status = '请确认 HTTPS WebDAV 配置和目录后切换到多端同步';
       }
-      _historySubscription = LibraryStore.instance.historyChanges.listen(
-        _historyChanged,
-      );
-      LibraryStore.instance.watchedListenable.addListener(_changed);
-      ShelfStore.instance.listenable.addListener(_changed);
-      WidgetsBinding.instance.addObserver(this);
+      _attachListeners();
       notifyListeners();
       _updateWebDavPolling(WidgetsBinding.instance.lifecycleState);
       if (enabled) unawaited(_autoSync());
@@ -400,11 +537,17 @@ class MultiDeviceSyncService extends ChangeNotifier
   }
 
   @override
-  Future<void> configure(Map<String, String> config) async {
+  Future<void> configure(Map<String, String> config) =>
+      _saveConfiguration(config, verifyAccess: true);
+
+  Future<void> _saveConfiguration(
+    Map<String, String> config, {
+    required bool verifyAccess,
+  }) async {
     if (_configuring) throw const SyncFailure('请等待当前同步设置保存完成');
     _configuring = true;
     try {
-      await _configure(config);
+      await _configure(config, verifyAccess: verifyAccess);
     } finally {
       _configuring = false;
       _updateWebDavPolling(WidgetsBinding.instance.lifecycleState);
@@ -412,7 +555,10 @@ class MultiDeviceSyncService extends ChangeNotifier
     if (enabled) unawaited(_autoSync());
   }
 
-  Future<void> _configure(Map<String, String> config) async {
+  Future<void> _configure(
+    Map<String, String> config, {
+    required bool verifyAccess,
+  }) async {
     if (!ready) throw const SyncFailure('本机同步存储尚未准备好');
     final submitted = Map<String, String>.of(config);
     final previewRevision = submitted.remove('webdavPreview');
@@ -445,15 +591,41 @@ class MultiDeviceSyncService extends ChangeNotifier
         'folderId',
         'folderParent',
       ].any((key) => effective[key] != prior[key]);
+      // Toggling certificate verification on the same server re-verifies via
+      // preview without recreating the sync profile/baseline.
+      final tlsChanged =
+          isWebDavProvider(key) &&
+          (effective['allowInsecureTls'] == 'true') !=
+              (prior['allowInsecureTls'] == 'true');
       final changingWebDav =
-          changed || key != _config['provider'] || needsWebDavReview;
-      if (key == 'webdav' &&
+          changed ||
+          tlsChanged ||
+          key != _config['provider'] ||
+          needsWebDavReview;
+      final requiresPreview =
+          key == 'webdav' &&
           effective['enabled'] == 'true' &&
-          (previewRevision != null || changingWebDav)) {
-        if (previewRevision == null ||
-            (await _previewWebDav(effective)).revision != previewRevision) {
-          throw const SyncFailure('同步数据已变化，请重新预览后再保存');
+          (previewRevision != null || changingWebDav);
+      if (requiresPreview && previewRevision == null) {
+        throw const SyncFailure('同步数据已变化，请重新预览后再保存');
+      }
+      if (verifyAccess &&
+          isWebDavProvider(key) &&
+          effective['enabled'] == 'true') {
+        final client = WebDavClient(_upstreamConfig(effective));
+        try {
+          await client.verifyAccess(compatible: key == 'webdav-compat');
+        } on WebDavException catch (error) {
+          throw SyncFailure(error.message);
+        } finally {
+          client.close();
         }
+      }
+      // Read the latest local and remote revisions after the probe's network
+      // round trips, immediately before preparing the new profile.
+      if (requiresPreview &&
+          (await _previewWebDav(effective)).revision != previewRevision) {
+        throw const SyncFailure('同步数据已变化，请重新预览后再保存');
       }
       final next = {
         ...effective,
@@ -467,14 +639,28 @@ class MultiDeviceSyncService extends ChangeNotifier
       final providerConfig = Map<String, String>.of(next);
       // Store the inactive profile first. An interrupted settings save must
       // never point the old in-memory journal at the new destination.
-      await _secrets.write(
-        key: 'fqapp.multi-device-sync.providers.v1',
-        value: jsonEncode(providerConfigs),
-      );
-      await _secrets.write(
-        key: 'fqapp.multi-device-sync.config.v1',
-        value: jsonEncode(next),
-      );
+      final wasUnavailable = !_secureStorageAvailable;
+      try {
+        await _secrets.write(
+          key: 'fqapp.multi-device-sync.providers.v1',
+          value: jsonEncode(providerConfigs),
+        );
+        await _secrets.write(
+          key: 'fqapp.multi-device-sync.config.v1',
+          value: jsonEncode(next),
+        );
+      } catch (_) {
+        _secureStorageAvailable = false;
+        _secureStorageWarning = '系统安全存储暂不可用，无法保存同步凭据，请恢复系统密钥服务后重试。';
+        notifyListeners();
+        if (wasUnavailable) {
+          throw const SyncFailure('系统安全存储暂不可用，无法保存同步配置，请稍后重试');
+        }
+        rethrow;
+      }
+      _secureStorageAvailable = true;
+      _secureStorageWarning = null;
+      await _writeConfiguredMarker(true);
       _timer?.cancel();
       _captureWork.cancelHistoryDelay();
       _config = next;
@@ -493,7 +679,8 @@ class MultiDeviceSyncService extends ChangeNotifier
       return existing;
     }
 
-    final current = await _current();
+    final local = await _current();
+    final current = local.snapshot;
     final actor = newSyncIdentity();
     final document = SyncDocument();
     for (final entry in current.values.entries) {
@@ -535,7 +722,10 @@ class MultiDeviceSyncService extends ChangeNotifier
       _activeTransport?.close();
       _activeUpstream?.close();
     }
-    await configure({..._config, 'enabled': '$value'});
+    await _saveConfiguration({
+      ..._config,
+      'enabled': '$value',
+    }, verifyAccess: false);
   }
 
   Future<void> _saveProviderConfigs() => _secrets.write(
@@ -572,6 +762,7 @@ class MultiDeviceSyncService extends ChangeNotifier
         config['endpoint'] ?? '',
         config['username'] ?? '',
         config['password'] ?? '',
+        allowInsecureTls: config['allowInsecureTls'] == 'true',
       );
     }
     if ({'ftp', 'ftps', 'smb'}.contains(provider)) {
@@ -604,6 +795,11 @@ class MultiDeviceSyncService extends ChangeNotifier
   void _changed() {
     if (!enabled || !ready || _stopping) return;
     _captureWork.request();
+  }
+
+  void _readTimeChanged() {
+    if (!enabled || !ready || _stopping) return;
+    _captureWork.requestAfterHistoryIdle();
   }
 
   void _historyChanged(BoxEvent event) {
@@ -643,17 +839,144 @@ class MultiDeviceSyncService extends ChangeNotifier
     );
   }
 
-  Future<SyncSnapshot> _current() async {
+  Future<
+    ({
+      SyncSnapshot snapshot,
+      Set<String> unavailablePrefixes,
+      List<String> unavailableLabels,
+    })
+  >
+  _current() async {
     final library = await LibraryStore.instance.backupSnapshot();
     final shelf = ShelfStore.instance.records();
-    return Isolate.run(
+    final stats = ReadingStatsBackup.capture(
+      days: LibraryStore.instance.readTimeSnapshot(),
+      kinds: LibraryStore.instance.readTimeKindSnapshot(),
+    );
+
+    final unavailablePrefixes = <String>{};
+    final unavailableLabels = <String>[];
+
+    final Map<String, dynamic> groups;
+    if (ShelfGroupStore.instance.isReady) {
+      groups = ShelfGroupStore.instance.backupOrganization();
+    } else {
+      groups = const <String, dynamic>{};
+      unavailablePrefixes.addAll(const ['gp|', 'ga|']);
+      unavailableLabels.add('分组');
+    }
+
+    ReaderMarksBackup? marks;
+    var bookmarks = const <ReaderBookmark>[];
+    var paragraphs = const <ReaderUnderline>[];
+    var selections = const <ReaderRangeUnderline>[];
+    if (ReaderBookmarkStore.hiveReady) {
+      try {
+        bookmarks =
+            (await (bookmarksReaderForTest ??
+                    ReaderBookmarkStore.instance.backupSnapshot)())
+                .where((b) => !b.bookId.startsWith('local_'))
+                .toList();
+      } catch (_) {
+        unavailablePrefixes.add('bm|');
+        unavailableLabels.add('书签');
+      }
+    } else {
+      unavailablePrefixes.add('bm|');
+      unavailableLabels.add('书签');
+    }
+    if (ReaderUnderlineStore.hiveReady) {
+      try {
+        final underlines =
+            await (underlinesReaderForTest ??
+                ReaderUnderlineStore.instance.backupSnapshot)();
+        paragraphs = underlines.paragraphs
+            .where((p) => !p.bookId.startsWith('local_'))
+            .toList();
+        selections = underlines.selections
+            .where((s) => !s.bookId.startsWith('local_'))
+            .toList();
+      } catch (_) {
+        unavailablePrefixes.addAll(const ['up|', 'ur|']);
+        unavailableLabels.add('划线');
+      }
+    } else {
+      unavailablePrefixes.addAll(const ['up|', 'ur|']);
+      unavailableLabels.add('划线');
+    }
+    final candidateMarks = ReaderMarksBackup(
+      bookmarks: bookmarks,
+      paragraphs: paragraphs,
+      selections: selections,
+    );
+    if (!candidateMarks.isEmpty) marks = candidateMarks;
+
+    TextReplacementsBackup? replacements;
+    try {
+      await TextReplacementStore.instance.load();
+      if (TextReplacementStore.instance.loadFailed) {
+        unavailablePrefixes.addAll(const ['tr|', 'trm|']);
+        unavailableLabels.add('替换规则');
+      } else {
+        final tr = TextReplacementStore.instance.snapshot;
+        if (tr.rules.isNotEmpty) {
+          replacements = TextReplacementsBackup(
+            enabled: tr.enabled,
+            rules: tr.rules,
+          );
+        }
+      }
+    } catch (_) {
+      unavailablePrefixes.addAll(const ['tr|', 'trm|']);
+      unavailableLabels.add('替换规则');
+    }
+
+    ThemeBackup? themes;
+    PortableSettingsBackup? settings;
+    SharedPreferences? sp;
+    try {
+      sp =
+          await (preferencesProviderForTest ?? SharedPreferences.getInstance)();
+    } catch (_) {
+      unavailablePrefixes.addAll(const ['th|', 'thp|', 'st|']);
+      unavailableLabels.add('主题与设置');
+    }
+    if (sp != null) {
+      try {
+        final th = PortableSettingsStore.captureTheme(sp);
+        if (!th.isEmpty) themes = th;
+      } catch (_) {
+        unavailablePrefixes.addAll(const ['th|', 'thp|']);
+        unavailableLabels.add('主题');
+      }
+      try {
+        final st = PortableSettingsStore.captureSettings(sp);
+        if (!st.isEmpty) settings = st;
+      } catch (_) {
+        unavailablePrefixes.add('st|');
+        unavailableLabels.add('便携设置');
+      }
+    }
+
+    final snapshot = await Isolate.run(
       () => SyncSnapshot.fromBackup(
         LibraryBackup.capture(
           shelf: shelf,
           history: library.history,
           watched: library.watched,
+          groups: groups,
+          readingMarks: marks,
+          readingStats: stats.isEmpty ? null : stats,
+          textReplacements: replacements,
+          themes: themes,
+          settings: settings,
         ),
       ),
+    );
+    return (
+      snapshot: snapshot,
+      unavailablePrefixes: unavailablePrefixes,
+      unavailableLabels: unavailableLabels,
     );
   }
 
@@ -663,6 +986,7 @@ class MultiDeviceSyncService extends ChangeNotifier
         username: config['username'] ?? '',
         password: config['password'] ?? '',
         enabled: true,
+        allowInsecureTls: config['allowInsecureTls'] == 'true',
       );
 
   @override
@@ -672,7 +996,9 @@ class MultiDeviceSyncService extends ChangeNotifier
   }
 
   Future<WebDavSyncPreview> _previewWebDav(Map<String, String> config) async {
-    final current = await _current();
+    final local = await _current();
+    final current = local.snapshot;
+    final skippedPrefixes = local.unavailablePrefixes;
     final prior = _savedWebDav();
     final sameTarget = [
       'endpoint',
@@ -686,6 +1012,7 @@ class MultiDeviceSyncService extends ChangeNotifier
       ...baseline.keys.cast<String>(),
       ...current.values.keys,
     }) {
+      if (skippedPrefixes.any(key.startsWith)) continue;
       final value = current.values[key];
       if (syncJson(value) == syncJson(baseline[key])) continue;
       document.change(
@@ -735,6 +1062,7 @@ class MultiDeviceSyncService extends ChangeNotifier
               syncJson([
                 config['endpoint'],
                 config['username'],
+                config['allowInsecureTls'] == 'true',
                 preview.revision,
                 current.values,
                 config[syncPreferLocalKey] ?? '',
@@ -760,25 +1088,32 @@ class MultiDeviceSyncService extends ChangeNotifier
   Future<bool> _capture() async {
     // Explicit sync and in-flight reconciliation already read current history.
     _captureWork.cancelHistoryDelay();
-    final snapshot = await _current();
+    final local = await _current();
+    _lastSkippedDomains = List<String>.unmodifiable(local.unavailableLabels);
     final pending = _pendingRecovery;
-    final captured = await diffLocalSyncCapture(snapshot, _baseline, pending);
+    final captured = await diffLocalSyncCapture(
+      local.snapshot,
+      _baseline,
+      pending,
+      skippedPrefixes: local.unavailablePrefixes,
+    );
     final current = captured.current;
     final firstCapture = _box!.get(_profile) == null;
     final changed = captured.changes.isNotEmpty;
     for (final key in captured.changes.keys) {
+      final value = current.values[key];
+      // Publish the read time in wall as well for older peers.
       _document.change(
         key,
-        current.values[key],
+        value,
         actor: _actor,
-        wall: firstCapture
-            ? ((current.values[key]?['time'] ??
-                          current.values[key]?['addedAt'] ??
-                          current.values[key]?['at'] ??
-                          0)
-                      as num)
-                  .toInt()
-            : DateTime.now().millisecondsSinceEpoch,
+        wall:
+            bookProgressTime(key, value) ??
+            (firstCapture
+                ? ((value?['time'] ?? value?['addedAt'] ?? value?['at'] ?? 0)
+                          as num)
+                      .toInt()
+                : DateTime.now().millisecondsSinceEpoch),
       );
     }
     _baseline = current;
@@ -828,35 +1163,154 @@ class MultiDeviceSyncService extends ChangeNotifier
   Future<void> _applyMerged(SyncSnapshot desired) async {
     final backup = await prepareMergedSyncApply(desired, _baseline);
     if (backup == null) return;
+    // Capture a local pre-sync snapshot before mutating local stores so the
+    // user can one-tap roll back any unexpected remote merge.
+    BackupSnapshotMeta? snapshot;
+    try {
+      snapshot = await BackupSnapshotStore.instance.capture(
+        reason: '云端同步合并前自动快照',
+      );
+    } catch (_) {
+      // Snapshot directory may be unavailable in isolated test bindings.
+    }
     // Write the intent first so a process death cannot turn a downloaded
     // deletion into a fresh local add on next startup.
     await _persist(pending: desired.values);
     _pendingRecovery = desired.values;
-    final shelfApplied = await ShelfStore.instance.applySyncedRecords(
-      incoming: backup.shelf,
-      acceptsCurrent: (shelf) => SyncSnapshot.fromBackup(
-        LibraryBackup.capture(shelf: shelf, history: [], watched: {}),
-      ).sameDomain(_baseline, 's|'),
-    );
-    if (shelfApplied) _baseline.replaceDomain(desired, 's|');
-    final libraryApplied = await LibraryStore.instance.applySyncedRecords(
-      history: backup.history,
-      watched: backup.watched,
-      acceptsCurrent: (history, watched) {
-        final current = SyncSnapshot.fromBackup(
-          LibraryBackup.capture(shelf: [], history: history, watched: watched),
-        );
-        return current.sameDomain(_baseline, 'h|') &&
-            current.sameDomain(_baseline, 'w|');
-      },
-    );
-    if (libraryApplied) {
-      _baseline.replaceDomain(desired, 'h|');
-      _baseline.replaceDomain(desired, 'w|');
+    try {
+      final shelfApplied = await ShelfStore.instance.applySyncedRecords(
+        incoming: backup.shelf,
+        acceptsCurrent: (shelf) => SyncSnapshot.fromBackup(
+          LibraryBackup.capture(shelf: shelf, history: [], watched: {}),
+        ).sameDomain(_baseline, 's|'),
+      );
+      if (shelfApplied) _baseline.replaceDomain(desired, 's|');
+      final libraryApplied = await LibraryStore.instance.applySyncedRecords(
+        history: backup.history,
+        watched: backup.watched,
+        acceptsCurrent: (history, watched) {
+          final current = SyncSnapshot.fromBackup(
+            LibraryBackup.capture(
+              shelf: [],
+              history: history,
+              watched: watched,
+            ),
+          );
+          return current.sameDomain(_baseline, 'h|') &&
+              current.sameDomain(_baseline, 'w|');
+        },
+      );
+      if (libraryApplied) {
+        _baseline.replaceDomain(desired, 'h|');
+        _baseline.replaceDomain(desired, 'w|');
+      }
+
+      // Expanded sync domains: reading stats, groups, marks, rules, themes, settings.
+      if (!desired.sameDomain(_baseline, 'rt|')) {
+        if (backup.readingStats case final stats? when !stats.isEmpty) {
+          await LibraryStore.instance.mergeReadTimeBackup(
+            days: stats.days,
+            kinds: stats.kinds,
+          );
+        }
+        _baseline.replaceDomain(desired, 'rt|');
+      }
+      if ((!desired.sameDomain(_baseline, 'gp|') ||
+              !desired.sameDomain(_baseline, 'ga|')) &&
+          ShelfGroupStore.instance.isReady) {
+        if (backup.groups.isNotEmpty) {
+          await ShelfGroupStore.instance.mergeBackup(backup.groups);
+        }
+        _baseline.replaceDomain(desired, 'gp|');
+        _baseline.replaceDomain(desired, 'ga|');
+      }
+      if (!desired.sameDomain(_baseline, 'bm|') &&
+          ReaderBookmarkStore.hiveReady) {
+        if (backup.readingMarks case final marks?
+            when marks.bookmarks.isNotEmpty) {
+          await ReaderBookmarkStore.instance.mergeBackup(marks.bookmarks);
+        }
+        _baseline.replaceDomain(desired, 'bm|');
+      }
+      if ((!desired.sameDomain(_baseline, 'up|') ||
+              !desired.sameDomain(_baseline, 'ur|')) &&
+          ReaderUnderlineStore.hiveReady) {
+        if (backup.readingMarks case final marks?
+            when marks.paragraphs.isNotEmpty || marks.selections.isNotEmpty) {
+          await ReaderUnderlineStore.instance.mergeBackup(
+            marks.paragraphs,
+            marks.selections,
+          );
+        }
+        _baseline.replaceDomain(desired, 'up|');
+        _baseline.replaceDomain(desired, 'ur|');
+      }
+      if (!desired.sameDomain(_baseline, 'tr|') ||
+          !desired.sameDomain(_baseline, 'trm|')) {
+        await TextReplacementStore.instance.load();
+        if (!TextReplacementStore.instance.loadFailed) {
+          if (backup.textReplacements case final tr? when !tr.isEmpty) {
+            await TextReplacementStore.instance.mergeBackup(tr);
+          }
+          _baseline.replaceDomain(desired, 'tr|');
+          _baseline.replaceDomain(desired, 'trm|');
+        }
+      }
+      final themesChanged =
+          !desired.sameDomain(_baseline, 'th|') ||
+          !desired.sameDomain(_baseline, 'thp|');
+      final settingsChanged = !desired.sameDomain(_baseline, 'st|');
+      if (themesChanged || settingsChanged) {
+        try {
+          final sp =
+              await (preferencesProviderForTest ??
+                  SharedPreferences.getInstance)();
+          if (themesChanged &&
+              backup.themes != null &&
+              !backup.themes!.isEmpty) {
+            await PortableSettingsStore.applyTheme(sp, backup.themes!);
+          }
+          if (settingsChanged &&
+              backup.settings != null &&
+              !backup.settings!.isEmpty) {
+            await PortableSettingsStore.applySettings(sp, backup.settings!);
+          }
+          await PortableSettingsStore.reloadAllInMemoryStores(sp);
+          if (themesChanged) {
+            _baseline.replaceDomain(desired, 'th|');
+            _baseline.replaceDomain(desired, 'thp|');
+          }
+          if (settingsChanged) _baseline.replaceDomain(desired, 'st|');
+        } catch (_) {}
+      }
+
+      _pendingRecovery = null;
+      await _persist();
+      await _capture(); // Capture user writes that raced the conditional apply.
+    } catch (_) {
+      if (snapshot != null) {
+        try {
+          await BackupSnapshotStore.instance.rollback(snapshot.id);
+        } catch (_) {}
+      }
+      rethrow;
     }
-    _pendingRecovery = null;
-    await _persist();
-    await _capture(); // Capture user writes that raced the conditional apply.
+  }
+
+  /// Rolls back to a local snapshot while paused inside the serial sync queue
+  /// so active auto-sync records the rolled-back state with a newer version.
+  Future<void> rollbackToSnapshot(String snapshotId) async {
+    if (!ready) {
+      await BackupSnapshotStore.instance.rollback(snapshotId);
+      return;
+    }
+    await _serial(() async {
+      await BackupSnapshotStore.instance.rollback(snapshotId);
+      if (enabled) {
+        await _capture();
+        _schedule();
+      }
+    });
   }
 
   Future<void> _sync() async {
@@ -981,7 +1435,8 @@ class MultiDeviceSyncService extends ChangeNotifier
 
   /// Re-asserts every current local record into [document] (issue #3).
   Future<SyncSnapshot> _assertLocal(SyncDocument document) async {
-    final local = await _current();
+    // Domains that could not be read are absent here, so they are left alone.
+    final local = (await _current()).snapshot;
     applyLocalPriority(
       document,
       local,
@@ -1030,11 +1485,18 @@ class MultiDeviceSyncService extends ChangeNotifier
     _activeUpstream?.close();
     await _running;
     if (_box == null) return;
-    await _historySubscription?.cancel();
-    _historySubscription = null;
-    LibraryStore.instance.watchedListenable.removeListener(_changed);
-    ShelfStore.instance.listenable.removeListener(_changed);
-    WidgetsBinding.instance.removeObserver(this);
+    if (_listenersAttached) {
+      await _historySubscription?.cancel();
+      _historySubscription = null;
+      LibraryStore.instance.watchedListenable.removeListener(_changed);
+      LibraryStore.instance.readTimeListenable.removeListener(_readTimeChanged);
+      ShelfStore.instance.listenable.removeListener(_changed);
+      ShelfGroupStore.instance.listenable.removeListener(_changed);
+      TextReplacementStore.instance.changes.removeListener(_changed);
+      AppThemeStyleStore.instance.removeListener(_changed);
+      WidgetsBinding.instance.removeObserver(this);
+      _listenersAttached = false;
+    }
     if (enabled) await _serial(_capture);
     _timer?.cancel();
   }

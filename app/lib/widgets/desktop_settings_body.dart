@@ -1,19 +1,63 @@
-import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:flutter/material.dart';
 
 import '../pages/settings_category_page.dart';
 import 'home/home_design.dart';
-import 'settings/settings_widgets.dart';
+import 'settings/settings_home_list.dart';
 
 class DesktopSettingsBody extends StatefulWidget {
-  const DesktopSettingsBody({super.key, required this.categories});
+  const DesktopSettingsBody({
+    super.key,
+    required this.categories,
+    this.search,
+    this.onSearchChanged,
+  });
+
   final List<SettingsCategory> categories;
+  final TextEditingController? search;
+  final ValueChanged<String>? onSearchChanged;
+
   @override
   State<DesktopSettingsBody> createState() => _DesktopSettingsBodyState();
 }
 
 class _DesktopSettingsBodyState extends State<DesktopSettingsBody> {
+  final _localSearch = TextEditingController();
+  TextEditingController get _search => widget.search ?? _localSearch;
   int _selected = 0;
+  String? _highlightedTitle;
+  int _navigation = 0;
+
+  @override
+  void didUpdateWidget(DesktopSettingsBody oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final selectedId = oldWidget.categories[_selected].stableId;
+    final index = widget.categories.indexWhere(
+      (item) => item.stableId == selectedId,
+    );
+    _selected = index < 0 ? 0 : index;
+  }
+
+  void _open(SettingsCategory category, String? itemTitle) {
+    FocusManager.instance.primaryFocus?.unfocus();
+    setState(() {
+      _selected = widget.categories.indexOf(category);
+      _highlightedTitle = itemTitle;
+      _navigation++;
+    });
+    _search.clear();
+    _searchChanged('');
+  }
+
+  void _searchChanged(String value) {
+    setState(() {});
+    widget.onSearchChanged?.call(value);
+  }
+
+  @override
+  void dispose() {
+    _localSearch.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -32,9 +76,9 @@ class _DesktopSettingsBodyState extends State<DesktopSettingsBody> {
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     Padding(
-                      padding: const EdgeInsets.fromLTRB(20, 18, 16, 12),
+                      padding: const EdgeInsets.fromLTRB(24, 18, 16, 0),
                       child: Text(
-                        '设置',
+                        '应用设置',
                         style: TextStyle(
                           fontSize: 20,
                           fontWeight: FontWeight.w700,
@@ -43,15 +87,12 @@ class _DesktopSettingsBodyState extends State<DesktopSettingsBody> {
                       ),
                     ),
                     Expanded(
-                      child: ListView(
-                        padding: const EdgeInsets.fromLTRB(12, 0, 12, 16),
-                        children: [
-                          for (var i = 0; i < widget.categories.length; i++)
-                            Padding(
-                              padding: const EdgeInsets.only(bottom: 4),
-                              child: _categoryRow(i, palette),
-                            ),
-                        ],
+                      child: SettingsHomeList(
+                        categories: widget.categories,
+                        search: _search,
+                        onSearchChanged: _searchChanged,
+                        selectedId: category.stableId,
+                        onOpen: _open,
                       ),
                     ),
                   ],
@@ -63,15 +104,20 @@ class _DesktopSettingsBodyState extends State<DesktopSettingsBody> {
               child: ColoredBox(
                 color: palette.canvas,
                 child: KeyedSubtree(
-                  key: ValueKey(_selected),
+                  key: ValueKey('${category.stableId}-$_navigation'),
                   child: Navigator(
                     onGenerateRoute: (_) => MaterialPageRoute<void>(
                       builder:
                           category.pageBuilder ??
                           (_) => SettingsCategoryPage(
                             title: category.title,
+                            code: settingsCategoryCode(category.stableId),
                             items: category.items,
+                            sections: category.sections,
                             itemsBuilder: category.itemsBuilder,
+                            sectionsBuilder: category.sectionsBuilder,
+                            bannerBuilder: category.bannerBuilder,
+                            highlightedTitle: _highlightedTitle,
                           ),
                     ),
                   ),
@@ -81,66 +127,6 @@ class _DesktopSettingsBodyState extends State<DesktopSettingsBody> {
           ],
         );
       },
-    );
-  }
-
-  /// Keeps the selected check and the category's current value on the same
-  /// trailing edge, matching the phone rows instead of hiding the value in
-  /// the subtitle on desktop only.
-  Widget _categoryRow(int index, HomePalette palette) {
-    final category = widget.categories[index];
-    final selected = _selected == index;
-    final value = category.value;
-    final accent = palette.eink ? palette.ink : HomePalette.accent;
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: selected ? palette.surface : Colors.transparent,
-        borderRadius: BorderRadius.circular(10),
-        border: selected ? Border.all(color: palette.line) : null,
-      ),
-      child: Stack(
-        alignment: Alignment.centerLeft,
-        children: [
-          if (selected)
-            Positioned(
-              left: 0,
-              child: Container(
-                width: 3,
-                height: 20,
-                decoration: BoxDecoration(
-                  color: accent,
-                  borderRadius: BorderRadius.circular(2),
-                ),
-              ),
-            ),
-          SettingsRow(
-            icon: category.icon,
-            title: category.title,
-            subtitle: category.subtitle,
-            showChevron: false,
-            trailing: value == null && !selected
-                ? null
-                : Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      if (value != null)
-                        Text(
-                          value,
-                          style: TextStyle(fontSize: 13, color: palette.muted),
-                        ),
-                      if (value != null && selected) const SizedBox(width: 6),
-                      if (selected)
-                        Icon(
-                          LucideIcons.check,
-                          size: 16,
-                          color: palette.accentText,
-                        ),
-                    ],
-                  ),
-            onTap: () => setState(() => _selected = index),
-          ),
-        ],
-      ),
     );
   }
 }

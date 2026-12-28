@@ -12,7 +12,7 @@ import '../home/home_design.dart';
 ///
 /// 墨水屏没有彩色：强调色退化为纯黑，黑白对比就是全部层级。
 Color seriesAccent(HomePalette palette) =>
-    palette.eink ? palette.ink : HomePalette.accent;
+    palette.eink ? palette.ink : palette.accentFill;
 
 /// 强调色块上的文字 / 图标色。
 Color seriesOnAccent(HomePalette palette) =>
@@ -23,7 +23,7 @@ Color seriesOnAccent(HomePalette palette) =>
 /// 文字反过来用画布白。
 Color seriesAccentText(HomePalette palette) {
   if (palette.eink) return palette.canvas;
-  return palette.dark ? const Color(0xFFFF7A63) : HomePalette.accentStrong;
+  return palette.dark ? const Color(0xFFFF7A63) : palette.accentText;
 }
 
 /// 当前集格子的浅强调底。

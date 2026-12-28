@@ -19,7 +19,7 @@ class DetailStarRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
-    final filled = palette.eink ? palette.ink : HomePalette.accent;
+    final filled = palette.eink ? palette.ink : HomePalette.accentOf(context);
     final empty = palette.eink ? palette.surface : palette.line;
     return Row(
       mainAxisSize: MainAxisSize.min,

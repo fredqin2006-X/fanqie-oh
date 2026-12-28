@@ -14,6 +14,7 @@ import 'package:fqapp/models/chapter_media.dart';
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/pages/audio_page.dart';
 import 'package:fqapp/services/api_client.dart';
+import 'package:fqapp/services/app_log.dart';
 import 'package:fqapp/services/audio_preferences.dart';
 import 'package:fqapp/services/listening_session.dart';
 import 'package:fqapp/services/native_player.dart';
@@ -70,6 +71,7 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     AudioPreferences.instance.resetForTest();
     ListeningSession.instance.clear();
+    AppLog.instance.clear();
     _sourceRequests.clear();
     _sourceResponse = (_) async => http.Response('{}', 404);
   });
@@ -101,17 +103,18 @@ void main() {
     await _mount(tester);
     await _pumpUntil(tester, () => tester.any(find.text('播放出错，请稍后重试')));
 
-    expect(_sourceRequests.map((url) => url.queryParameters['tone_id']), [
-      '0',
-      '1',
-    ], reason: '回退音色的 404 也只请求一次');
+    expect(
+      _sourceRequests.map((url) => url.queryParameters['tone_id']),
+      ['0', '1'],
+      reason: '回退音色的 404 也只请求一次',
+    );
   });
 
   testWidgets('saved preferred voice is requested before automatic fallback', (
     tester,
   ) async {
     await AudioPreferences.instance.setDefaultVoice(
-      DefaultListeningVoice.matureClassic,
+      const DefaultVoicePreference.tone(toneId: '64', title: '成熟大叔音'),
     );
     _sourceResponse = (request) async {
       final tone = request.url.queryParameters['tone_id'];
@@ -194,6 +197,121 @@ void main() {
     );
   });
 
+  testWidgets('automatic next refreshes a failed prefetched player once', (
+    tester,
+  ) async {
+    final players = <ControlledNativePlayer>[];
+    var created = 0;
+    _sourceResponse = (request) async => _json(
+      _playinfoPayload(
+        request.url.pathSegments.last,
+        url:
+            'https://cdn.example/${request.url.pathSegments.last}-${_sourceRequests.length}.m4a',
+      ),
+      200,
+    );
+    await _mount(
+      tester,
+      players: players,
+      initialRate: 1.6,
+      chapters: [
+        Chapter(itemId: '1', title: '第1章', volumeName: ''),
+        Chapter(itemId: '2', title: '第2章', volumeName: ''),
+      ],
+      playerFactory: () => created++ == 1
+          ? _FailingPlayPlayer()
+          : (ControlledNativePlayer()
+              ..totalDuration = const Duration(minutes: 16, seconds: 34)),
+    );
+    await _pumpUntil(tester, () => players.first.isPlaying);
+    players.first.emitPosition(const Duration(seconds: 2));
+    await _flush(tester);
+    expect(_sourceRequests, hasLength(1), reason: '长章节开头不提前预取，以免切章前已过期');
+    players.first.emitPosition(const Duration(minutes: 13, seconds: 30));
+    await _pumpUntil(
+      tester,
+      () => players.length == 2 && players.last.isCreated,
+    );
+    players.first.emitCompleted();
+    await _pumpUntil(
+      tester,
+      () => players.length == 3 && players.last.isPlaying,
+    );
+
+    expect(find.text('播放出错，请稍后重试'), findsNothing);
+    expect(ListeningSession.instance.chapterId, '2');
+    expect(ListeningSession.instance.playing, isTrue);
+    expect(players[0].disposed, isTrue);
+    expect(players[1].disposed, isTrue);
+    expect(players[1].calls, contains('create:https://cdn.example/2-2.m4a'));
+    expect(players[2].calls, contains('create:https://cdn.example/2-3.m4a'));
+    expect(
+      _sourceRequests.map((url) => url.pathSegments.last),
+      ['1', '2', '2'],
+      reason: '切章失败后丢弃预取地址并刷新一次',
+    );
+    final logs = AppLog.instance.entries
+        .where((entry) => entry.tag == 'audio')
+        .map((entry) => entry.message);
+    expect(logs.where((line) => line.contains('event=failed')), isEmpty);
+    final recovery = logs.singleWhere(
+      (line) => line.contains('event=autonext_retry'),
+    );
+    expect(recovery, contains('error_type=NativePlaybackException'));
+    expect(recovery, contains('native=2004'));
+    expect(recovery, contains('http_status=403'));
+  });
+
+  testWidgets('automatic next reports one error after its refresh also fails', (
+    tester,
+  ) async {
+    final players = <ControlledNativePlayer>[];
+    _sourceResponse = (request) async =>
+        _json(_playinfoPayload(request.url.pathSegments.last), 200);
+    await _mount(
+      tester,
+      players: players,
+      chapters: [
+        Chapter(itemId: '1', title: '第1章', volumeName: ''),
+        Chapter(itemId: '2', title: '第2章', volumeName: ''),
+      ],
+      playerFactory: () => players.isEmpty
+          ? ControlledNativePlayer()
+          : _FailingPlayPlayer(throwOnPlay: players.length == 2),
+    );
+    await _pumpUntil(tester, () => players.first.isPlaying);
+    players.first.emitPosition(const Duration(seconds: 2));
+    await _pumpUntil(
+      tester,
+      () => players.length == 2 && players.last.isCreated,
+    );
+    players.first.emitCompleted();
+    await _pumpUntil(tester, () => tester.any(find.text('播放出错，请稍后重试')));
+    await tester.pump(const Duration(seconds: 3));
+    await _flush(tester);
+
+    expect(find.text('播放出错，请稍后重试'), findsOneWidget);
+    expect(players, hasLength(3));
+    expect(players.every((player) => player.disposed), isTrue);
+    expect(ListeningSession.instance.playing, isFalse);
+    expect(_sourceRequests.map((url) => url.pathSegments.last), [
+      '1',
+      '2',
+      '2',
+    ]);
+    final logs = AppLog.instance.entries
+        .where((entry) => entry.tag == 'audio')
+        .map((entry) => entry.message);
+    expect(
+      logs.where((line) => line.contains('event=autonext_retry')),
+      hasLength(1),
+    );
+    final failure = logs.singleWhere((line) => line.contains('event=failed'));
+    expect(failure, contains('error_type=NativePlaybackException'));
+    expect(failure, contains('native=2004'));
+    expect(failure, contains('http_status=403'));
+  });
+
   testWidgets('the next chapter buffers and falls back before auto-advance', (
     tester,
   ) async {
@@ -256,116 +374,120 @@ void main() {
     expect(_sourceRequests, hasLength(5));
   });
 
-  testWidgets('iOS background defers next-chapter prefetch until foreground', (
-    tester,
-  ) async {
-    _mockIosAudioSessionEvents();
-    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-    addTearDown(
-      () => tester.binding.handleAppLifecycleStateChanged(
-        AppLifecycleState.resumed,
-      ),
-    );
-    final players = <ControlledNativePlayer>[];
-    _sourceResponse = (request) async {
-      final item = request.url.pathSegments.last;
-      final tone = request.url.queryParameters['tone_id'];
-      return _json(
-        _playinfoPayload(item, url: 'https://cdn.example/$item-$tone.m4a'),
-        200,
+  testWidgets(
+    'iOS background defers next-chapter prefetch until foreground',
+    (tester) async {
+      _mockIosAudioSessionEvents();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      addTearDown(
+        () => tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        ),
       );
-    };
-    await _mount(
-      tester,
-      players: players,
-      chapters: [
-        Chapter(itemId: '1', title: '第1章', volumeName: ''),
-        Chapter(itemId: '2', title: '第2章', volumeName: ''),
-      ],
-    );
-    await _pumpUntil(
-      tester,
-      () => players.isNotEmpty && players.first.isPlaying,
-    );
-
-    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
-    await _flush(tester);
-    players.first.emitPosition(const Duration(seconds: 2));
-    for (var i = 0; i < 20; i++) {
-      await tester.pump(const Duration(milliseconds: 16));
-      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
-    }
-    expect(players.first.isPlaying, isTrue);
-    expect(_sourceRequests, isNotEmpty);
-    expect(players, hasLength(1), reason: 'iOS 后台不能新建 media_kit 播放器');
-
-    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-    await _flush(tester);
-    players.first.emitPosition(const Duration(seconds: 3));
-    await _pumpUntil(
-      tester,
-      () => players.length == 2 && players.last.isCreated,
-    );
-  }, variant: TargetPlatformVariant({TargetPlatform.iOS}));
-
-  testWidgets('iOS background during prefetch source wait allocates nothing', (
-    tester,
-  ) async {
-    _mockIosAudioSessionEvents();
-    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-    addTearDown(
-      () => tester.binding.handleAppLifecycleStateChanged(
-        AppLifecycleState.resumed,
-      ),
-    );
-    final players = <ControlledNativePlayer>[];
-    final nextSource = Completer<http.Response>();
-    _sourceResponse = (request) async {
-      final item = request.url.pathSegments.last;
-      final tone = request.url.queryParameters['tone_id'];
-      if (item == '2') return nextSource.future;
-      return _json(
-        _playinfoPayload(item, url: 'https://cdn.example/$item-$tone.m4a'),
-        200,
+      final players = <ControlledNativePlayer>[];
+      _sourceResponse = (request) async {
+        final item = request.url.pathSegments.last;
+        final tone = request.url.queryParameters['tone_id'];
+        return _json(
+          _playinfoPayload(item, url: 'https://cdn.example/$item-$tone.m4a'),
+          200,
+        );
+      };
+      await _mount(
+        tester,
+        players: players,
+        chapters: [
+          Chapter(itemId: '1', title: '第1章', volumeName: ''),
+          Chapter(itemId: '2', title: '第2章', volumeName: ''),
+        ],
       );
-    };
-    await _mount(
-      tester,
-      players: players,
-      chapters: [
-        Chapter(itemId: '1', title: '第1章', volumeName: ''),
-        Chapter(itemId: '2', title: '第2章', volumeName: ''),
-      ],
-    );
-    await _pumpUntil(
-      tester,
-      () => players.isNotEmpty && players.first.isPlaying,
-    );
-    players.first.emitPosition(const Duration(seconds: 2));
-    await _pumpUntil(
-      tester,
-      () => _sourceRequests.any((url) => url.pathSegments.last == '2'),
-    );
+      await _pumpUntil(
+        tester,
+        () => players.isNotEmpty && players.first.isPlaying,
+      );
 
-    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
-    await _flush(tester);
-    nextSource.complete(
-      _json(_playinfoPayload('2', url: 'https://cdn.example/2-0.m4a'), 200),
-    );
-    for (var i = 0; i < 20; i++) {
-      await tester.pump(const Duration(milliseconds: 16));
-      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
-    }
-    expect(players, hasLength(1), reason: '退到后台后不再新建播放器');
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      await _flush(tester);
+      players.first.emitPosition(const Duration(seconds: 2));
+      for (var i = 0; i < 20; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+        await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      }
+      expect(players.first.isPlaying, isTrue);
+      expect(_sourceRequests, isNotEmpty);
+      expect(players, hasLength(1), reason: 'iOS 后台不能新建 media_kit 播放器');
 
-    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-    await _flush(tester);
-    players.first.emitPosition(const Duration(seconds: 3));
-    await _pumpUntil(
-      tester,
-      () => players.length == 2 && players.last.isCreated,
-    );
-  }, variant: TargetPlatformVariant({TargetPlatform.iOS}));
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await _flush(tester);
+      players.first.emitPosition(const Duration(seconds: 3));
+      await _pumpUntil(
+        tester,
+        () => players.length == 2 && players.last.isCreated,
+      );
+    },
+    variant: TargetPlatformVariant({TargetPlatform.iOS}),
+  );
+
+  testWidgets(
+    'iOS background during prefetch source wait allocates nothing',
+    (tester) async {
+      _mockIosAudioSessionEvents();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      addTearDown(
+        () => tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        ),
+      );
+      final players = <ControlledNativePlayer>[];
+      final nextSource = Completer<http.Response>();
+      _sourceResponse = (request) async {
+        final item = request.url.pathSegments.last;
+        final tone = request.url.queryParameters['tone_id'];
+        if (item == '2') return nextSource.future;
+        return _json(
+          _playinfoPayload(item, url: 'https://cdn.example/$item-$tone.m4a'),
+          200,
+        );
+      };
+      await _mount(
+        tester,
+        players: players,
+        chapters: [
+          Chapter(itemId: '1', title: '第1章', volumeName: ''),
+          Chapter(itemId: '2', title: '第2章', volumeName: ''),
+        ],
+      );
+      await _pumpUntil(
+        tester,
+        () => players.isNotEmpty && players.first.isPlaying,
+      );
+      players.first.emitPosition(const Duration(seconds: 2));
+      await _pumpUntil(
+        tester,
+        () => _sourceRequests.any((url) => url.pathSegments.last == '2'),
+      );
+
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      await _flush(tester);
+      nextSource.complete(
+        _json(_playinfoPayload('2', url: 'https://cdn.example/2-0.m4a'), 200),
+      );
+      for (var i = 0; i < 20; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+        await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      }
+      expect(players, hasLength(1), reason: '退到后台后不再新建播放器');
+
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await _flush(tester);
+      players.first.emitPosition(const Duration(seconds: 3));
+      await _pumpUntil(
+        tester,
+        () => players.length == 2 && players.last.isCreated,
+      );
+    },
+    variant: TargetPlatformVariant({TargetPlatform.iOS}),
+  );
 
   testWidgets('late voice metadata replaces the prebuffered default tone', (
     tester,
@@ -624,6 +746,222 @@ void main() {
     expect(timePointAttempts['3'], 1, reason: '合法空时间轴是终态，不进入周期恢复');
     expect(subtitleAttempts['3'], 1, reason: '合法空字幕也是终态，不进入周期恢复');
   });
+
+  testWidgets('missing default tone falls back without requesting that id', (
+    tester,
+  ) async {
+    await AudioPreferences.instance.setDefaultVoice(
+      const DefaultVoicePreference.tone(toneId: '1', title: '甜美少女音'),
+    );
+    final players = <ControlledNativePlayer>[];
+    _sourceResponse = (request) async {
+      final item = request.url.pathSegments.last;
+      final tone = request.url.queryParameters['tone_id'];
+      return _json(
+        _playinfoPayload(item, url: 'https://cdn.example/$item-$tone.m4a'),
+        200,
+      );
+    };
+    await _mount(
+      tester,
+      players: players,
+      extras: const AudioExtras(
+        tones: AudioToneSet(
+          ttsTones: [
+            AudioTone(id: '96', title: '多角色对话升级版', isMultiTone: true),
+            AudioTone(id: '74', title: '成熟大叔音升级版'),
+            AudioTone(id: '5', title: '开朗青年音'),
+          ],
+        ),
+      ),
+    );
+    await _pumpUntil(
+      tester,
+      () => players.isNotEmpty && players.first.isPlaying,
+    );
+    expect(
+      _sourceRequests.map((url) => url.queryParameters['tone_id']),
+      ['96'],
+      reason: '当前书没有默认音色 1 时按原有自动顺序回退，不能盲发 1',
+    );
+  });
+
+  testWidgets('an explicit tone stays ahead of the global default', (
+    tester,
+  ) async {
+    await AudioPreferences.instance.setDefaultVoice(
+      const DefaultVoicePreference.tone(toneId: '1', title: '甜美少女音'),
+    );
+    final players = <ControlledNativePlayer>[];
+    _sourceResponse = (request) async {
+      final item = request.url.pathSegments.last;
+      final tone = request.url.queryParameters['tone_id'];
+      return _json(
+        _playinfoPayload(item, url: 'https://cdn.example/$item-$tone.m4a'),
+        200,
+      );
+    };
+    await _mount(
+      tester,
+      players: players,
+      initialToneId: '96',
+      extras: const AudioExtras(
+        tones: AudioToneSet(
+          ttsTones: [
+            AudioTone(id: '1', title: '甜美少女音'),
+            AudioTone(id: '96', title: '多角色对话升级版', isMultiTone: true),
+          ],
+        ),
+      ),
+    );
+    await _pumpUntil(
+      tester,
+      () => players.isNotEmpty && players.first.isPlaying,
+    );
+    expect(
+      _sourceRequests.map((url) => url.queryParameters['tone_id']),
+      ['96'],
+      reason: '显式手选音色优先于全局默认',
+    );
+  });
+
+  testWidgets('late metadata switches to the newly ranked concrete default', (
+    tester,
+  ) async {
+    await AudioPreferences.instance.setDefaultVoice(
+      const DefaultVoicePreference.tone(toneId: '1', title: '甜美少女音'),
+    );
+    final players = <ControlledNativePlayer>[];
+    final extras = Completer<AudioExtras>();
+    _sourceResponse = (request) async {
+      final item = request.url.pathSegments.last;
+      final tone = request.url.queryParameters['tone_id'];
+      if (tone == '0') {
+        return _json({'code': 101000, 'message': 'NO_THIS_TONE'}, 200);
+      }
+      return _json(
+        _playinfoPayload(item, url: 'https://cdn.example/$item-$tone.m4a'),
+        200,
+      );
+    };
+    await _mount(
+      tester,
+      players: players,
+      voicesLoader: () async => const [AudioVoice(id: '64', label: '成熟大叔音')],
+      extrasLoader: (_) => extras.future,
+      chapters: [
+        Chapter(itemId: '1', title: '第1章', volumeName: ''),
+        Chapter(itemId: '2', title: '第2章', volumeName: ''),
+      ],
+    );
+    await _pumpUntil(
+      tester,
+      () => players.isNotEmpty && players.first.isPlaying,
+    );
+    expect(_sourceRequests.map((url) => url.queryParameters['tone_id']), [
+      '0',
+      '64',
+    ]);
+    players.first.emitPosition(const Duration(seconds: 2));
+    await _pumpUntil(
+      tester,
+      () => players.length == 2 && players.last.isCreated,
+    );
+    extras.complete(
+      const AudioExtras(
+        tones: AudioToneSet(
+          ttsTones: [
+            AudioTone(id: '96', title: '多角色对话升级版', isMultiTone: true),
+            AudioTone(id: '1', title: '甜美少女音'),
+            AudioTone(id: '64', title: '成熟大叔音'),
+          ],
+        ),
+      ),
+    );
+    await _pumpUntil(
+      tester,
+      () =>
+          players.any(
+            (player) =>
+                player.isPlaying &&
+                player.calls.contains('create:https://cdn.example/1-1.m4a'),
+          ) &&
+          players.any(
+            (player) =>
+                player.isCreated &&
+                player.calls.contains('create:https://cdn.example/2-1.m4a'),
+          ),
+    );
+    expect(
+      _sourceRequests.map(
+        (url) => '${url.pathSegments.last}:${url.queryParameters['tone_id']}',
+      ),
+      containsAll(['1:1', '2:1']),
+      reason: '当前 64 虽是旧自动组音色，晚到的具体默认 1 仍应切过去',
+    );
+  });
+
+  testWidgets('retry keeps automatic mode after the default tone changes', (
+    tester,
+  ) async {
+    await AudioPreferences.instance.setDefaultVoice(
+      const DefaultVoicePreference.tone(toneId: '1', title: '甜美少女音'),
+    );
+    final players = <ControlledNativePlayer>[];
+    _sourceResponse = (request) async {
+      final item = request.url.pathSegments.last;
+      final tone = request.url.queryParameters['tone_id'];
+      return _json(
+        _playinfoPayload(item, url: 'https://cdn.example/$item-$tone.m4a'),
+        200,
+      );
+    };
+    await _mount(
+      tester,
+      players: players,
+      extras: const AudioExtras(
+        tones: AudioToneSet(
+          ttsTones: [
+            AudioTone(id: '1', title: '甜美少女音'),
+            AudioTone(id: '6', title: '温柔淑女音'),
+            AudioTone(id: '96', title: '多角色对话升级版', isMultiTone: true),
+          ],
+        ),
+      ),
+    );
+    await _pumpUntil(
+      tester,
+      () => players.isNotEmpty && players.first.isPlaying,
+    );
+    expect(_sourceRequests.map((url) => url.queryParameters['tone_id']), ['1']);
+    players.first.emitPosition(const Duration(seconds: 12));
+    players.first.errors.add(
+      const NativePlaybackException(
+        'Playback failed',
+        errorCode: 2004,
+        httpStatusCode: 403,
+      ),
+    );
+    await _pumpUntil(
+      tester,
+      () => tester.any(find.byKey(const ValueKey('audio-retry'))),
+    );
+    await AudioPreferences.instance.setDefaultVoice(
+      const DefaultVoicePreference.tone(toneId: '6', title: '温柔淑女音'),
+    );
+    await tester.ensureVisible(find.byKey(const ValueKey('audio-retry')));
+    await tester.tap(find.byKey(const ValueKey('audio-retry')));
+    await _pumpUntil(
+      tester,
+      () => players.length == 2 && players.last.isPlaying,
+    );
+    expect(
+      _sourceRequests.map((url) => url.queryParameters['tone_id']),
+      ['1', '6'],
+      reason: '重试不能把自动模式钉死在此前解析到的音色 1',
+    );
+    expect(players.last.position, const Duration(seconds: 12));
+  });
 }
 
 Map<String, dynamic> _playinfoPayload(
@@ -651,26 +989,31 @@ Map<String, dynamic> _playinfoPayload(
 Widget _app(
   List<ControlledNativePlayer> players, {
   List<Chapter>? chapters,
+  double? initialRate,
   String? initialToneId,
   AudioExtras extras = const AudioExtras(),
   AudioExtrasLoader? extrasLoader,
+  Future<List<AudioVoice>> Function()? voicesLoader,
   SubtitleLoader? subtitleLoader,
   TimePointLoader? timePointLoader,
+  ControlledNativePlayer Function()? playerFactory,
 }) => MaterialApp(
   home: AudioPage(
     bookId: 'book',
+    initialRate: initialRate,
     initialToneId: initialToneId,
     title: '测试听书',
     chapters: chapters ?? [Chapter(itemId: '1', title: '第1章', volumeName: '')],
     historyStore: ControlledReaderStore(),
-    voicesLoader: () async => const [AudioVoice(id: '1', label: '音色一')],
+    voicesLoader:
+        voicesLoader ?? () async => const [AudioVoice(id: '1', label: '音色一')],
     extrasLoader: extrasLoader ?? (_) async => extras,
     subtitleLoader: subtitleLoader ?? (_, _) async => SubtitleTrack.empty,
     timePointLoader: timePointLoader ?? (_, _) async => AudioTimeTrack.empty,
     excerptLoader: (_) async => null,
     directoryLoader: (_) async => const [],
     playerFactory: () {
-      final player = ControlledNativePlayer();
+      final player = playerFactory?.call() ?? ControlledNativePlayer();
       players.add(player);
       return player;
     },
@@ -681,11 +1024,14 @@ Future<void> _mount(
   WidgetTester tester, {
   List<ControlledNativePlayer>? players,
   List<Chapter>? chapters,
+  double? initialRate,
   String? initialToneId,
   AudioExtras extras = const AudioExtras(),
   AudioExtrasLoader? extrasLoader,
+  Future<List<AudioVoice>> Function()? voicesLoader,
   SubtitleLoader? subtitleLoader,
   TimePointLoader? timePointLoader,
+  ControlledNativePlayer Function()? playerFactory,
 }) async {
   await tester.binding.setSurfaceSize(const Size(430, 932));
   addTearDown(() async {
@@ -697,11 +1043,14 @@ Future<void> _mount(
     _app(
       players ?? [],
       chapters: chapters,
+      initialRate: initialRate,
       initialToneId: initialToneId,
       extras: extras,
       extrasLoader: extrasLoader,
+      voicesLoader: voicesLoader,
       subtitleLoader: subtitleLoader,
       timePointLoader: timePointLoader,
+      playerFactory: playerFactory,
     ),
   );
   await _flush(tester);
@@ -726,4 +1075,27 @@ Future<void> _pumpUntil(
     await tester.pump(Duration(milliseconds: settleMs));
   }
   expect(done(), isTrue);
+}
+
+class _FailingPlayPlayer extends ControlledNativePlayer {
+  _FailingPlayPlayer({this.throwOnPlay = false});
+
+  final bool throwOnPlay;
+  static const _error = NativePlaybackException(
+    'Playback failed',
+    errorCode: 2004,
+    httpStatusCode: 403,
+  );
+
+  @override
+  Future<void> play() async {
+    if (throwOnPlay) throw _error;
+    await super.play();
+    // Native prepare can acknowledge playing before reporting a CDN error.
+    Timer(const Duration(milliseconds: 10), () {
+      if (disposed) return;
+      errors.add(_error);
+      errors.add(_error);
+    });
+  }
 }

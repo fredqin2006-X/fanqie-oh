@@ -1,9 +1,15 @@
 import 'platform_channel.dart';
+
 import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
+
+import 'reader_background_store.dart';
+import 'reader_menu_settings.dart';
+import 'reader_style_store.dart';
 
 class ReaderDeviceStatus {
   final DateTime time;
@@ -42,6 +48,13 @@ class ReaderFont {
   final String name;
 
   const ReaderFont({required this.path, required this.name});
+}
+
+class ReaderBackgroundImage {
+  final String path;
+  final String name;
+
+  const ReaderBackgroundImage({required this.path, required this.name});
 }
 
 // Note: 阅读亮度按会话恢复，系统广播更新时间、电量；见
@@ -113,7 +126,89 @@ class ReaderDevice {
     }
   }
 
-  Future<void> suspend() => _finish('suspend');
+  static bool get supportsOrientation =>
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+
+  int? _orientation;
+  bool _readerVisible = true;
+  int _routeGeneration = 0;
+
+  void updateOrientationRoute(
+    BuildContext context,
+    ValueChanged<ReaderMenuSettings?> onReturn,
+  ) {
+    if (!supportsOrientation) return;
+    final route = ModalRoute.of(context);
+    final visible =
+        TickerMode.valuesOf(context).enabled && route?.isActive != false;
+    if (_readerVisible == visible) return;
+    _readerVisible = visible;
+    final generation = ++_routeGeneration;
+    if (!visible) {
+      unawaited(syncOrientation(null));
+      return;
+    }
+    unawaited(_resumeOrientation(route, generation, onReturn));
+  }
+
+  Future<void> _resumeOrientation(
+    ModalRoute<dynamic>? route,
+    int generation,
+    ValueChanged<ReaderMenuSettings?> onReturn,
+  ) async {
+    do {
+      await WidgetsBinding.instance.endOfFrame;
+      if (_closed || generation != _routeGeneration) return;
+    } while (route?.secondaryAnimation?.status == AnimationStatus.reverse);
+    ReaderMenuSettings? settings;
+    try {
+      settings = await ReaderMenuSettings.load();
+    } on PlatformException {
+      settings = null;
+    }
+    if (!_closed && generation == _routeGeneration) onReturn(settings);
+  }
+
+  Future<void> syncOrientation(int? mode) async {
+    if (_closed || !supportsOrientation) return;
+    final orientation = _readerVisible ? mode : null;
+    final previous = _orientation;
+    if (previous == orientation) return;
+    _orientation = orientation;
+    try {
+      await _channel.invokeMethod<void>('setReaderOrientation', {
+        'session': _session,
+        'orientation': orientation,
+      });
+    } on MissingPluginException {
+      if (_orientation == orientation) _orientation = previous;
+    } on PlatformException {
+      if (_orientation == orientation) _orientation = previous;
+    }
+  }
+
+  Future<void> configureReader({
+    required bool bodyToCutout,
+    required bool avoidCutout,
+  }) async {
+    if (_closed) return;
+    try {
+      await _channel.invokeMethod<void>('configureReader', {
+        'bodyToCutout': bodyToCutout,
+        'avoidCutout': avoidCutout,
+        'session': _session,
+      });
+    } on MissingPluginException {
+      /* Desktop uses the existing window geometry. */
+    } on PlatformException {
+      /* Retry when the activity is resumed. */
+    }
+  }
+
+  Future<void> suspend() {
+    _orientation = null;
+    return _finish('suspend');
+  }
 
   // Android 16 enforces edge-to-edge; hide bars through WindowInsetsController
   // without switching the window back to a legacy full-screen layout.
@@ -159,6 +254,38 @@ class ReaderDevice {
     final name = value['name'];
     if (path is! String || path.isEmpty || name is! String) return null;
     return ReaderFont(path: path, name: name);
+  }
+
+  Future<ReaderBackgroundImage?> pickBackgroundImage() async {
+    final value = await _channel.invokeMapMethod<String, dynamic>('pickImage');
+    if (value == null || _closed) return null;
+    final name = value['name'];
+    if (name is! String) return null;
+    final path = value['path'];
+    if (path is String && path.isNotEmpty) {
+      final privatePath = await ReaderBackgroundStore.instance.importFile(
+        path,
+        name,
+      );
+      return ReaderBackgroundImage(path: privatePath, name: name);
+    }
+    final rawBytes = value['bytes'];
+    final bytes = rawBytes is Uint8List
+        ? rawBytes
+        : rawBytes is List<int>
+        ? Uint8List.fromList(rawBytes)
+        : null;
+    if (bytes == null || bytes.isEmpty) return null;
+    final privatePath = await ReaderBackgroundStore.instance.importBytes(
+      bytes,
+      name,
+    );
+    return ReaderBackgroundImage(path: privatePath, name: name);
+  }
+
+  Future<void> deleteBackgroundImage(String path) async {
+    if (await ReaderStyleStore.instance.referencesBackgroundImage(path)) return;
+    await ReaderBackgroundStore.instance.delete(path);
   }
 }
 

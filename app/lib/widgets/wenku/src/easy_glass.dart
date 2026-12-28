@@ -4,6 +4,7 @@ import 'package:flutter/widgets.dart';
 import 'package:liquid_glass_easy/liquid_glass_easy.dart';
 
 import 'glass_morph.dart';
+import 'performance_preferences.dart';
 
 /// The package owns the live backdrop rendering; the app continues to own
 /// gestures, layout and menu motion. No screen capture or adaptive readback.
@@ -49,6 +50,7 @@ class EasyGlassSurface extends StatelessWidget {
         '${ui.ImageFilter.isShaderFilterSupported}',
       );
     }
+    final allowBlur = PerformanceScope.of(context).blur;
     final morph = this.morph;
     Widget lens(BuildContext context, Widget? unused) {
       final resolvedRadius = morph?.resolve(morph.radius, radius) ?? radius;
@@ -69,7 +71,7 @@ class EasyGlassSurface extends StatelessWidget {
           refractionIndex:
               1 + (refractiveIndex - 1) * .055 + activation.clamp(0, 1) * .006,
           refractionWidth: resolvedThickness,
-          blur: resolvedBlur,
+          blur: allowBlur ? resolvedBlur : 0,
           color: ui.Color.alphaBlend(
             const ui.Color(
               0xffffffff,
@@ -130,7 +132,6 @@ class EasyScrollEdge extends StatelessWidget {
             builder: (context, constraints) => LiquidGlassScrollEdge(
               edge: fromBottom ? LiquidGlassEdge.bottom : LiquidGlassEdge.top,
               color: const ui.Color(0x00000000),
-              adaptivity: LiquidGlassAdaptivity.none,
               blur: blur,
               blurCurve: _ScrollEdgeFade(
                 constraints.maxHeight > 0

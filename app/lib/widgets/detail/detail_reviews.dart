@@ -1,15 +1,20 @@
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:flutter/material.dart';
 
 import '../../models/book_comment.dart';
 import '../../models/book_detail.dart';
 import '../../services/poster_cache.dart';
 import '../app_ui/app_ui_scope.dart';
+import '../author_liked_badge.dart';
+import '../comment_byline.dart';
 import '../comment_emoji.dart';
 import '../copyable_text.dart';
 import '../home/home_design.dart';
 import '../home/home_shelf.dart';
+import '../settings/settings_widgets.dart';
 import '../wenku/wenku_ui.dart';
+import 'detail_comment_tile.dart';
 import 'detail_states.dart';
 
 export 'detail_comment_tile.dart' show DetailCommentTile, ReviewReplyLoader;
@@ -39,6 +44,9 @@ class DetailReviews extends StatelessWidget {
   /// page pads its whole sliver); false adds fqapp's 16dp gutter itself.
   final bool flush;
 
+  /// 分组卡片模式：收进一张纯白分组卡片内，头部单行收口、条间缩进细线。
+  final bool card;
+
   const DetailReviews({
     super.key,
     required this.page,
@@ -48,6 +56,7 @@ class DetailReviews extends StatelessWidget {
     this.loadingMore = false,
     this.bookId = '',
     this.flush = false,
+    this.card = false,
   });
 
   @override
@@ -61,6 +70,9 @@ class DetailReviews extends StatelessWidget {
         : page.comments;
     final action = onOpenAll ?? (loadingMore ? null : onLoadMore);
     final countLabel = '${formatCount(totalCount)} 条';
+    if (card) {
+      return _buildCardReviews(context, countLabel, action, displayed);
+    }
     final horizontal = flush ? 0.0 : homeGutter;
     final scheme = Theme.of(context).colorScheme;
     return Column(
@@ -129,12 +141,143 @@ class DetailReviews extends StatelessWidget {
                   _PreviewReview(
                     key: ValueKey('detail_review_${displayed[i].id}'),
                     comment: displayed[i],
+                    bookAuthorId: detail?.author.id ?? '',
                   ),
                 ],
               ],
             ),
           ),
       ],
+    );
+  }
+
+  Widget _buildCardReviews(
+    BuildContext context,
+    String countLabel,
+    VoidCallback? action,
+    List<BookComment> displayed,
+  ) {
+    final palette = HomePalette.of(context);
+    return Padding(
+      padding: EdgeInsets.fromLTRB(
+        flush ? 0 : homeGutter,
+        12,
+        flush ? 0 : homeGutter,
+        0,
+      ),
+      child: SurfacePanel(
+        ink: true,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Padding(
+              key: const Key('detail_reviews_header'),
+              padding: const EdgeInsets.fromLTRB(16, 12, 12, 8),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.baseline,
+                      textBaseline: TextBaseline.alphabetic,
+                      children: [
+                        Text(
+                          '书评',
+                          style: TextStyle(
+                            fontSize: 15,
+                            height: 1.3,
+                            fontWeight: FontWeight.w600,
+                            color: palette.ink,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Flexible(
+                          child: Text(
+                            countLabel,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 12,
+                              height: 1.3,
+                              color: palette.muted,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  if (action != null)
+                    HomePressable(
+                      key: const Key('detail_reviews_more'),
+                      semanticLabel: '查看全部书评',
+                      onTap: action,
+                      borderRadius: BorderRadius.circular(8),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 4,
+                          vertical: 6,
+                        ),
+                        child: loadingMore
+                            ? SizedBox.square(
+                                dimension: 14,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: palette.muted,
+                                ),
+                              )
+                            : Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(
+                                    '全部',
+                                    style: TextStyle(
+                                      color: palette.muted,
+                                      fontSize: 12.5,
+                                      height: 1.3,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 2),
+                                  Icon(
+                                    LucideIcons.chevron_right,
+                                    size: 15,
+                                    color: palette.muted,
+                                  ),
+                                ],
+                              ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            if (displayed.isNotEmpty) ...[
+              Divider(
+                height: 1,
+                indent: 16,
+                endIndent: 16,
+                color: palette.line,
+              ),
+              for (var i = 0; i < displayed.length; i++) ...[
+                if (i > 0)
+                  Divider(
+                    height: 1,
+                    indent: 16,
+                    endIndent: 16,
+                    color: palette.line,
+                  ),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  child: _PreviewReview(
+                    key: ValueKey('detail_review_${displayed[i].id}'),
+                    comment: displayed[i],
+                    bookAuthorId: detail?.author.id ?? '',
+                    card: true,
+                  ),
+                ),
+              ],
+              const SizedBox(height: 4),
+            ],
+          ],
+        ),
+      ),
     );
   }
 }
@@ -201,18 +344,29 @@ class _ClassicReviewsHeader extends StatelessWidget {
 /// the 「全部书评」 sheet, not in the preview.
 class _PreviewReview extends StatelessWidget {
   final BookComment comment;
-
-  const _PreviewReview({super.key, required this.comment});
+  final String bookAuthorId;
+  final bool card;
+  const _PreviewReview({
+    super.key,
+    required this.comment,
+    required this.bookAuthorId,
+    this.card = false,
+  });
 
   @override
   Widget build(BuildContext context) {
+    if (comment.collapsedByServer) {
+      return DetailCommentTile(comment: comment, bookAuthorId: bookAuthorId);
+    }
+
+    final palette = HomePalette.of(context);
     final scheme = Theme.of(context).colorScheme;
     final score = comment.score;
     final scoreLabel = score == score.roundToDouble()
         ? score.toInt().toString()
         : score.toString();
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 10),
+      padding: EdgeInsets.symmetric(vertical: card ? 12 : 10),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -220,16 +374,32 @@ class _PreviewReview extends StatelessWidget {
             children: [
               _avatar(context),
               const SizedBox(width: 8),
-              Flexible(
-                child: AppText(
-                  comment.userName,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: scheme.onSurface,
-                    fontSize: 12,
-                    height: 1.5,
+              Expanded(
+                child: CommentByline(
+                  name: AppText(
+                    comment.userName,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: card ? palette.ink : scheme.onSurface,
+                      fontSize: card ? 13 : 12,
+                      fontWeight: card ? FontWeight.w500 : null,
+                      height: 1.4,
+                    ),
                   ),
+                  userId: comment.userId,
+                  bookAuthorId: bookAuthorId,
+                  trailing: [
+                    if (comment.authorLiked)
+                      AuthorLikedBadge(
+                        key: ValueKey(
+                          'detail_preview_author_liked_${comment.id}',
+                        ),
+                        mutedColor: card
+                            ? palette.muted
+                            : scheme.onSurfaceVariant,
+                      ),
+                  ],
                 ),
               ),
               if (comment.score > 0) ...[
@@ -237,15 +407,15 @@ class _PreviewReview extends StatelessWidget {
                 AppText(
                   '★ $scoreLabel',
                   style: TextStyle(
-                    color: scheme.onSurfaceVariant,
-                    fontSize: 12,
-                    height: 1.5,
+                    color: card ? palette.muted : scheme.onSurfaceVariant,
+                    fontSize: 11.5,
+                    height: 1.4,
                   ),
                 ),
               ],
             ],
           ),
-          const SizedBox(height: 4),
+          SizedBox(height: card ? 6 : 4),
           if (comment.text.isNotEmpty)
             // #477：书评正文同样长按选中复制；表情句仍交给 CommentEmojiText 渲染。
             CopyableText(
@@ -256,9 +426,9 @@ class _PreviewReview extends StatelessWidget {
                 maxLines: 4,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
-                  color: scheme.onSurface,
-                  fontSize: 13,
-                  height: 1.5,
+                  color: card ? palette.ink : scheme.onSurface,
+                  fontSize: card ? 13.5 : 13,
+                  height: card ? 1.55 : 1.5,
                 ),
               ),
             ),

@@ -196,6 +196,9 @@ class AiBackupService {
   final AiSettingsStore _settings;
 
   Future<Set<String>> bookIdsWithAssets() async {
+    if (!_store.isAvailable) {
+      throw StateError(_store.status ?? 'AI 数据箱尚未就绪');
+    }
     final ids = <String>{};
     for (final aggregate in await _store.allAggregates()) {
       ids.add(aggregate.bookId);
@@ -208,6 +211,13 @@ class AiBackupService {
     }
     for (final trial in await _store.trials()) {
       ids.add(trial.bookId);
+    }
+    for (final binding in await _store.pendingBindings()) {
+      ids.add(binding.sourceBookId);
+    }
+    for (final entry in _settings.allBookOverrides.entries) {
+      final prompt = entry.value['behaviorPrompt'];
+      if (prompt is String && prompt.trim().isNotEmpty) ids.add(entry.key);
     }
     return ids.toSet();
   }
@@ -250,12 +260,14 @@ class AiBackupService {
         : const <AiTrialResultRecord>[];
     final pending = bookId == null
         ? allPending
-        : allPending.where((item) => item.aggregate.bookId == bookId).toList();
+        : allPending.where((item) => item.sourceBookId == bookId).toList();
     final bookPrompts = <String, String>{};
     for (final entry in _settings.allBookOverrides.entries) {
       if (bookId != null && entry.key != bookId) continue;
       final value = entry.value['behaviorPrompt'];
-      if (value is String) bookPrompts[entry.key] = value;
+      if (value is String && value.trim().isNotEmpty) {
+        bookPrompts[entry.key] = value;
+      }
     }
     return AiBackupPayload(
       feedback: feedback,
@@ -306,8 +318,30 @@ class AiBackupService {
     return prepare(payload);
   }
 
+  Future<void> _ensureWritable(AiBackupPayload payload) async {
+    if (!_store.isAvailable) {
+      throw StateError(_store.status ?? 'AI 数据箱尚未就绪，无法恢复 AI 数据');
+    }
+    final writesSettings =
+        payload.rates.isNotEmpty ||
+        payload.globalPrompt != null ||
+        payload.bookPrompts.entries.any(
+          (entry) =>
+              !entry.key.startsWith('local_') && entry.value.trim().isNotEmpty,
+        );
+    if (writesSettings) {
+      if (!_settings.isWritable) {
+        await _settings.init();
+      }
+      if (!_settings.isWritable) {
+        throw StateError(_settings.status ?? 'AI 设置存储不可用，无法恢复 AI 数据');
+      }
+    }
+  }
+
   /// Phase 1: compute every merge/validation in memory, before the first write.
   Future<AiBackupRestorePlan> prepare(AiBackupPayload payload) async {
+    await _ensureWritable(payload);
     final aggregatePlans = <AiBackupAggregatePlan>[];
     for (final aggregate in payload.feedback) {
       if (aggregate.bookId.startsWith('local_')) continue;
@@ -330,7 +364,7 @@ class AiBackupService {
       );
     }
 
-    // Local books get a new ID after every import. Keep their assets pending
+    // Local books get a new ID after every import. Keep chapter feedback pending
     // until the user explicitly matches the chapter hash.
     final pendingBindings = <AiPendingBinding>[];
     for (final aggregate in payload.feedback) {
@@ -350,6 +384,23 @@ class AiBackupService {
     }
     for (final binding in payload.pending) {
       pendingBindings.add(binding);
+    }
+    for (final entry in payload.bookPrompts.entries) {
+      if (!entry.key.startsWith('local_') || entry.value.trim().isEmpty) {
+        continue;
+      }
+      pendingBindings.add(
+        AiPendingBinding(
+          id: '${entry.key}:behaviorPrompt',
+          sourceBookId: entry.key,
+          sourceChapterId: '',
+          title: '本书提示词',
+          canonicalHash: '',
+          canonicalVersion: 1,
+          behaviorPrompt: entry.value,
+          createdAt: payload.createdAt,
+        ),
+      );
     }
 
     // Prompt history is immutable by promptId. Never let an older backup flip
@@ -382,6 +433,7 @@ class AiBackupService {
   /// on malformed input is left for this phase.
   Future<AiBackupRestoreResult> commit(AiBackupRestorePlan plan) async {
     final payload = plan.payload;
+    await _ensureWritable(payload);
     var feedback = 0;
     var prompts = 0;
     var candidates = 0;
@@ -477,7 +529,11 @@ class AiBackupService {
       );
     }
     for (final entry in payload.bookPrompts.entries) {
-      if (_settings.bookOverrides(entry.key).containsKey('behaviorPrompt')) {
+      if (entry.key.startsWith('local_') || entry.value.trim().isEmpty) {
+        continue;
+      }
+      final current = _settings.bookOverrides(entry.key)['behaviorPrompt'];
+      if (current is String && current.trim().isNotEmpty) {
         continue;
       }
       await _settings.setBookOverride(entry.key, 'behaviorPrompt', entry.value);
@@ -498,6 +554,31 @@ class AiBackupService {
 
   Future<AiBackupRestoreResult> restore(AiBackupPayload payload) async {
     return commit(await prepare(payload));
+  }
+
+  /// Book prompts have no chapter anchor. The user explicitly chooses the
+  /// newly imported local book on the rebind page before this is called.
+  Future<void> bindBookPrompt(AiPendingBinding binding, String bookId) async {
+    if (!_store.isAvailable) {
+      throw StateError(_store.status ?? 'AI 数据箱尚未就绪');
+    }
+    if (!_settings.isAvailable) {
+      throw StateError(_settings.status ?? 'AI 设置存储不可用');
+    }
+    final prompt = binding.behaviorPrompt;
+    if (!bookId.startsWith('local_') ||
+        binding.aggregate != null ||
+        prompt == null ||
+        prompt.trim().isEmpty) {
+      throw StateError('请选择本地书的待绑定提示词');
+    }
+    final current = _settings.bookOverrides(bookId)['behaviorPrompt'];
+    if (current is String && current.trim().isNotEmpty && current != prompt) {
+      throw StateError('本书已有提示词，请先在提示词设置中处理');
+    }
+    await _settings.setBehaviorPrompt(bookId, prompt);
+    await _store.deletePending(binding.id);
+    AiReadingController.instance.notifyExternalDataChanged();
   }
 
   static AiFeedbackAggregate _mergeAggregate(
@@ -646,16 +727,6 @@ class AiBackupRestoreResult {
   final int usage;
   final int pending;
   final int conflicts;
-
-  int get total =>
-      feedback +
-      prompts +
-      candidates +
-      trials +
-      trialResults +
-      usage +
-      pending +
-      conflicts;
 
   String get summary =>
       '已恢复 $feedback 章反馈、$prompts 条提示词、$candidates 个候选、'

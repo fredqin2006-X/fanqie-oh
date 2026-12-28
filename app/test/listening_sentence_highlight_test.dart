@@ -95,6 +95,66 @@ void main() {
       );
       expect(narrationLayoutRange(layout, (start: 100, end: 104)), isNull);
     });
+
+    test('spoken title range maps onto the layout title block', () {
+      final layout = _layout(
+        title: '第一章',
+        blocks: [
+          const ChapterParagraph('第一句。第二句。', paraIndex: 0),
+          const ChapterParagraph('第三句。', paraIndex: 1),
+        ],
+      );
+      // TTS text: '第一章\n第一句。第二句。\n第三句。' — title spoken first.
+      // Layout: title [0,3), '\n', body at 4.
+      expect(
+        narrationLayoutRange(layout, (start: 0, end: 4), spokenTitleLength: 3),
+        (start: 0, end: 3),
+      );
+      expect(
+        narrationLayoutRange(layout, (start: 4, end: 8), spokenTitleLength: 3),
+        (start: 4, end: 8),
+      );
+      expect(
+        narrationLayoutRange(layout, (
+          start: 13,
+          end: 17,
+        ), spokenTitleLength: 3),
+        (start: 13, end: 17),
+      );
+    });
+
+    test('without a spoken title prefix the body still starts at block 1', () {
+      final layout = _layout(
+        title: '第一章',
+        blocks: [
+          const ChapterParagraph('第一句。', paraIndex: 0),
+          const ChapterParagraph('第二句。', paraIndex: 1),
+        ],
+      );
+      expect(narrationLayoutRange(layout, (start: 0, end: 4)), (
+        start: 4,
+        end: 8,
+      ));
+    });
+
+    test('separator-only ranges map to nothing', () {
+      final layout = _layout(
+        title: '第一章',
+        blocks: [
+          const ChapterParagraph('第一句。', paraIndex: 0),
+          const ChapterParagraph('第二句。', paraIndex: 1),
+        ],
+      );
+      // TTS separators sit at offset 3 (after title) and 8 (after body 1).
+      expect(
+        narrationLayoutRange(layout, (start: 3, end: 4), spokenTitleLength: 3),
+        isNull,
+      );
+      expect(
+        narrationLayoutRange(layout, (start: 8, end: 9), spokenTitleLength: 3),
+        isNull,
+      );
+    });
   });
 
   group('ReaderBlockMarkLayer narration wash', () {
@@ -256,10 +316,13 @@ void main() {
         duration: Duration.zero,
         playing: true,
         sentenceRange: (start: 10, end: 20),
+        spokenTitleLength: 3,
       );
       expect(session.sentenceRange, (start: 10, end: 20));
+      expect(session.spokenTitleLength, 3);
       session.clear();
       expect(session.sentenceRange, isNull);
+      expect(session.spokenTitleLength, 0);
     });
 
     test('update without a range clears it (audiobook path)', () {

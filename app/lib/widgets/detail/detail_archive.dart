@@ -23,6 +23,7 @@
 //   absent (upstream account/write surfaces are outside fqapp's product
 //   boundary); fqapp's own 书评 and 下载 sheet stay.
 
+import 'package:liquid_glass_easy/liquid_glass_easy.dart' show LiquidGlassBatch;
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 
@@ -562,6 +563,7 @@ class DetailArchiveContentsHeading extends StatelessWidget {
     required this.reversed,
     this.onToggleOrder,
     this.onOpenSheet,
+    this.downloadAction,
     this.orderSaving = false,
     this.progress,
   });
@@ -572,6 +574,7 @@ class DetailArchiveContentsHeading extends StatelessWidget {
 
   /// fqapp's searchable/sortable directory sheet stays one tap away.
   final VoidCallback? onOpenSheet;
+  final Widget? downloadAction;
   final bool orderSaving;
 
   /// `已读 16% · 3 天前` block; null when the reader has no saved place.
@@ -599,6 +602,8 @@ class DetailArchiveContentsHeading extends StatelessWidget {
                 child: const AppText('全部'),
               ),
             const SizedBox(width: 4),
+            ?downloadAction,
+            if (downloadAction != null) const SizedBox(width: 4),
             GlassTextButton(
               key: const Key('detail-catalogue-order'),
               compact: true,
@@ -715,6 +720,7 @@ class DetailArchiveChapterRow extends StatelessWidget {
     required this.current,
     required this.cached,
     required this.onTap,
+    this.currentLabel = '上次阅读',
   });
 
   /// Zero-based global ordinal; null when only a standalone video is known.
@@ -723,6 +729,7 @@ class DetailArchiveChapterRow extends StatelessWidget {
   final bool current;
   final bool cached;
   final VoidCallback onTap;
+  final String currentLabel;
 
   @override
   Widget build(BuildContext context) {
@@ -764,7 +771,7 @@ class DetailArchiveChapterRow extends StatelessWidget {
                   if (current) ...[
                     const SizedBox(height: 4),
                     AppText(
-                      '上次阅读',
+                      currentLabel,
                       style: TextStyle(
                         fontSize: 12,
                         color: scheme.onSurfaceVariant,
@@ -892,8 +899,7 @@ class DetailArchiveDock extends StatelessWidget {
   final IconData primaryIcon;
   final VoidCallback? onPrimary;
 
-  /// Read-only sources (书旗) have no shelf entry; the dock then shows the
-  /// primary action alone.
+  /// Omit the secondary label for a single-action dock.
   final String? secondaryLabel;
   final IconData? secondaryIcon;
   final VoidCallback? onSecondary;
@@ -929,31 +935,29 @@ class DetailArchiveDock extends StatelessWidget {
             iconSize: DockLayout.iconSize,
             fontSize: DockLayout.labelFontSize,
           );
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        SizedBox(
-          height: geometry.height,
-          child: secondary == null
-              ? primary
-              : geometry.stacked
-              ? Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    primary,
-                    const SizedBox(height: DockLayout.actionGap),
-                    secondary,
-                  ],
-                )
-              : Row(
-                  children: [
-                    Expanded(flex: 5, child: secondary),
-                    const SizedBox(width: DockLayout.actionGap),
-                    Expanded(flex: 7, child: primary),
-                  ],
-                ),
-        ),
-      ],
+    return LiquidGlassBatch(
+      enabled: secondary != null && PerformanceScope.of(context).glass,
+      child: SizedBox(
+        height: geometry.height,
+        child: secondary == null
+            ? primary
+            : geometry.stacked
+            ? Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  primary,
+                  const SizedBox(height: DockLayout.actionGap),
+                  secondary,
+                ],
+              )
+            : Row(
+                children: [
+                  Expanded(flex: 5, child: secondary),
+                  const SizedBox(width: DockLayout.actionGap),
+                  Expanded(flex: 7, child: primary),
+                ],
+              ),
+      ),
     );
   }
 }
@@ -966,10 +970,9 @@ class DetailArchiveDockUnderlay extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final media = MediaQuery.of(context);
     final plain =
         WenkuTheme.isEinkOf(context) ||
-        media.highContrast ||
+        MediaQuery.highContrastOf(context) ||
         !PerformanceScope.of(context).edgeBlur;
     final plateau = DockLayout.bottomPaddingOf(context, viewPadding: true);
     return SizedBox(

@@ -114,6 +114,7 @@ class ShelfNovelRow extends StatelessWidget {
     this.fanqieImported = false,
     this.editing = false,
     this.selected = false,
+    this.pinned = false,
     this.coverHeroTag,
   });
   final MediaItem item;
@@ -121,7 +122,7 @@ class ShelfNovelRow extends StatelessWidget {
   final VoidCallback? onLongPress;
   final Widget? trailing;
   final String? badge, progress, meta;
-  final bool cached, fanqieImported, editing, selected;
+  final bool cached, fanqieImported, editing, selected, pinned;
   final Object? coverHeroTag;
 
   @override
@@ -173,6 +174,15 @@ class ShelfNovelRow extends StatelessWidget {
                         top: 3,
                         right: 3,
                         child: ShelfCoverBadge(text: badge!),
+                      ),
+                    if (!editing && pinned)
+                      const Positioned(
+                        top: 3,
+                        left: 3,
+                        child: ShelfCoverBadge(
+                          key: Key('shelf-pin-badge'),
+                          text: '置顶',
+                        ),
                       ),
                     if (editing)
                       Positioned.fill(
@@ -254,6 +264,7 @@ class ShelfBookGridTile extends StatelessWidget {
     this.fanqieImported = false,
     this.editing = false,
     this.selected = false,
+    this.pinned = false,
     this.coverHeroTag,
   });
   final MediaItem item;
@@ -261,7 +272,7 @@ class ShelfBookGridTile extends StatelessWidget {
   final Widget? trailing;
   final VoidCallback? onLongPress;
   final String? badge, progress, meta;
-  final bool cached, fanqieImported, editing, selected;
+  final bool cached, fanqieImported, editing, selected, pinned;
   final Object? coverHeroTag;
 
   Widget _cover(BuildContext context, double width, double height) => SizedBox(
@@ -292,6 +303,12 @@ class ShelfBookGridTile extends StatelessWidget {
                 top: 4,
                 right: 4,
                 child: ShelfCoverBadge(text: badge!),
+              ),
+            if (!editing && pinned)
+              const Positioned(
+                top: 4,
+                left: 4,
+                child: ShelfCoverBadge(key: Key('shelf-pin-badge'), text: '置顶'),
               ),
             if (editing) ShelfSelectionMark(selected: selected),
           ],

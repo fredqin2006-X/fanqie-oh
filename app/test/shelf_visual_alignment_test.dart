@@ -62,13 +62,14 @@ void main() {
     }
   });
 
-  testWidgets('空书架保留去书城 / 离线缓存 Key，筛选空态保留清除筛选 Key', (tester) async {
+  testWidgets('空书架保留去书城 / 已缓存 Key，筛选空态保留清除筛选 Key', (tester) async {
     await tester.pumpWidget(
       host(ShelfEmptyState(onBrowse: () {}, onCachedBooks: () {})),
     );
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('shelf-browse-button')), findsOneWidget);
     expect(find.byKey(const Key('shelf-cached-books-button')), findsOneWidget);
+    expect(find.text('查看已缓存'), findsOneWidget);
     final message = tester.widget<Text>(find.text('去书城发现海量故事，随时随地畅读'));
     expect(message.style?.fontSize, 12);
 

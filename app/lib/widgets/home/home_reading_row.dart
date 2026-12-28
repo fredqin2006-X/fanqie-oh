@@ -5,6 +5,7 @@ import '../../models/media_item.dart';
 import '../../services/app_style_tokens.dart';
 import '../../services/library_store.dart';
 import '../../services/media_history_store.dart';
+import '../../services/reading_progress.dart';
 import 'classic_home_continue_row.dart';
 import 'home_archive.dart';
 import 'home_design.dart';
@@ -38,20 +39,24 @@ class ReadingNow {
   });
 
   factory ReadingNow.fromHistory(Map<String, dynamic> entry) {
-    final audio = entry['kind']?.toString() == 'audio';
-    final value = ((entry['progress'] as num?)?.toDouble() ?? 0.0).clamp(
-      0.0,
-      1.0,
+    final kind = entry['kind']?.toString() ?? 'book';
+    final audio = kind == 'audio';
+    final snapshot = computeReadingProgress(
+      kind: kind,
+      history: entry,
+      fallbackEpTotal: parseTotalUnitCount(entry['ep']?.toString()),
     );
+    final value = (snapshot.wholeFraction ?? 0.0).clamp(0.0, 1.0);
+    final percent = snapshot.percent;
     final chapter =
         (entry['lastChapterTitle'] ?? entry['chapterTitle'])?.toString() ?? '';
     final String detail;
     if (chapter.isNotEmpty) {
       detail = '${audio ? '听到' : '读到'} $chapter';
-    } else if (value > 0) {
-      detail = '${audio ? '已听' : '已读'} ${(value * 100).toInt()}%';
+    } else if (percent != null && percent > 0) {
+      detail = '${progressVerbFor(kind)} $percent%';
     } else {
-      detail = audio ? '上次收听' : '上次阅读';
+      detail = lastActionLabelFor(kind);
     }
     return ReadingNow(
       item: MediaItem(
@@ -61,7 +66,7 @@ class ReadingNow {
         author: entry['author']?.toString() ?? '',
         badge: '',
         ep: entry['ep']?.toString() ?? '',
-        kind: entry['kind']?.toString() ?? 'book',
+        kind: kind,
         source: historySource(entry),
         seriesId: entry['seriesId']?.toString(),
         episodeId: entry['episodeId']?.toString(),
@@ -69,7 +74,7 @@ class ReadingNow {
       verb: audio ? '继续收听' : '继续阅读',
       detail: detail,
       progress: value,
-      detailIsProgress: chapter.isEmpty && value > 0,
+      detailIsProgress: chapter.isEmpty && percent != null && percent > 0,
     );
   }
 }
@@ -112,23 +117,28 @@ class HomeContinueRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
     final tokens = AppStyleTokens.of(context);
-    if (tokens.isClassic) {
+    if (tokens.isClassic && !tokens.isMinimal) {
       return ClassicHomeContinueRow(
         now: now,
         onOpen: onOpen,
         onDismiss: onDismiss,
       );
     }
-    final panelRadius = BorderRadius.circular(tokens.panelRadius);
+    final minimal = tokens.isMinimal;
+    final panelRadius = BorderRadius.circular(
+      minimal ? 16 : tokens.panelRadius,
+    );
     final percent = (now.progress * 100).round();
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 14, 16, 0),
+      padding: EdgeInsets.fromLTRB(16, minimal ? 10 : 14, 16, 0),
       child: Container(
         decoration: BoxDecoration(
           color: palette.surface,
           borderRadius: panelRadius,
           border: palette.eink
               ? Border.all(color: palette.ink, width: 1)
+              : minimal
+              ? Border.all(color: palette.line, width: 0.6)
               : null,
         ),
         child: Row(
@@ -194,12 +204,16 @@ class HomeContinueRow extends StatelessWidget {
                       ),
                       const SizedBox(height: 9),
                       ClipRRect(
-                        borderRadius: BorderRadius.circular(1),
+                        borderRadius: BorderRadius.circular(minimal ? 2 : 1),
                         child: LinearProgressIndicator(
                           value: now.progress,
-                          minHeight: 2,
-                          backgroundColor: palette.line,
-                          valueColor: AlwaysStoppedAnimation(palette.mark),
+                          minHeight: minimal ? 2.5 : 2,
+                          backgroundColor: minimal
+                              ? palette.soft
+                              : palette.line,
+                          valueColor: AlwaysStoppedAnimation(
+                            minimal ? palette.accentText : palette.mark,
+                          ),
                         ),
                       ),
                     ],

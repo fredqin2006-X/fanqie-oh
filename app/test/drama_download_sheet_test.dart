@@ -184,6 +184,127 @@ void main() {
     expect(find.text('下载 (0)'), findsOneWidget);
   });
 
+  testWidgets('完整目录可全剧选择并跳过已下载和不可下载集', (tester) async {
+    final allEpisodes = [
+      for (var index = 0; index < 70; index++)
+        Chapter(
+          itemId: 'ep$index',
+          title: '第${index + 1}集',
+          volumeName: '',
+          disabled: index == 5,
+        ),
+    ];
+    await store.saveEpisode(
+      CachedEpisode(
+        seriesId: 'series1',
+        itemId: 'ep6',
+        title: '第7集',
+        index: 6,
+        keyHex: '',
+        height: 720,
+        variantName: '720P',
+        bytes: 1,
+        filePath: '/tmp/ep6.mp4',
+        cachedAt: 0,
+      ),
+    );
+    final engine = DramaDownloader(
+      store: store,
+      resolve: (_) => Completer<EpisodeSource>().future,
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: DramaDownloadSheet(
+            seriesId: 'series1',
+            title: '测试剧',
+            cover: '',
+            episodes: allEpisodes,
+            downloader: engine,
+            store: store,
+            connectivityProbe: () async => (online: true, metered: false),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const ValueKey('download-whole-series')));
+    await tester.pumpAndSettle();
+    expect(find.text('下载 (68)'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('download-confirm')));
+    await tester.pumpAndSettle();
+
+    expect(engine.value.map((task) => task.itemId).toSet(), {
+      for (var index = 0; index < 70; index++)
+        if (index != 5 && index != 6) 'ep$index',
+    });
+  });
+
+  testWidgets('任意范围跨越分组并与已选集合并后一次入队', (tester) async {
+    final engine = DramaDownloader(
+      store: store,
+      resolve: (_) => Completer<EpisodeSource>().future,
+    );
+    await pumpSheet(tester, episodeCount: 70, engine: engine);
+
+    await tester.tap(find.byKey(const ValueKey('download-range')));
+    await tester.pumpAndSettle();
+    final fields = find.byType(TextFormField);
+    await tester.enterText(fields.at(0), '28');
+    await tester.enterText(fields.at(1), '33');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('加入选择'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('下载 (6)'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('download-confirm')));
+    await tester.pumpAndSettle();
+    expect(engine.value.map((task) => task.itemId).toSet(), {
+      for (var index = 27; index < 33; index++) 'ep$index',
+    });
+  });
+
+  testWidgets('不完整目录只可缓存当前集，断网时保留选择并明确提示', (tester) async {
+    final engine = DramaDownloader(store: store);
+    final partial = [
+      Chapter(
+        itemId: 'partial',
+        title: '当前集',
+        volumeName: '',
+        hasKnownIndex: false,
+      ),
+    ];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: DramaDownloadSheet(
+            seriesId: 'series1',
+            title: '测试剧',
+            cover: '',
+            episodes: partial,
+            downloader: engine,
+            store: store,
+            connectivityProbe: () async => (online: false, metered: false),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('全剧未下载'), findsNothing);
+    expect(find.text('选择范围'), findsNothing);
+    expect(find.text('完整目录暂不可用，仅能缓存当前集'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('download-cell-partial')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('download-confirm')));
+    await tester.pumpAndSettle();
+
+    expect(find.text('网络已断开，请联网后重试'), findsOneWidget);
+    expect(find.text('下载 (1)'), findsOneWidget);
+    expect(engine.value, isEmpty);
+  });
+
   testWidgets('「往后 N 集」从当前集往后入队，不是从第 1 集', (tester) async {
     // resolver 永不完成：任务停在下载中，不触真网。
     final engine = DramaDownloader(
@@ -200,11 +321,11 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('download-ahead-3')));
     await tester.pumpAndSettle();
 
-    expect(engine.value.map((task) => task.itemId).toList(), [
-      'ep3',
-      'ep4',
-      'ep5',
-    ], reason: '只从当前集往后取 3 集，且都是自动缓存之外的手动任务');
+    expect(
+      engine.value.map((task) => task.itemId).toList(),
+      ['ep3', 'ep4', 'ep5'],
+      reason: '只从当前集往后取 3 集，且都是自动缓存之外的手动任务',
+    );
     expect(engine.value.every((task) => !task.auto), isTrue);
   });
 

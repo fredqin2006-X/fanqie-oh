@@ -1,5 +1,8 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:shared_preferences_platform_interface/shared_preferences_platform_interface.dart';
 
 import 'package:fqapp/services/book_open_preferences.dart';
 
@@ -17,6 +20,41 @@ void main() {
     await prefs.load();
     expect(prefs.directReaderFor(BookOpenEntry.shelf), isTrue);
     expect(prefs.directReaderFor(BookOpenEntry.discover), isFalse);
+  });
+
+  test('concurrent loads wait for an in-flight preference read', () async {
+    final original = SharedPreferencesStorePlatform.instance;
+    final store = _GatedReadPreferencesStore({
+      'flutter.${BookOpenPreferences.shelfKey}': false,
+    });
+    SharedPreferences.resetStatic();
+    SharedPreferencesStorePlatform.instance = store;
+    Future<void>? firstLoad;
+    addTearDown(() async {
+      if (!store.releaseRead.isCompleted) store.releaseRead.complete();
+      try {
+        await firstLoad;
+      } finally {
+        SharedPreferences.resetStatic();
+        SharedPreferencesStorePlatform.instance = original;
+      }
+    });
+
+    firstLoad = prefs.load();
+    await store.readStarted.future;
+    var secondLoadCompleted = false;
+    final secondLoad = prefs.load().whenComplete(() {
+      secondLoadCompleted = true;
+    });
+
+    await Future<void>.delayed(Duration.zero);
+    expect(secondLoadCompleted, isFalse);
+    expect(prefs.directReaderFor(BookOpenEntry.shelf), isTrue);
+
+    store.releaseRead.complete();
+    await Future.wait([firstLoad, secondLoad]);
+    expect(secondLoadCompleted, isTrue);
+    expect(prefs.directReaderFor(BookOpenEntry.shelf), isFalse);
   });
 
   test('the two entries persist independently', () async {
@@ -80,4 +118,18 @@ void main() {
     expect(prefs.directReaderFor(BookOpenEntry.shelf), isTrue);
     expect(prefs.directReaderFor(BookOpenEntry.discover), isFalse);
   });
+}
+
+class _GatedReadPreferencesStore extends InMemorySharedPreferencesStore {
+  _GatedReadPreferencesStore(super.data) : super.withData();
+
+  final readStarted = Completer<void>();
+  final releaseRead = Completer<void>();
+
+  @override
+  Future<Map<String, Object>> getAll() async {
+    if (!readStarted.isCompleted) readStarted.complete();
+    await releaseRead.future;
+    return super.getAll();
+  }
 }

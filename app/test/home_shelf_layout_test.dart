@@ -1,7 +1,6 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:flutter_test/flutter_test.dart';
 
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/pages/home_page.dart';
@@ -9,6 +8,8 @@ import 'package:fqapp/pages/home_provider.dart';
 import 'package:fqapp/services/api_client.dart';
 import 'package:fqapp/widgets/home/home_masthead.dart';
 import 'package:fqapp/widgets/home/home_shelf.dart';
+
+import 'support/flutter_test_compat.dart';
 
 /// 书架版式在页面层的回归：推荐页只画书、主视觉不重复、追加失败可重试。
 ///

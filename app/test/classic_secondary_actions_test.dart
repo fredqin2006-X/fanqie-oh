@@ -4,7 +4,6 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_test/flutter_test.dart';
 import 'package:hive_ce/hive.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -22,6 +21,8 @@ import 'package:fqapp/services/backend_transport.dart';
 import 'package:fqapp/services/book_txt_export.dart';
 import 'package:fqapp/services/fanqie_library_capture_service.dart';
 import 'package:fqapp/services/library_store.dart';
+import 'package:fqapp/services/reader_bookmark_store.dart';
+import 'package:fqapp/services/reader_underline_store.dart';
 import 'package:fqapp/services/shelf_group_store.dart';
 import 'package:fqapp/services/shelf_store.dart';
 import 'package:fqapp/services/text_replacement_store.dart';
@@ -29,6 +30,7 @@ import 'package:fqapp/widgets/settings/settings_archive_page.dart';
 import 'package:fqapp/widgets/settings/settings_widgets.dart';
 
 import 'support/app_ui_host.dart';
+import 'support/flutter_test_compat.dart';
 
 /// Real actions behind the secondary settings pages under both presentations:
 /// backup export/restore, 番茄 capture progress/cancel and the final merge,
@@ -48,6 +50,8 @@ void main() {
       'fqapp-secondary-actions-',
     );
     Hive.init(directory.path);
+    ReaderBookmarkStore.hiveReady = true;
+    ReaderUnderlineStore.hiveReady = true;
     await LibraryStore.instance.init();
     await ShelfStore.instance.init();
     await ShelfGroupStore.instance.init();

@@ -127,7 +127,7 @@ void main() {
       );
     });
 
-    test('cached waits for the scan, then requires fanqie book rows', () {
+    test('cached waits for the scan and matches complete source keys', () {
       final fanqie = _row('book:123');
       final shuqi = _row('shuqi/book:123', source: 'shuqi');
       final manga = _row('manga:123', kind: 'manga');
@@ -146,6 +146,28 @@ void main() {
       );
       expect(
         ShelfProjection.matchesSource(ShelfSourceFilter.cached, manga, facts),
+        isFalse,
+      );
+      const oldSource = 'org.fqapp.novel_official';
+      final oldBook = _row('$oldSource/book:123', source: oldSource);
+      const oldFacts = ShelfFilterFacts(
+        cachedContentKeys: {'$oldSource/book:123'},
+        cacheScanComplete: true,
+      );
+      expect(
+        ShelfProjection.matchesSource(
+          ShelfSourceFilter.cached,
+          oldBook,
+          oldFacts,
+        ),
+        isTrue,
+      );
+      expect(
+        ShelfProjection.matchesSource(
+          ShelfSourceFilter.cached,
+          fanqie,
+          oldFacts,
+        ),
         isFalse,
       );
       expect(
@@ -251,6 +273,14 @@ class _Row implements ShelfProjectable {
   final int addedAt;
   @override
   final bool finished;
+  @override
+  int? get pinnedAt => null;
+  @override
+  String get note => '';
+  @override
+  String get intro => '';
+  @override
+  List<String> get categories => const <String>[];
 }
 
 _Row _row(

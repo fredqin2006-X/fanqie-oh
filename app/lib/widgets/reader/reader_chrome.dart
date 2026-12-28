@@ -86,6 +86,15 @@ class ReaderEdgeBlur extends StatelessWidget {
   final double headerExtent;
   final double bottomExtent;
 
+  /// Quantizes the animated blur sigma into eight steps. The shade alpha keeps
+  /// following the continuous animation; only the expensive full-width Gaussian
+  /// re-samples step, so menu motion repaints each edge a handful of times
+  /// instead of on every frame while keeping the blur ramp visually faithful.
+  static const int blurSteps = 8;
+
+  static double quantizedBlurStrength(double strength) =>
+      (strength * blurSteps).ceil() / blurSteps;
+
   @override
   Widget build(BuildContext context) {
     final effects = PerformanceScope.of(context);
@@ -99,6 +108,7 @@ class ReaderEdgeBlur extends StatelessWidget {
       builder: (context, _) {
         final strength = Curves.easeInOut.transform(animation.value);
         if (strength == 0) return const SizedBox.shrink();
+        final blurStrength = quantizedBlurStrength(strength);
         Widget edge({required bool bottom}) {
           final color = Colors.black.withValues(
             alpha:
@@ -108,7 +118,7 @@ class ReaderEdgeBlur extends StatelessWidget {
                 strength,
           );
           return EasyScrollEdge(
-            blur: blur * strength,
+            blur: blur * blurStrength,
             plateau: bottom ? safe.bottom + 12 : safe.top + headerExtent,
             fromBottom: bottom,
             child: DecoratedBox(

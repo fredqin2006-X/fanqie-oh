@@ -55,7 +55,9 @@ class _SoftwareVideoFrameState extends State<_SoftwareVideoFrame> {
       final width = (frame['width'] as num).toInt();
       final height = (frame['height'] as num).toInt();
       final pixels = frame['pixels'] as Uint8List;
-      if (width <= 0 || height <= 0 || pixels.length != width * height * 4) return;
+      if (width <= 0 || height <= 0 || pixels.length != width * height * 4) {
+        return;
+      }
       buffer = await ui.ImmutableBuffer.fromUint8List(pixels);
       descriptor = ui.ImageDescriptor.raw(
         buffer,

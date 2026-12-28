@@ -147,6 +147,7 @@ class AiApply {
         illustrationsChecked: source.illustrationsChecked,
         paragraphIdsChecked: source.paragraphIdsChecked,
         timelineChecked: source.timelineChecked,
+        blockTypesChecked: source.blockTypesChecked,
       ),
       spans: finalSpans,
       paragraphMaps: Map.unmodifiable(maps),

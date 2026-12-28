@@ -2,10 +2,9 @@ import 'dart:async';
 
 import 'package:hive_ce_flutter/hive_flutter.dart';
 
-import 'encrypted_hive.dart';
-
 import '../models/home_cell.dart';
 import '../models/media_item.dart';
+import 'app_hive.dart';
 
 /// The last rendered page set of one home tab, as previously stored.
 class HomeFeedSnapshot {
@@ -84,18 +83,39 @@ class HomeFeedCache {
     final box = _box;
     if (box != null) return box;
     try {
-      return _box = await (_opening ??= EncryptedHive.openBox(_hive, _boxName));
+      return _box = await (_opening ??= AppHive.openBox(_hive, _boxName));
     } on Object {
       _opening = null;
       rethrow;
     }
   }
 
-  /// Opens the box ahead of the first [load]. Called (and awaited) from app
-  /// bootstrap; a failure leaves [load] returning null and the feed simply
-  /// starts cold. Memoized state is reset first, so a caller that closed the
-  /// underlying Hive directory (tests do) reopens cleanly.
-  Future<void> warmUp() async {
+  /// Opens the box ahead of the first [load]. Called from app bootstrap without
+  /// blocking the startup gate; consumers that read the snapshot right after
+  /// launch await [pendingWarmUp] first. A failure leaves [load] returning null
+  /// and the feed simply starts cold. Memoized state is reset first, so a
+  /// caller that closed the underlying Hive directory (tests do) reopens
+  /// cleanly.
+  Future<void> warmUp() {
+    final inFlight = _warmUpInFlight;
+    if (inFlight != null) return inFlight;
+    late final Future<void> future;
+    future = _warmUp().whenComplete(() {
+      if (identical(_warmUpInFlight, future)) _warmUpInFlight = null;
+    });
+    _warmUpInFlight = future;
+    return future;
+  }
+
+  Future<void>? _warmUpInFlight;
+
+  /// [warmUp] 仍在进行时返回该 Future；未开始或已结束时为 null。
+  ///
+  /// 首页首次读取缓存快照前先 await 它：启动闸门不再等待可选缓存，但冷启动
+  /// 第一页仍能拿到缓存快照，不会被骨架或网络结果抢跑。
+  Future<void>? get pendingWarmUp => _warmUpInFlight;
+
+  Future<void> _warmUp() async {
     _box = null;
     _opening = null;
     if (!hiveReady) return;

@@ -2,13 +2,15 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
-import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:fqapp/models/audio_extra.dart';
 import 'package:fqapp/models/chapter_media.dart';
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/pages/audio_page.dart';
+import 'package:fqapp/services/audio_preferences.dart';
 
 import 'support/controlled_player.dart';
+import 'support/flutter_test_compat.dart';
 
 /// Regression coverage for build/review/fixes/B12.json.
 ///
@@ -17,6 +19,11 @@ import 'support/controlled_player.dart';
 ///  * p09-audio-sleep-timer-dismiss-cancels: dismissing the timer sheet must
 ///    not silently cancel an active timer.
 void main() {
+  setUp(() {
+    SharedPreferences.setMockInitialValues({});
+    AudioPreferences.instance.resetForTest();
+  });
+
   testWidgets('a completed chapter survives a voice change and replays', (
     tester,
   ) async {
@@ -161,6 +168,7 @@ void main() {
         opened.add(bookId);
         return [Chapter(itemId: 'ab-1', title: '001 第一章', volumeName: '')];
       },
+      advanceCandidates: true,
     );
     await _mount(tester, session);
     await tester.ensureVisible(find.byKey(const ValueKey('audio-voice')));
@@ -176,8 +184,9 @@ void main() {
       isEmpty,
     );
     // The shared listening header keeps the same page identity after switching.
-    expect(find.byKey(const Key('audio_mode_tts')), findsOneWidget);
-    expect(find.byKey(const Key('audio_mode_narrator')), findsOneWidget);
+    expect(find.text('听书'), findsOneWidget);
+    expect(find.byKey(const Key('audio_mode_tts')), findsNothing);
+    expect(find.byKey(const Key('audio_mode_narrator')), findsNothing);
   });
 
   testWidgets('a narrator version numbered only by episode stays aligned', (
@@ -205,6 +214,7 @@ void main() {
         Chapter(itemId: 'ab-2', title: '麻衣风水师02', volumeName: ''),
         Chapter(itemId: 'ab-3', title: '麻衣风水师03', volumeName: ''),
       ],
+      advanceCandidates: true,
     );
     await _mount(tester, session);
     await tester.ensureVisible(find.byKey(const ValueKey('audio-voice')));
@@ -326,12 +336,14 @@ class _Session {
   final List<Chapter> chapters;
   final players = <ControlledNativePlayer>[];
   final requests = <String>[];
+  final bool advanceCandidates;
 
   _Session({
     ControlledReaderStore? store,
     this.voices,
     this.extras,
     this.directory,
+    this.advanceCandidates = false,
     List<Chapter>? chapters,
   }) : store = store ?? ControlledReaderStore(),
        chapters =
@@ -355,10 +367,27 @@ class _Session {
       extrasLoader: extras,
       directoryLoader: directory,
       playerFactory: () {
-        final player = ControlledNativePlayer();
+        final player = _VoiceSwitchPlayer(
+          advance: advanceCandidates && players.isNotEmpty,
+        );
         players.add(player);
         return player;
       },
     ),
   );
+}
+
+class _VoiceSwitchPlayer extends ControlledNativePlayer {
+  _VoiceSwitchPlayer({required this.advance});
+  final bool advance;
+
+  @override
+  Future<void> play() async {
+    await super.play();
+    if (advance) {
+      scheduleMicrotask(
+        () => emitPosition(position + const Duration(milliseconds: 1)),
+      );
+    }
+  }
 }

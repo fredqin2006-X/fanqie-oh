@@ -290,6 +290,28 @@ void main() {
     },
   );
 
+  test('200 error object reports provider detail and redacts key', () async {
+    final client = clientFor(
+      MockClient(
+        (_) async => http.Response(
+          jsonEncode({
+            'type': 'error',
+            'error': {
+              'type': 'upstream_error',
+              'message': 'Our servers are busy for $_marker',
+            },
+          }),
+          200,
+        ),
+      ),
+    );
+    final error = await _failure(_complete(client));
+    expect(error.code, 'API_ERROR');
+    expect(error.message, 'Our servers are busy for [REDACTED]');
+    expect(error.retryable, isFalse);
+    expect(error.statusCode, isNull);
+  });
+
   test(
     'truncated response never logs returned content and keeps usage',
     () async {

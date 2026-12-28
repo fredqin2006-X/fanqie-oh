@@ -3,6 +3,10 @@ import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:fqapp/services/app_theme.dart';
+import 'package:fqapp/services/app_theme_style.dart';
+import 'package:fqapp/services/theme_package.dart';
+import 'package:fqapp/models/media_item.dart';
+import 'package:fqapp/widgets/detail/detail_directory_sheet.dart';
 import 'package:fqapp/widgets/home/home_back_button.dart';
 import 'package:fqapp/widgets/home/home_chip.dart';
 import 'package:fqapp/widgets/home/home_design.dart';
@@ -285,6 +289,83 @@ void main() {
     await tester.tap(find.byTooltip('关闭'));
     await tester.pumpAndSettle();
     expect(find.text('内容'), findsNothing);
+  });
+
+  testWidgets('自定义包圆角优先应用到首页与目录底部弹层', (tester) async {
+    const package = ThemePackage(
+      id: 'custom.sheet-radius',
+      name: '自定义圆角',
+      baseStyle: AppThemeStyle.archive,
+      light: ThemeColors(
+        accent: Color(0xff356952),
+        background: Color(0xffeef3ed),
+        card: Color(0xfffafcf8),
+        text: Color(0xff20372b),
+        muted: Color(0xff526a5b),
+      ),
+      dark: ThemeColors(
+        accent: Color(0xff93c9aa),
+        background: Color(0xff14231b),
+        card: Color(0xff213329),
+        text: Color(0xffe6f0e8),
+        muted: Color(0xffa2bbaa),
+      ),
+      radius: 14,
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.createTheme(Brightness.light, package: package),
+        home: Builder(
+          builder: (context) => Scaffold(
+            body: Column(
+              children: [
+                TextButton(
+                  onPressed: () => showHomeSheet<void>(
+                    context: context,
+                    title: '首页弹层',
+                    children: const [Text('内容')],
+                  ),
+                  child: const Text('打开首页弹层'),
+                ),
+                TextButton(
+                  onPressed: () => showDetailDirectory(
+                    context,
+                    chapters: [
+                      Chapter(itemId: 'one', title: '第一章', volumeName: '正文'),
+                    ],
+                    chapterUnit: '章',
+                  ),
+                  child: const Text('打开目录弹层'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+
+    BorderRadiusGeometry sheetRadius() {
+      final sheet = tester.widget<BottomSheet>(find.byType(BottomSheet));
+      return (sheet.shape! as RoundedRectangleBorder).borderRadius;
+    }
+
+    await tester.tap(find.text('打开首页弹层'));
+    await tester.pumpAndSettle();
+    expect(
+      sheetRadius(),
+      const BorderRadius.vertical(top: Radius.circular(14)),
+    );
+    await tester.tap(find.byTooltip('关闭'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('打开目录弹层'));
+    await tester.pumpAndSettle();
+    expect(
+      sheetRadius(),
+      const BorderRadius.vertical(top: Radius.circular(14)),
+    );
+    expect(find.text('目录'), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('SettingsGroupCard 单一圆角 + surface/line 描边', (tester) async {

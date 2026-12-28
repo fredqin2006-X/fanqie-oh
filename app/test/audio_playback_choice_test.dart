@@ -80,6 +80,28 @@ void main() {
       expect(minutes.minutes, 30);
     });
 
+    test(
+      'counts only chapter timers and clears them at the end of the book',
+      () {
+        const three = SleepTimerChoice.chapters(3);
+        expect(three.isOff, isFalse);
+        expect(three.minutes, isNull);
+        expect(three.afterChapter(isLast: true).isOff, isTrue);
+        final two = three.afterChapter(isLast: false);
+        expect(two, const SleepTimerChoice.chapters(2));
+        final one = two.afterChapter(isLast: false);
+        expect(one, const SleepTimerChoice.endOfChapter());
+        expect(one.afterChapter(isLast: false).isOff, isTrue);
+        const minutes = SleepTimerChoice.minutes(3);
+        expect(minutes, isNot(three));
+        expect(minutes.afterChapter(isLast: false), minutes);
+        expect(
+          const SleepTimerChoice.off().afterChapter(isLast: false).isOff,
+          isTrue,
+        );
+      },
+    );
+
     test('compares by value so the sheet can mark the active row', () {
       expect(
         const SleepTimerChoice.minutes(15),

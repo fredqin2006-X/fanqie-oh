@@ -1,11 +1,66 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/services/api_client.dart';
+import 'package:fqapp/services/bytevc2_transcode.dart';
 import 'package:fqapp/services/episode_source_cache.dart';
+import 'package:fqapp/services/playback_issue.dart';
 
 void main() {
+  testWidgets(
+    'ordinary streams pass through and ByteVC2 still needs a transcoder',
+    (tester) async {
+      const channel = MethodChannel('fqapp/bytevc2transcode');
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        expect(call.method, 'available');
+        return false;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      final episode = _chapter('windows');
+      const avc = EpisodeSource('https://example.invalid/avc.mp4', 'key');
+      expect(await Bytevc2TranscodeService.playable(episode, avc), same(avc));
+      final bytevc2 = EpisodeSource.fromResponse({
+        'video_url': 'https://example.invalid/bvc2.mp4',
+        'codec': bytevc2Codec,
+      });
+      await expectLater(
+        Bytevc2TranscodeService.playable(episode, bytevc2),
+        throwsA(
+          isA<ApiException>().having(
+            (e) => e.message,
+            'message',
+            PlaybackIssue.unsupportedCodecError,
+          ),
+        ),
+      );
+    },
+  );
+
+  test('codec retry replaces a pending prefetch including its key', () async {
+    final original = Completer<EpisodeSource>();
+    final cache = EpisodeSourceCache(
+      loader: (_, {required bool prefetch}) => original.future,
+      codecFallbackLoader: (chapter) async => EpisodeSource(
+        'https://example.invalid/${chapter.itemId}.mp4',
+        'new-key',
+      ),
+    );
+    addTearDown(cache.dispose);
+    final episode = _chapter('2');
+    final pending = cache.prefetch(episode, stillWanted: () => true);
+    final swapped = await cache.request(episode, codecFallback: true).future;
+    expect(swapped.url, 'https://example.invalid/2.mp4');
+    expect(swapped.keyHex, 'new-key');
+    original.complete(
+      const EpisodeSource('https://example.invalid/old.mp4', 'old-key'),
+    );
+    await pending;
+    expect(await cache.request(episode).future, same(swapped));
+  });
+
   test(
     'selection joins a pending prefetch and then reuses its metadata',
     () async {

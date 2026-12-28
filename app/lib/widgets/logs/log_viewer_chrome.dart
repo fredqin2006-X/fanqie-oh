@@ -118,7 +118,7 @@ class LogToolbar extends StatelessWidget {
       ),
       icon: Badge(
         isLabelVisible: _filterCount > 0,
-        backgroundColor: palette.eink ? palette.ink : HomePalette.accent,
+        backgroundColor: palette.eink ? palette.ink : palette.accentFill,
         textColor: palette.eink ? palette.canvas : Colors.white,
         label: Text('$_filterCount'),
         child: const Icon(LucideIcons.sliders_horizontal, size: 20),

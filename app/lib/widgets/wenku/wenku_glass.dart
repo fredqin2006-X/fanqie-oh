@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:liquid_glass_easy/liquid_glass_easy.dart' as easy;
 
 import '../../services/app_style_tokens.dart';
+import '../theme_backdrop.dart';
 
 import 'src/app_haptics.dart';
 import 'src/app_text.dart';
@@ -111,7 +112,7 @@ class Atmosphere extends StatelessWidget {
               : [theme.scaffoldBackgroundColor, theme.scaffoldBackgroundColor],
         ),
       ),
-      child: grouped,
+      child: ThemeBackdrop(child: grouped),
     );
   }
 }
@@ -208,7 +209,11 @@ class FrostedHeader extends StatelessWidget {
     final performance = PerformanceScope.of(context);
     // The black edge falloff is upstream chrome, not part of the blur pass.
     final showShade =
-        blurBackground && !highContrast && !eink && appearance.blur > 0;
+        blurBackground &&
+        PerformanceScope.of(context).edgeBlur &&
+        !highContrast &&
+        !eink &&
+        appearance.blur > 0;
     final showBlur = showShade && performance.edgeBlur;
     return SizedBox(
       key: const ValueKey('frosted-navigation-plane'),
@@ -364,39 +369,8 @@ class GlassForeground extends StatelessWidget {
   const GlassForeground({super.key, required this.child});
   final Widget child;
 
-  static List<Shadow> shadowsOf(BuildContext context) => const [];
-
   @override
   Widget build(BuildContext context) => child;
-}
-
-/// Navigation typography uses the same crisp foreground as glass controls.
-class GlassText extends StatelessWidget {
-  const GlassText(
-    this.data, {
-    super.key,
-    this.style,
-    this.maxLines,
-    this.overflow,
-    this.textAlign,
-  });
-
-  final String data;
-  final TextStyle? style;
-  final int? maxLines;
-  final TextOverflow? overflow;
-  final TextAlign? textAlign;
-
-  @override
-  Widget build(BuildContext context) => AppText(
-    data,
-    maxLines: maxLines,
-    overflow: overflow,
-    textAlign: textAlign,
-    style: (style ?? const TextStyle()).copyWith(
-      shadows: GlassForeground.shadowsOf(context),
-    ),
-  );
 }
 
 class LiquidGlass extends StatefulWidget {
@@ -453,10 +427,10 @@ class _LiquidGlassState extends State<LiquidGlass> {
   @override
   Widget build(BuildContext context) {
     final dark = Theme.of(context).brightness == Brightness.dark;
-    final media = MediaQuery.of(context);
+    final disableAnimations = MediaQuery.disableAnimationsOf(context);
     final appearance = GlassAppearance.of(context);
     final settings = PerformanceScope.of(context);
-    final highContrast = media.highContrast;
+    final highContrast = MediaQuery.highContrastOf(context);
     final eink = WenkuTheme.isEinkOf(context);
     final opaque =
         !widget.transparent && (highContrast || eink || !settings.glass);
@@ -537,8 +511,8 @@ class _LiquidGlassState extends State<LiquidGlass> {
       );
     }
     return AnimatedScale(
-      scale: _pressed && !media.disableAnimations ? .97 : 1,
-      duration: media.disableAnimations || _cancelledPress
+      scale: _pressed && !disableAnimations ? .97 : 1,
+      duration: disableAnimations || _cancelledPress
           ? Duration.zero
           : _pressed
           ? WenkuMotion.contact
@@ -560,59 +534,32 @@ class GlassIconButton extends StatelessWidget {
     this.haptic = HapticCue.action,
     this.liveGlass = true,
     this.transparent = false,
-    this.pageHeight,
-    this.compactMainPage = false,
-  }) : child = null;
+  });
 
-  const GlassIconButton.custom({
-    super.key,
-    required this.child,
-    required this.label,
-    required this.onPressed,
-    this.haptic = HapticCue.action,
-    this.liveGlass = true,
-    this.transparent = false,
-    this.pageHeight,
-    this.compactMainPage = false,
-  }) : icon = null,
-       color = null;
-
-  final IconData? icon;
-  final Widget? child;
+  final IconData icon;
   final String label;
   final VoidCallback? onPressed;
   final Color? color;
   final HapticCue? haptic;
   final bool liveGlass;
   final bool transparent;
-  final double? pageHeight;
-  final bool compactMainPage;
 
   @override
   Widget build(BuildContext context) {
-    final compact = compactMainPage;
-    final geometry = _compactControlGeometry(context);
-    final size = compact ? Size(48, geometry.hit) : const Size.square(46);
+    const size = Size.square(46);
     final content = SizedBox(
       width: size.width,
       height: size.height,
-      child: _unscaleCompactContent(
-        compact: compact,
-        scaleX: 40 / 48,
-        scaleY: geometry.scale,
-        child:
-            child ??
-            ArchiveIcon(
-              icon,
-              size: compact ? 20 : 21,
-              color:
-                  color ??
-                  (onPressed == null ? Theme.of(context).disabledColor : null),
-            ),
+      child: ArchiveIcon(
+        icon,
+        size: 21,
+        color:
+            color ??
+            (onPressed == null ? Theme.of(context).disabledColor : null),
       ),
     );
     final semanticLabel = appText(context, label);
-    final action = Semantics(
+    return Semantics(
       label: semanticLabel,
       button: true,
       enabled: onPressed != null,
@@ -623,31 +570,25 @@ class GlassIconButton extends StatelessWidget {
         triggerMode: TooltipTriggerMode.manual,
         // Keep RawTooltip discoverable without exposing a second label.
         excludeFromSemantics: false,
-        child: _scaleCompactFace(
-          compact: compact,
-          scaleX: 40 / 48,
-          scaleY: geometry.scale,
-          child: liveGlass
-              ? LiquidGlass(
-                  radius: 24,
-                  elevated: false,
-                  semanticLabel: semanticLabel,
-                  onTap: onPressed,
-                  haptic: haptic,
-                  child: content,
-                )
-              : _PaintedIconAction(
-                  size: size,
-                  transparent: transparent,
-                  label: semanticLabel,
-                  onPressed: onPressed,
-                  haptic: haptic,
-                  child: content,
-                ),
-        ),
+        child: liveGlass
+            ? LiquidGlass(
+                radius: 24,
+                elevated: false,
+                semanticLabel: semanticLabel,
+                onTap: onPressed,
+                haptic: haptic,
+                child: content,
+              )
+            : _PaintedIconAction(
+                size: size,
+                transparent: transparent,
+                label: semanticLabel,
+                onPressed: onPressed,
+                haptic: haptic,
+                child: content,
+              ),
       ),
     );
-    return action;
   }
 }
 
@@ -754,11 +695,11 @@ class _PaintedIconActionState extends State<_PaintedIconAction> {
   required String primary,
   required String secondary,
 }) {
-  final media = MediaQuery.of(context);
+  final scaler = MediaQuery.textScalerOf(context);
   final width = math.min(
     DockLayout.actionMaxWidth,
-    media.size.width -
-        media.viewPadding.horizontal -
+    MediaQuery.sizeOf(context).width -
+        MediaQuery.viewPaddingOf(context).horizontal -
         DockLayout.actionSideInset * 2,
   );
   final textStyle =
@@ -776,7 +717,7 @@ class _PaintedIconActionState extends State<_PaintedIconAction> {
         ),
       ),
       textDirection: Directionality.of(context),
-      textScaler: media.textScaler,
+      textScaler: scaler,
     )..layout();
     final result = (
       width: painter.width + DockLayout.iconSize + 37,
@@ -806,70 +747,6 @@ class _PaintedIconActionState extends State<_PaintedIconAction> {
   );
 }
 
-({double face, double hit, double scale}) _compactControlGeometry(
-  BuildContext context,
-) {
-  final face = math.max(
-    40.0,
-    MediaQuery.textScalerOf(context).scale(14) * 1.4 + 12,
-  );
-  final hit = math.max(48.0, face + 8);
-  return (face: face, hit: hit, scale: face / hit);
-}
-
-/// Menu source foreground for compact main-page controls: the upstream
-/// `_CompactControlFace` scale is folded into the captured foreground, so the
-/// stretched material keeps the glyph's rendered proportions.
-Widget wrapCompactGlassSource(BuildContext context, Widget child) {
-  final compactFace = context
-      .findAncestorWidgetOfExactType<_CompactControlFace>();
-  return compactFace == null
-      ? child
-      : Transform.scale(
-          scaleX: compactFace.scaleX,
-          scaleY: compactFace.scaleY,
-          child: child,
-        );
-}
-
-Widget _scaleCompactFace({
-  required bool compact,
-  required double scaleY,
-  double scaleX = 1,
-  required Widget child,
-}) => compact
-    ? _CompactControlFace(scaleX: scaleX, scaleY: scaleY, child: child)
-    : child;
-
-class _CompactControlFace extends StatelessWidget {
-  const _CompactControlFace({
-    required this.scaleX,
-    required this.scaleY,
-    required this.child,
-  });
-
-  final double scaleX;
-  final double scaleY;
-  final Widget child;
-
-  @override
-  Widget build(BuildContext context) => Transform.scale(
-    scaleX: scaleX,
-    scaleY: scaleY,
-    transformHitTests: false,
-    child: child,
-  );
-}
-
-Widget _unscaleCompactContent({
-  required bool compact,
-  required double scaleY,
-  double scaleX = 1,
-  required Widget child,
-}) => compact
-    ? Transform.scale(scaleX: 1 / scaleX, scaleY: 1 / scaleY, child: child)
-    : child;
-
 class GlassPillButton extends StatelessWidget {
   const GlassPillButton({
     super.key,
@@ -880,7 +757,6 @@ class GlassPillButton extends StatelessWidget {
     this.height = 54,
     this.iconSize = 18,
     this.fontSize = 14,
-    this.compactMainPage = false,
   });
 
   final IconData icon;
@@ -890,13 +766,10 @@ class GlassPillButton extends StatelessWidget {
   final double height;
   final double iconSize;
   final double fontSize;
-  final bool compactMainPage;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final compact = compactMainPage;
-    final geometry = _compactControlGeometry(context);
     final scheme = theme.colorScheme;
     final action = loading ? null : onPressed;
     final color =
@@ -905,73 +778,56 @@ class GlassPillButton extends StatelessWidget {
     return Semantics(
       button: true,
       enabled: action != null,
-      child: _scaleCompactFace(
-        compact: compact,
-        scaleY: geometry.scale,
-        child: LiquidGlass(
-          radius: height / 2,
-          thickness: 16,
-          elevated: false,
-          onTap: action,
-          semanticLabel: label,
-          child: SizedBox(
-            width: 196,
-            child: ConstrainedBox(
-              constraints: BoxConstraints(
-                minHeight: compact ? geometry.hit : height,
-              ),
-              child: Padding(
-                padding: EdgeInsets.symmetric(
-                  horizontal: 14,
-                  vertical: compact ? 10 : 12,
-                ),
-                child: _unscaleCompactContent(
-                  compact: compact,
-                  scaleY: geometry.scale,
-                  child: loading
-                      ? SizedBox(
-                          width: 128,
+      child: LiquidGlass(
+        radius: height / 2,
+        thickness: 16,
+        elevated: false,
+        onTap: action,
+        semanticLabel: label,
+        child: SizedBox(
+          width: 196,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(minHeight: height),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+              child: loading
+                  ? SizedBox(
+                      width: 128,
+                      height: 18,
+                      child: Center(
+                        child: SizedBox(
+                          width: 18,
                           height: 18,
-                          child: Center(
-                            child: SizedBox(
-                              width: 18,
-                              height: 18,
-                              child: CircularProgressIndicator(
-                                strokeWidth: 2,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: color,
+                          ),
+                        ),
+                      ),
+                    )
+                  : ArchivePart(
+                      start: .58,
+                      end: 1,
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          ArchiveIcon(icon, size: iconSize, color: color),
+                          const SizedBox(width: 9),
+                          Flexible(
+                            child: AppText(
+                              label,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
                                 color: color,
+                                fontSize: fontSize,
+                                fontWeight: FontWeight.w600,
                               ),
                             ),
                           ),
-                        )
-                      : ArchivePart(
-                          start: .58,
-                          end: 1,
-                          child: Row(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              ArchiveIcon(
-                                icon,
-                                size: compact ? 20 : iconSize,
-                                color: color,
-                              ),
-                              const SizedBox(width: 9),
-                              Flexible(
-                                child: AppText(
-                                  label,
-                                  maxLines: 2,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    color: color,
-                                    fontSize: fontSize,
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                ),
-              ),
+                        ],
+                      ),
+                    ),
             ),
           ),
         ),
@@ -990,8 +846,6 @@ class GlassTextButton extends StatelessWidget {
     this.compact = false,
     this.selected,
     this.haptic = HapticCue.action,
-    this.pageHeight,
-    this.compactMainPage = false,
   });
 
   final Widget child;
@@ -999,77 +853,65 @@ class GlassTextButton extends StatelessWidget {
   final bool compact;
   final bool? selected;
   final HapticCue? haptic;
-  final double? pageHeight;
-  final bool compactMainPage;
 
   @override
   Widget build(BuildContext context) {
-    final smallFace = compactMainPage;
-    final geometry = _compactControlGeometry(context);
     return Padding(
-      padding: EdgeInsets.symmetric(vertical: smallFace ? 0 : 4),
+      padding: const EdgeInsets.symmetric(vertical: 4),
       child: Semantics(
         button: true,
         enabled: onPressed != null,
         selected: selected,
-        child: _scaleCompactFace(
-          compact: smallFace,
-          scaleY: geometry.scale,
-          child: LiquidGlass(
-            radius: 22,
-            elevated: false,
-            tintColor: selected == true
-                ? Color.lerp(
-                    GlassAppearance.tintOf(
-                      context,
-                      opacity: GlassAppearance.of(context).opacity,
-                    ),
-                    Theme.of(context).extension<WenkuTonalColors>()?.action ??
-                        Theme.of(context).colorScheme.onSurface,
-                    .10,
-                  )
-                : null,
-            onTap: onPressed,
-            haptic: selected != null && haptic == HapticCue.action
-                ? HapticCue.selection
-                : haptic,
-            child: ConstrainedBox(
-              constraints: BoxConstraints(
-                minWidth: compact ? 48 : 64,
-                minHeight: smallFace ? geometry.hit : 48,
+        child: LiquidGlass(
+          radius: 22,
+          elevated: false,
+          tintColor: selected == true
+              ? Color.lerp(
+                  GlassAppearance.tintOf(
+                    context,
+                    opacity: GlassAppearance.of(context).opacity,
+                  ),
+                  Theme.of(context).extension<WenkuTonalColors>()?.action ??
+                      Theme.of(context).colorScheme.onSurface,
+                  .10,
+                )
+              : null,
+          onTap: onPressed,
+          haptic: selected != null && haptic == HapticCue.action
+              ? HapticCue.selection
+              : haptic,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              minWidth: compact ? 48 : 64,
+              minHeight: 48,
+            ),
+            child: Padding(
+              padding: EdgeInsets.symmetric(
+                horizontal: compact ? 8 : 14,
+                vertical: 10,
               ),
-              child: Padding(
-                padding: EdgeInsets.symmetric(
-                  horizontal: compact ? 8 : 14,
-                  vertical: 10,
-                ),
-                child: Align(
-                  widthFactor: 1,
-                  heightFactor: 1,
-                  child: _unscaleCompactContent(
-                    compact: smallFace,
-                    scaleY: geometry.scale,
-                    child: DefaultTextStyle.merge(
-                      style: TextStyle(
-                        fontSize: 14,
-                        height: 1.4,
-                        fontWeight: FontWeight.w500,
-                        color:
-                            ((selected == true
-                                        ? Theme.of(context)
-                                              .extension<WenkuTonalColors>()
-                                              ?.action
-                                        : null) ??
-                                    Theme.of(context).colorScheme.onSurface)
-                                .withValues(alpha: onPressed == null ? .45 : 1),
-                      ),
-                      child: ArchivePart(
-                        start: .24,
-                        end: .88,
-                        travel: const Offset(0, 6),
-                        child: child,
-                      ),
-                    ),
+              child: Align(
+                widthFactor: 1,
+                heightFactor: 1,
+                child: DefaultTextStyle.merge(
+                  style: TextStyle(
+                    fontSize: 14,
+                    height: 1.4,
+                    fontWeight: FontWeight.w500,
+                    color:
+                        ((selected == true
+                                    ? Theme.of(
+                                        context,
+                                      ).extension<WenkuTonalColors>()?.action
+                                    : null) ??
+                                Theme.of(context).colorScheme.onSurface)
+                            .withValues(alpha: onPressed == null ? .45 : 1),
+                  ),
+                  child: ArchivePart(
+                    start: .24,
+                    end: .88,
+                    travel: const Offset(0, 6),
+                    child: child,
                   ),
                 ),
               ),

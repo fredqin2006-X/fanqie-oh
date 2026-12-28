@@ -296,60 +296,55 @@ void main() {
     expect(tester.getRect(more).right, 430 - 16);
   });
 
-  testWidgets('the header switch reads 智能朗读 | 真人讲书', (tester) async {
-    await _mount(tester, _RealSession());
-    final theme = AudioPageThemeScope.of(
-      tester.element(find.byType(AudioModeSwitch)),
-    );
-    Text tabText(String key) => tester.widget<Text>(
-      find.descendant(of: find.byKey(Key(key)), matching: find.byType(Text)),
-    );
-    final tts = tabText('audio_mode_tts');
-    final narrator = tabText('audio_mode_narrator');
-    final mode = tester.widget<AudioModeSwitch>(find.byType(AudioModeSwitch));
-    expect(tts.data, '智能朗读');
-    expect(narrator.data, '真人讲书');
-    expect(tts.style?.fontSize, 16);
-    expect(narrator.style?.fontSize, 16);
-    // 真人讲书选中：w700 + ink；智能朗读未选中：w500 + muted。
-    expect(narrator.style?.fontWeight, FontWeight.w700);
-    expect(narrator.style?.color, theme.ink);
-    expect(tts.style?.fontWeight, FontWeight.w500);
-    expect(
-      tts.style?.color,
-      mode.onSelectTts == null
-          ? theme.muted.withValues(alpha: 0.45)
-          : theme.muted,
-    );
-  });
-
   testWidgets(
-    'the mode switch keeps unavailable voice families visible but disabled',
+    'the mobile header uses one listening title without source tabs',
     (tester) async {
       await _mount(tester, _RealSession());
-      expect(find.byKey(const Key('audio_mode_tts')), findsOneWidget);
-      expect(find.byKey(const Key('audio_mode_narrator')), findsOneWidget);
-      await _unmount(tester);
-
-      await _mount(tester, _RealSession(ttsTones: const []));
-      expect(find.byKey(const Key('audio_mode_tts')), findsOneWidget);
-      expect(find.byKey(const Key('audio_mode_narrator')), findsOneWidget);
-      final mode = tester.widget<AudioModeSwitch>(find.byType(AudioModeSwitch));
-      expect(mode.onSelectTts, isNull);
-      expect(mode.onSelectNarrator, isNotNull);
-      await tester.tap(
-        find.byKey(const Key('audio_mode_tts')),
-        warnIfMissed: false,
-      );
-      await _flush(tester);
+      expect(find.byKey(const Key('audio_mode_tts')), findsNothing);
+      expect(find.byKey(const Key('audio_mode_narrator')), findsNothing);
+      expect(find.byType(AudioModeSwitch), findsNothing);
       expect(
-        tester
-            .widget<AudioModeSwitch>(find.byType(AudioModeSwitch))
-            .realSelected,
-        isTrue,
+        find.descendant(
+          of: find.byType(AudioTopBar),
+          matching: find.text('听书'),
+        ),
+        findsOneWidget,
       );
+      expect(find.byKey(const Key('audio-voice')), findsOneWidget);
     },
   );
+
+  testWidgets('the voice sheet omits unavailable families for either source', (
+    tester,
+  ) async {
+    await _mount(tester, _RealSession(ttsTones: const []));
+    await tester.ensureVisible(find.byKey(const Key('audio-voice')));
+    await tester.tap(find.byKey(const Key('audio-voice')));
+    await tester.pumpAndSettle();
+    final sheet = find.byKey(const Key('voice_settings_surface'));
+    expect(
+      find.descendant(of: sheet, matching: find.text('真人讲书')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: sheet, matching: find.text('智能朗读')),
+      findsNothing,
+    );
+    await _unmount(tester);
+
+    await _mount(tester, _RealSession(narratorTones: const [], genreType: 0));
+    await tester.ensureVisible(find.byKey(const Key('audio-voice')));
+    await tester.tap(find.byKey(const Key('audio-voice')));
+    await tester.pumpAndSettle();
+    expect(
+      find.descendant(of: sheet, matching: find.text('真人讲书')),
+      findsNothing,
+    );
+    expect(
+      find.descendant(of: sheet, matching: find.text('智能朗读')),
+      findsOneWidget,
+    );
+  });
 
   testWidgets('the narrator row replaces the voice card', (tester) async {
     await _mount(tester, _RealSession());
@@ -381,13 +376,12 @@ void main() {
     expect(find.text('暂无可选音色'), findsOneWidget);
   });
 
-  testWidgets('a recording counts episodes in the catalog and the more panel', (
-    tester,
-  ) async {
+  testWidgets('a recording counts episodes in the catalog', (tester) async {
     await _mount(tester, _RealSession());
+    // 播放设置面板已移除重复的「书籍目录」入口，目录改由控制行的「目录」按钮打开。
     await tester.tap(find.byKey(const ValueKey('audio_more')));
     await tester.pumpAndSettle();
-    expect(find.text('共 3 集'), findsOneWidget);
+    expect(find.text('书籍目录'), findsNothing);
     await tester.tap(find.byTooltip('关闭'));
     await tester.pumpAndSettle();
 
@@ -446,11 +440,9 @@ void main() {
     expect(find.text('测试听书'), findsOneWidget);
   });
 
-  testWidgets('the header switch scales down instead of overflowing', (
+  testWidgets('the listening header scales down instead of overflowing', (
     tester,
   ) async {
-    // 2.5 倍字体下「智能朗读｜真人讲书」比 320dp 顶栏还宽；整块按需缩小
-    // 而不是让 Row 溢出或压到两端的收起/更多按钮。
     tester.platformDispatcher.textScaleFactorTestValue = 2.5;
     addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
     await tester.binding.setSurfaceSize(const Size(320, 640));
@@ -460,22 +452,14 @@ void main() {
         home: AudioPageThemeScope(
           theme: AudioPageTheme.fallback,
           child: Scaffold(
-            body: AudioTopBar(
-              onCollapse: () {},
-              onMore: () {},
-              center: AudioModeSwitch(
-                realSelected: true,
-                onSelectTts: () {},
-                onSelectNarrator: () {},
-              ),
-            ),
+            body: AudioTopBar(onCollapse: () {}, onMore: () {}),
           ),
         ),
       ),
     );
     expect(tester.takeException(), isNull);
-    expect(find.text('智能朗读'), findsOneWidget);
-    expect(find.text('真人讲书'), findsOneWidget);
+    expect(find.text('听书'), findsOneWidget);
+    expect(find.byType(AudioModeSwitch), findsNothing);
   });
 
   testWidgets('the action row follows the 8/6/24 mockup metrics', (

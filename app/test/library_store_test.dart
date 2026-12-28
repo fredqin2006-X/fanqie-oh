@@ -312,6 +312,54 @@ void main() {
   );
 
   test(
+    'plugin history keys keep equal book IDs isolated by plugin source',
+    () async {
+      await store.init();
+      const firstSource = 'org.example.first';
+      const secondSource = 'org.example.second';
+      final firstKey = historyStorageKeyFor(
+        'shared-book',
+        'book',
+        source: firstSource,
+      );
+      final secondKey = historyStorageKeyFor(
+        'shared-book',
+        'book',
+        source: secondSource,
+      );
+
+      expect(firstKey, 'org.example.first:book:shared-book');
+      expect(secondKey, 'org.example.second:book:shared-book');
+      expect(firstKey, isNot(secondKey));
+
+      await store.addHistory({
+        'id': firstKey,
+        'contentId': 'shared-book',
+        'source': firstSource,
+        'kind': 'book',
+        'title': 'First provider',
+        'time': 1,
+      });
+      await store.addHistory({
+        'id': secondKey,
+        'contentId': 'shared-book',
+        'source': secondSource,
+        'kind': 'book',
+        'title': 'Second provider',
+        'time': 2,
+      });
+
+      final records = store.historySnapshot();
+      expect(records, hasLength(2));
+      expect(records.map(historyStatisticsId).toSet(), {firstKey, secondKey});
+      expect(records.map((record) => record['title']).toSet(), {
+        'First provider',
+        'Second provider',
+      });
+    },
+  );
+
+  test(
     'scoped history accepts matching legacy records and rejects other units',
     () async {
       await store.init();

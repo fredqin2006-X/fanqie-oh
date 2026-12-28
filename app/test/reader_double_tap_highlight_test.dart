@@ -57,7 +57,7 @@ void main() {
       reason: '亮起的区间必须落在点中的这一段里，而不是上一段',
     );
 
-    await tester.pumpWidget(const SizedBox.shrink());
+    await pumpReaderWidget(tester, const SizedBox.shrink());
   });
 
   testWidgets('三层都失败时不把上一段的高亮留成目标', (tester) async {
@@ -77,7 +77,7 @@ void main() {
       reason: '没跳成就不该凭空亮一段（更不该亮上一句）',
     );
 
-    await tester.pumpWidget(const SizedBox.shrink());
+    await pumpReaderWidget(tester, const SizedBox.shrink());
   });
 }
 
@@ -121,8 +121,8 @@ Widget _app() => MaterialApp(
 Future<void> _mount(WidgetTester tester) async {
   await tester.binding.setSurfaceSize(const Size(320, 480));
   addTearDown(() => tester.binding.setSurfaceSize(null));
-  await tester.pumpWidget(_app());
-  await tester.pumpAndSettle();
+  await pumpReaderWidget(tester, _app());
+  await pumpReaderAndSettle(tester);
 }
 
 /// 把会话摆成「正在听这本书」，双击才有得跳。
@@ -146,7 +146,7 @@ Future<void> _doubleTap(WidgetTester tester) async {
   await tester.pump(const Duration(milliseconds: 60));
   await tester.tapAt(pos);
   await tester.pump(const Duration(milliseconds: 400));
-  await tester.pumpAndSettle();
+  await pumpReaderAndSettle(tester);
 }
 
 class _NullDevice extends ReaderDevice {
