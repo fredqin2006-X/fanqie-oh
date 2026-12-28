@@ -4,6 +4,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:developer' as developer;
 import 'dart:io';
+import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -13,10 +14,13 @@ import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/pages/settings_page.dart';
 import 'package:fqapp/pages/about_page.dart';
 import 'package:fqapp/pages/multi_device_sync_page.dart';
+import 'package:fqapp/pages/pdf_reader_page.dart';
 import 'package:fqapp/pages/reader_page.dart';
 import 'package:fqapp/pages/webdav_sync_page.dart';
+import 'package:fqapp/services/api_client.dart';
 import 'package:fqapp/services/app_theme_style.dart';
 import 'package:fqapp/services/harmony_secure_key_storage.dart';
+import 'package:fqapp/services/local_pdf_document.dart';
 import 'package:fqapp/services/native_player.dart';
 import 'package:fqapp/services/reader_device.dart';
 import 'package:fqapp/services/system_tts.dart';
@@ -25,6 +29,7 @@ import 'package:fqapp/services/shelf_group_store.dart';
 import 'package:fqapp/services/shelf_store.dart';
 import 'package:fqapp/services/sync/multi_device_sync_service.dart';
 import 'package:fqapp/services/sync/sync_settings_store.dart';
+import 'package:path_provider/path_provider.dart';
 
 NativePlayer? _player;
 ReaderDevice? _reader;
@@ -88,6 +93,40 @@ Future<Map<String, Object?>> _run(Map<String, String> args) async {
         'shelf': _shelfTitles(),
         'groups': ShelfGroupStore.instance.groups.values.toList(),
       };
+    case 'comments':
+      return _comments(args);
+    case 'pdf':
+      final path = await _pdfFixture();
+      const renderer = MethodChannelLocalPdfRenderer();
+      final page = await renderer.renderPage(
+        path,
+        pageIndex: 1,
+        targetWidth: 900,
+      );
+      final codec = await ui.instantiateImageCodec(page.bytes);
+      final frame = await codec.getNextFrame();
+      return {
+        'ok': true,
+        'pages': await renderer.pageCount(path),
+        'width': frame.image.width,
+        'height': frame.image.height,
+      };
+    case 'voices':
+      return {
+        'ok': true,
+        'engines': (await SystemTts.engines()).engines.length,
+        'voices': [
+          for (final voice in await SystemTts.voices())
+            '${voice.name}:${voice.label}',
+        ],
+      };
+    case 'ttsPreview':
+      await SystemTts.preview(
+        prefs: SystemTtsPreferences(rate: 1.2, voice: args['voice']),
+      );
+    case 'host':
+      // Drives one user-visible host dialog; only shapes are reported.
+      return _host(args);
     case 'webdavPreview':
     case 'webdavConnect':
     case 'webdavSync':
@@ -102,6 +141,13 @@ Future<Map<String, Object?>> _run(Map<String, String> args) async {
         'webdav' => const WebDavSyncPage(),
         'sync' => const MultiDeviceSyncPage(),
         'reader' => await _readerFixture(),
+        'onlineReader' => await _onlineReader(args),
+        'pdf' => PdfReaderPage(
+          bookId: 'local_acceptance_pdf',
+          title: 'PDF 验证',
+          filePath: await _pdfFixture(),
+          initialPageCount: 1,
+        ),
         'home' => null,
         _ => throw ArgumentError('Unsupported UI page'),
       };
@@ -336,6 +382,165 @@ Future<Map<String, Object?>> _webdav(Map<String, String> args) async {
     'preferLocalPending': service.config[syncPreferLocalKey] == 'true',
     'shelf': _shelfTitles(),
   };
+}
+
+const _liveBook = '7143038691944959011';
+
+/// Counts only: no comment text or user names leave the device.
+Future<Map<String, Object?>> _comments(Map<String, String> args) async {
+  final api = ApiClient.instance;
+  final book = args['book'] ?? _liveBook;
+  final chapter = (await api.directoryChapters(book)).expand((v) => v).first;
+  final para = int.parse(args['para'] ?? '0');
+  final ideas = await api.chapterIdeas(
+    chapter.itemId,
+    itemVersion: chapter.version,
+  );
+  final page = await api.paragraphComments(
+    book,
+    chapter.itemId,
+    itemVersion: chapter.version,
+    paraIndex: para,
+  );
+  final next = await api.paragraphComments(
+    book,
+    chapter.itemId,
+    itemVersion: chapter.version,
+    paraIndex: para,
+    cursor: '${page.nextOffset}',
+  );
+  final comment = page.comments.reduce(
+    (a, b) => a.replyCount >= b.replyCount ? a : b,
+  );
+  final replies = await api.paragraphCommentReplies(
+    book,
+    chapter.itemId,
+    comment,
+    paraIndex: para,
+    itemVersion: chapter.version,
+  );
+  return {
+    'ok': true,
+    'ideas': ideas.isNotEmpty,
+    'comments': page.comments.length,
+    'withText': page.comments.where((c) => c.text.isNotEmpty).length,
+    'total': page.totalCount,
+    'nextPage': next.comments.length,
+    'replyCount': comment.replyCount,
+    'replies': replies.replies.length,
+    'moreReplies': replies.hasMore,
+  };
+}
+
+Future<Widget> _onlineReader(Map<String, String> args) async {
+  final book = args['book'] ?? _liveBook;
+  final volumes = await ApiClient.instance.directoryChapters(book);
+  return ReaderPage(
+    bookId: book,
+    title: '在线阅读验证',
+    chapters: [for (final volume in volumes) ...volume],
+    startIndex: 0,
+  );
+}
+
+Future<Map<String, Object?>> _host(Map<String, String> args) async {
+  const downloads = MethodChannel('fqapp/downloads');
+  final root = await getApplicationSupportDirectory();
+  switch (args['step']) {
+    case 'saveBytes':
+      final reply = await downloads
+          .invokeMapMethod<String, Object?>('saveBytes', {
+            'fileName': 'fq-harmony-acceptance.epub',
+            'bytes': Uint8List.fromList(utf8.encode('synthetic')),
+          });
+      return {'ok': true, 'path': reply?['path']};
+    case 'saveMedia':
+      final source = File('${root.path}/acceptance-media.bin');
+      await source.writeAsBytes(List.filled(300000, 7));
+      final reply = await downloads
+          .invokeMapMethod<String, Object?>('saveMediaFile', {
+            'sourcePath': source.path,
+            'fileName': '第0001集.mp4',
+            'size': 300000,
+            'folder': '验证媒体',
+          });
+      await source.delete();
+      return {'ok': true, 'path': reply?['path']};
+    case 'saveImage':
+      final recorder = ui.PictureRecorder();
+      Canvas(recorder).drawColor(const Color(0xff3366cc), BlendMode.src);
+      final image = await recorder.endRecording().toImage(320, 200);
+      final png = await image.toByteData(format: ui.ImageByteFormat.png);
+      final reply = await downloads
+          .invokeMapMethod<String, Object?>('saveImage', {
+            'fileName': 'fq-harmony-acceptance.png',
+            'bytes': png!.buffer.asUint8List(),
+            'mimeType': 'image/png',
+          });
+      return {'ok': true, 'path': reply?['path']};
+    case 'pickBooks':
+    case 'pickFolder':
+      final store = ImportedBookStore.instance;
+      final folder = args['step'] == 'pickFolder'
+          ? await store.pickBookFolder()
+          : null;
+      final books = folder?.files ?? await store.pickBookFiles();
+      if (books == null) return {'ok': true, 'cancelled': true};
+      final result = await store.importBatch(books, skipDuplicates: false);
+      return {
+        'ok': true,
+        'picked': [for (final book in books) book.relativePath],
+        'imported': [for (final book in result.imported) book.format],
+        'failures': [
+          for (final failure in result.failures)
+            '${failure.name}: ${failure.reason}',
+        ],
+      };
+    case 'pickImage':
+      final reply = await const MethodChannel(
+        'fqapp/reader',
+      ).invokeMapMethod<String, Object?>('pickImage');
+      return {
+        'ok': true,
+        'name': reply?['name'],
+        'bytes': (reply?['bytes'] as Uint8List?)?.length,
+      };
+  }
+  throw ArgumentError('Unsupported host step');
+}
+
+/// A two-page PDF with one filled rectangle per page.
+Future<String> _pdfFixture() async {
+  final body = StringBuffer('%PDF-1.4\n');
+  final offsets = <int>[];
+  void add(String object) {
+    offsets.add(body.length);
+    body.write('${offsets.length} 0 obj\n$object\nendobj\n');
+  }
+
+  add('<< /Type /Catalog /Pages 2 0 R >>');
+  add('<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 >>');
+  for (final color in ['0.8 0.2 0.2', '0.2 0.4 0.8']) {
+    final content = '$color rg 60 60 180 280 re f';
+    add(
+      '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 400] '
+      '/Resources << >> /Contents ${offsets.length + 2} 0 R >>',
+    );
+    add('<< /Length ${content.length} >>\nstream\n$content\nendstream');
+  }
+  final xref = body.length;
+  body.write('xref\n0 ${offsets.length + 1}\n0000000000 65535 f \n');
+  for (final offset in offsets) {
+    body.write('${offset.toString().padLeft(10, '0')} 00000 n \n');
+  }
+  body.write(
+    'trailer\n<< /Size ${offsets.length + 1} /Root 1 0 R >>\n'
+    'startxref\n$xref\n%%EOF\n',
+  );
+  final root = await getApplicationSupportDirectory();
+  final file = File('${root.path}/acceptance.pdf');
+  await file.writeAsString(body.toString());
+  return file.path;
 }
 
 NavigatorState _navigator() {
