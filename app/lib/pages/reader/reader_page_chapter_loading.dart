@@ -376,7 +376,7 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
 
   /// 本章的读者评论正文：面板与校对请求共用同一份，不重复请求。
   ///
-  /// 复用阅读器已经拉到的段评清单，只补评论正文；调用方自带数据、本地书
+  /// 复用阅读器已经拉到的段评清单，只补评论正文。调用方自带数据或
   /// 或非番茄书源都不去碰网络。缓存规则（版本 / 段落上限 / 空结果不缓存）见
   /// [AiChapterCommentsCache]。
   Future<List<AiCommentQuote>> _loadChapterQuotes({
@@ -559,8 +559,6 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
       !_loading &&
       _error == null &&
       (widget.canRefreshChapter ?? !widget.localOnly) &&
-      !_readerBookIsImported &&
-      !_nativeEpub &&
       _editedChapterText(_chapter.itemId) == null;
 
   bool get _refreshingCurrentChapter =>
@@ -642,7 +640,7 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
           _chapterCache[chapter.itemId] ??
           loaded.text;
       final content = _parsedChapterBody(chapter, text);
-      if (!_nativeEpub && content.withoutLeadingTitle(chapter.title).isEmpty) {
+      if (content.withoutLeadingTitle(chapter.title).isEmpty) {
         throw const ApiException('本章暂无可显示正文，可切换下一章或从目录选择其他章节');
       }
       final replacement = await _replaceContent(content, chapter.title);
@@ -766,10 +764,9 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
   }
 
   bool get _usesChapterDiskCache =>
-      !ImportedBookStore.isLocalBookId(widget.bookId) &&
       (!widget.localOnly ||
-          widget.chapterCache != null ||
-          widget.bookId.startsWith('shuqi:'));
+      widget.chapterCache != null ||
+      widget.bookId.startsWith('shuqi:'));
 
   ChapterIllustrationScope? _illustrationScopeFor(Chapter chapter) {
     final cache = _diskCache;
@@ -834,8 +831,8 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
     if (!mounted) throw StateError('Reader closed');
     final edited = _editedChapterText(chapter.itemId);
     if (edited != null) return (text: edited, fetched: false);
-    // Imported books use their private files. A shared reader request already
-    // owns its network slot, so neither path should wait for search pacing.
+    // A shared reader request already owns its network slot, so neither path
+    // should wait for search pacing.
     if (!_usesChapterDiskCache ||
         _chapterCache.containsKey(chapter.itemId) ||
         _chapterRequests.containsKey(chapter.itemId)) {
@@ -870,8 +867,7 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
     final loader = widget.chapterLoader;
     final ChapterContent content;
     if (loader == null) {
-      if (widget.bookId.startsWith('shuqi:') ||
-          ImportedBookStore.isLocalBookId(widget.bookId)) {
+      if (widget.bookId.startsWith('shuqi:')) {
         throw const ApiException('此来源的章节未缓存，请从书籍详情重新打开');
       }
       if (!_usesCore) {
@@ -916,8 +912,7 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
   Future<void> _refreshCachedChapter(Chapter chapter) async {
     if (_editedChapterText(chapter.itemId) != null ||
         _manualChapterRefreshes.contains(chapter.itemId) ||
-        widget.localOnly ||
-        ImportedBookStore.isLocalBookId(widget.bookId)) {
+        widget.localOnly) {
       return;
     }
     final pending = _chapterRefreshes[chapter.itemId];
@@ -1694,7 +1689,6 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
   /// chapter now on screen. Work for the chapters on either side survives a
   /// chapter switch instead of being discarded and started over.
   void _prunePrebuildForCurrentChapter() {
-    if (_nativeEpub) return;
     final count = _preferences.neighborChapterPrefetchCount;
     bool isNeighbour(String chapterId) {
       if (count <= 0) return false;
@@ -1716,7 +1710,7 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
   Future<void> _scheduleLayoutPrebuildAround(int index, int generation) async {
     // Joined scrolling builds adjacent chapters in its own loader; neighbour
     // pre-build entries cannot be consumed there.
-    if (_nativeEpub || _joined) return;
+    if (_joined) return;
     // The spec of the chapter that just finished loading is usually available
     // already; only wait for a frame when it is not.
     var spec = _chapterLayout?.spec;
@@ -1744,7 +1738,7 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
   }
 
   Future<void> _startLayoutPrebuild(Chapter chapter) async {
-    if (!mounted || _nativeEpub || _joined) return;
+    if (!mounted || _joined) return;
     final spec = _chapterLayout?.spec;
     if (spec == null) return;
     final bubblesVisible = _preferences.showParagraphBubbles;
@@ -1863,7 +1857,7 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
       '${chapter.itemId}@${chapter.version}@${spec.hashCode}@$bubblesVisible@$_readerSceneRevision@${ReaderHighlightRuleStore.instance.revision}@${ReaderCharacterStore.instance.revision}';
 
   bool _preparedJobStillValid(_PreparedLayoutJob job) {
-    if (!mounted || _nativeEpub || _joined || _chapters.isEmpty) return false;
+    if (!mounted || _joined || _chapters.isEmpty) return false;
     if (_chapterLayout?.spec != job.spec ||
         _preferences.showParagraphBubbles != job.bubblesVisible) {
       return false;
@@ -1903,7 +1897,7 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
   }
 
   void _pumpPreparedLayout() {
-    if (!mounted || _nativeEpub || _joined) {
+    if (!mounted || _joined) {
       _preparedLayoutJob = null;
       _layoutPrebuildQueue.clear();
       return;

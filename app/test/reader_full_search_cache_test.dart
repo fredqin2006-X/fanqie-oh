@@ -34,7 +34,6 @@ Future<ReaderFullSearchPanel> _mountSearch(
   required String bookId,
   required MemoryChapterCache cache,
   ChapterTextLoader? loader,
-  bool localOnly = true,
   Map<String, Object> preferences = const {},
   Map<String, dynamic> bookConfig = const {},
   TextReplacementStore? replacementStore,
@@ -62,7 +61,6 @@ Future<ReaderFullSearchPanel> _mountSearch(
         title: '来源缓存测试',
         chapters: _chapters,
         startIndex: 0,
-        localOnly: localOnly,
         chapterLoader: loader,
         chapterCache: cache,
         readerStore: MemoryReaderStore(),
@@ -323,59 +321,6 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
-
-  for (final localOnly in [false, true]) {
-    testWidgets('imported files bypass remote cache (localOnly=$localOnly)', (
-      tester,
-    ) async {
-      const id = 'local_123_abcd';
-      final cache = MemoryChapterCache();
-      cache.content[id] = {
-        for (final chapter in _chapters)
-          chapter.itemId: _cacheText('foreign stale cache'),
-      };
-      final calls = <String>[];
-      final panel = await _mountSearch(
-        tester,
-        bookId: id,
-        cache: cache,
-        localOnly: localOnly,
-        loader: (chapter) async {
-          calls.add(chapter.itemId);
-          return 'needle local file ${chapter.itemId}';
-        },
-      );
-      final controller = _controller(panel);
-      var finished = false;
-      final task = controller.search('needle').then((_) => finished = true);
-      // Only zero-delay scan yields are needed, with no 300ms network waits.
-      for (var i = 0; i < 30 && !finished; i++) {
-        await _flushSearchIo(tester);
-        await tester.pump(const Duration(microseconds: 1));
-      }
-      expect(finished, isTrue);
-      await task;
-      expect(controller.state.matchCount, 8);
-      expect(controller.state.failedChapters, isEmpty);
-      expect(_callCounts(calls), {for (final c in _chapters) c.itemId: 1});
-      final firstCalls = List.of(calls);
-      await _search(tester, controller, 'local');
-      expect(controller.state.matchCount, 8);
-      expect(
-        _callCounts(calls),
-        {for (final c in _chapters) c.itemId: c.itemId == '0' ? 1 : 2},
-        reason:
-            'Sequential reads reuse the current chapter and reload evicted files',
-      );
-      expect(calls.length, firstCalls.length + 7);
-      expect(cache.catalogs, isEmpty);
-      expect(cache.content[id]!.values.toSet(), {
-        _cacheText('foreign stale cache'),
-      });
-      expect(tester.takeException(), isNull);
-    });
-  }
-
   testWidgets('storage failure keeps fetched search text usable', (
     tester,
   ) async {

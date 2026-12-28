@@ -30,11 +30,10 @@ void main() {
         tester,
         MaterialApp(
           home: ReaderPage(
-            bookId: 'local:replacement',
+            bookId: 'book:replacement',
             title: 'Book',
             chapters: [Chapter(itemId: 'c', title: 'Chapter', volumeName: '')],
             startIndex: 0,
-            localOnly: true,
             chapterLoader: (_) async => '他来到了漂亮国。',
             readerStore: MemoryReaderStore(),
             replacementStore: store,
@@ -168,11 +167,10 @@ void main() {
       tester,
       MaterialApp(
         home: ReaderPage(
-          bookId: 'local:empty',
+          bookId: 'book:empty',
           title: 'Book',
           chapters: [Chapter(itemId: 'c', title: 'C', volumeName: '')],
           startIndex: 0,
-          localOnly: true,
           chapterLoader: (_) async => 'body',
           readerStore: MemoryReaderStore(),
           replacementStore: store,

@@ -7,11 +7,8 @@ import 'package:crypto/crypto.dart';
 
 import '../../models/backup_extras.dart';
 import '../../models/library_backup.dart';
-import '../../models/reader_marks_backup.dart';
 import '../../models/shelf_identity.dart';
 import '../../models/webdav_sync_document.dart';
-import '../reader_bookmark_store.dart';
-import '../reader_underline_store.dart';
 import '../shelf_store.dart';
 import '../webdav_client.dart';
 import 'sync_document.dart';
@@ -420,11 +417,7 @@ class UpstreamWebDavExchange {
           ).compareTo(LibraryBackup.historyIdentity(b)),
         );
     final watchedIds = desired.watched.keys.toList()..sort();
-    // Preserve local-book marks from previous public file alongside synced portable marks.
-    final projectedMarks = _mergeProjectedMarks(
-      desired.readingMarks,
-      old?.readingMarks,
-    );
+    final projectedMarks = desired.readingMarks;
     final projectedStats = ReadingStatsBackup.merge(
       desired.readingStats,
       old?.readingStats,
@@ -445,35 +438,6 @@ class UpstreamWebDavExchange {
       settings: desired.settings ?? old?.settings,
     );
     return WebDavSyncDocument(backup, removed).encode();
-  }
-
-  static ReaderMarksBackup? _mergeProjectedMarks(
-    ReaderMarksBackup? desired,
-    ReaderMarksBackup? old,
-  ) {
-    if (desired == null && old == null) return null;
-    final bookmarks = <ReaderBookmark>[
-      ...?desired?.bookmarks,
-      for (final b in old?.bookmarks ?? const <ReaderBookmark>[])
-        if (b.bookId.startsWith('local_')) b,
-    ];
-    final paragraphs = <ReaderUnderline>[
-      ...?desired?.paragraphs,
-      for (final p in old?.paragraphs ?? const <ReaderUnderline>[])
-        if (p.bookId.startsWith('local_')) p,
-    ];
-    final selections = <ReaderRangeUnderline>[
-      ...?desired?.selections,
-      for (final s in old?.selections ?? const <ReaderRangeUnderline>[])
-        if (s.bookId.startsWith('local_')) s,
-    ];
-    final merged = ReaderMarksBackup(
-      bookmarks: bookmarks,
-      paragraphs: paragraphs,
-      selections: selections,
-      localBooks: old?.localBooks ?? const {},
-    );
-    return merged.isEmpty ? null : merged;
   }
 
   static bool _sameProjection(Uint8List candidate, Uint8List? current) =>

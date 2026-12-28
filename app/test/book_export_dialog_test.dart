@@ -225,7 +225,6 @@ void main() {
                   cover: '',
                   chapters: sampleChapters,
                   cachedChapterIds: const {'c2'},
-                  isLocal: false,
                   offlineFallback: false,
                   chapterLoader: (chapter, _) async {
                     reads.add('$id/${chapter.itemId}');
@@ -276,7 +275,6 @@ void main() {
               cover: '',
               chapters: sampleChapters,
               cachedChapterIds: const {'c1'},
-              isLocal: false,
               offlineFallback: false,
               chapterLoader: (_, _) async => '测试的小说正文。',
             ),
@@ -335,7 +333,6 @@ void main() {
           cover: '',
           chapters: sampleChapters,
           cachedChapterIds: const {'c1', 'c2'},
-          isLocal: false,
           offlineFallback: false,
           chapterLoader: (chapter, _) async {
             if (chapter.itemId == 'c3') {
@@ -773,7 +770,6 @@ void main() {
             Chapter(itemId: 'c2', title: '第二章', volumeName: ''),
           ],
           cachedChapterIds: const {},
-          isLocal: false,
           offlineFallback: false,
           chapterLoader: (_, _) => hungChapter.future,
         );
@@ -843,7 +839,6 @@ void main() {
           cover: '',
           chapters: [Chapter(itemId: 'c1', title: '第一章', volumeName: '')],
           cachedChapterIds: const {'c1'},
-          isLocal: false,
           offlineFallback: false,
           chapterLoader: (_, _) async => '中文正文',
         );

@@ -62,27 +62,6 @@ void main() {
       );
     });
 
-    test('seriesId wins over id and local ids keep their shape', () {
-      final episode = _item(id: 'episode-7', kind: 'video', seriesId: '9');
-      expect(ShelfIdentity.contentKeyOf(episode), 'video:9');
-      expect(ShelfIdentity.storageKeyOf(episode), 'shelf_v1:video:9');
-
-      final local = _item(id: 'local_1700000000000_ab12');
-      expect(
-        ShelfIdentity.contentKeyOf(local),
-        'book:local_1700000000000_ab12',
-      );
-      expect(
-        ShelfIdentity.isLocalContentKey('book:local_1700000000000_ab12'),
-        isTrue,
-      );
-      expect(
-        ShelfIdentity.isLocalContentKey('shuqi/book:local_1700000000000_ab12'),
-        isTrue,
-      );
-      expect(ShelfIdentity.isLocalContentKey('book:123'), isFalse);
-    });
-
     test('content keys round-trip through parse', () {
       expect(ShelfIdentity.parseContentKey('book:123'), (
         source: 'fanqie',
@@ -121,11 +100,6 @@ void main() {
       }
     });
 
-    test('unparseable content keys are treated as local for backups', () {
-      expect(ShelfIdentity.isLocalContentKey('not-a-key'), isTrue);
-      expect(ShelfIdentity.isLocalContentKey('book:123'), isFalse);
-    });
-
     test('source and content id validators match the documented ranges', () {
       expect(ShelfIdentity.isValidSource('shuqi'), isTrue);
       expect(ShelfIdentity.isValidSource('a'), isTrue);
@@ -151,11 +125,11 @@ void main() {
   });
 
   group('ShelfCategory', () {
-    test('author names normalize whitespace and the local placeholder', () {
+    test('author names normalize whitespace and empty values', () {
       expect(shelfAuthorName('  张  三 '), '张 三');
       expect(shelfAuthorName(''), ShelfCategory.unknownAuthor);
       expect(shelfAuthorName('   '), ShelfCategory.unknownAuthor);
-      expect(shelfAuthorName('本地书籍'), ShelfCategory.unknownAuthor);
+      expect(shelfAuthorName('测试书'), ShelfCategory.unknownAuthor);
     });
 
     test('author categories round-trip, including non-ASCII names', () {

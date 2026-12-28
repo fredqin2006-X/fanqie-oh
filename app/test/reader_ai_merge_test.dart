@@ -51,7 +51,7 @@ void main() {
   testWidgets(
     'temporary original A to B gives missed feedback the B snapshot',
     (tester) async {
-      const bookId = 'local:ai-merge-original';
+      const bookId = 'book:ai-merge-original';
       await _prepare(tester, bookId: bookId);
       await _enableAi(tester, bookId);
       await pumpReaderWidget(tester, _app(_reader(bookId)));
@@ -86,7 +86,7 @@ void main() {
   testWidgets(
     'joined adoption carries the B AI view with its content and layout',
     (tester) async {
-      const bookId = 'local:ai-merge-joined';
+      const bookId = 'book:ai-merge-joined';
       await _prepare(tester, bookId: bookId);
       setSingleChapterPrefs({
         'reader_page_mode': 'scroll',
@@ -374,7 +374,6 @@ ReaderPage _reader(
     title: 'AI 与阅读导航合并回归',
     chapters: _chapters.take(contents.length).toList(),
     startIndex: 0,
-    localOnly: true,
     chapterLoader: (chapter) async => contents[_chapters.indexOf(chapter)],
     readerStore: MemoryReaderStore(),
     readerDevice: _Device(),

@@ -105,18 +105,15 @@ class SyncSnapshot {
       }
     }
 
-    // 3. Reading marks (portable non-local bookmarks & underlines).
+    // 3. Reading marks and underlines.
     if (backup.readingMarks case final marks? when !marks.isEmpty) {
       for (final bookmark in marks.bookmarks) {
-        if (bookmark.bookId.startsWith('local_')) continue;
         values['bm|${_hashKey(bookmark.key)}'] = bookmark.toMap();
       }
       for (final underline in marks.paragraphs) {
-        if (underline.bookId.startsWith('local_')) continue;
         values['up|${_hashKey(underline.key)}'] = underline.toMap();
       }
       for (final range in marks.selections) {
-        if (range.bookId.startsWith('local_')) continue;
         values['ur|${_hashKey(range.key)}'] = range.toMap();
       }
     }
@@ -397,7 +394,6 @@ class SyncSnapshot {
       'watched': [
         for (final e in watched.entries) {'id': e.key, 'episodes': e.value},
       ],
-      'excludedLocalRecords': 0,
       if (groups.isNotEmpty) 'groups': groups,
       if (!marks.isEmpty) 'readingMarks': marks.toJson(),
       if (!stats.isEmpty) 'readingStats': stats.toJson(),

@@ -140,14 +140,13 @@ void main() {
     TextReplacementStore? replacements,
   }) => SystemTtsPlayback(
     SystemTtsBook(
-      bookId: 'local:book',
-      title: '本地书',
+      bookId: 'book:book',
+      title: '测试书',
       chapters: [
         Chapter(itemId: 'c1', title: chapterTitle, volumeName: '正文'),
         Chapter(itemId: 'c2', title: '第二章', volumeName: '正文'),
       ],
       startIndex: 0,
-      localOnly: true,
       initialContent: ChapterContent.fromPlainText(text),
       textLoader: loader,
       replacementStore: replacements,
@@ -571,7 +570,7 @@ void main() {
           MaterialApp(
             home: Scaffold(
               body: ReaderPlayerPillHost(
-                bookId: 'local:book',
+                bookId: 'book:book',
                 viewportChanges: viewport,
                 highlightOnScreen: () => true,
                 animate: false,
@@ -998,15 +997,6 @@ void main() {
       await tester.pump();
     }
   });
-
-  test(
-    'local books without a loader fail instead of falling back to an API',
-    () async {
-      final playback = session();
-      await expectLater(playback.book.load(1), throwsStateError);
-      playback.dispose();
-    },
-  );
 
   group('systemTtsSpokenText', () {
     List<ChapterBlock> bodyOf(String text, String title) =>

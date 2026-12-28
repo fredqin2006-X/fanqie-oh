@@ -604,8 +604,7 @@ class ShelfStore {
           keyOf(record.item): _recordOfRecord(record),
     };
     for (final record in current) {
-      if (record.item.source != ShelfIdentity.fanqie ||
-          (record.item.seriesId ?? record.item.id).startsWith('local_')) {
+      if (record.item.source != ShelfIdentity.fanqie) {
         continue;
       }
       writes.putIfAbsent(keyOf(record.item), () => null);

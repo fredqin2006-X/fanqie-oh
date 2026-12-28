@@ -29,7 +29,6 @@ class LibraryBackup {
   /// IDs here are content IDs. Storage keys are reconstructed by LibraryStore.
   final List<Map<String, dynamic>> history;
   final Map<String, Map<String, int>> watched;
-  final int excludedLocalRecords;
 
   /// Base64(gzip(JSON)) AI segment. Null for a v1 backup.
   final String? aiData;
@@ -49,7 +48,6 @@ class LibraryBackup {
     required this.shelf,
     required this.history,
     required this.watched,
-    required this.excludedLocalRecords,
     this.aiData,
     this.groups = const {},
     this.readingMarks,
@@ -70,13 +68,6 @@ class LibraryBackup {
   int get assignmentCount =>
       groups['assignments'] is Map ? (groups['assignments'] as Map).length : 0;
 
-  static bool isPortableShelfRecord(ShelfRecord record) {
-    final item = record.item;
-    return !item.id.startsWith('local_') &&
-        !(item.seriesId?.startsWith('local_') ?? false) &&
-        !ShelfIdentity.isLocalContentKey(ShelfIdentity.contentKeyOf(item));
-  }
-
   factory LibraryBackup.capture({
     required List<ShelfRecord> shelf,
     required List<Map<String, dynamic>> history,
@@ -90,23 +81,8 @@ class LibraryBackup {
     ThemeBackup? themes,
     PortableSettingsBackup? settings,
   }) {
-    var excluded = 0;
-    bool include(String id) {
-      if (!id.startsWith('local_')) return true;
-      excluded++;
-      return false;
-    }
-
-    bool includeShelf(ShelfRecord record) {
-      // Keep device-local records out of every portable sync snapshot.
-      final local = !isPortableShelfRecord(record);
-      if (!local) return true;
-      excluded++;
-      return false;
-    }
-
-    // Never export tombstones, local-book assignments, or assignments whose
-    // group is gone. Validation happens before the document is embedded.
+    // Never export tombstones or assignments whose group is gone. Validation
+    // happens before the document is embedded.
     // A ready store with no visible groups still yields the three-key
     // document; normalize that to "no groups" so the field is omitted (D-B1).
     var portableGroups = const <String, dynamic>{};
@@ -119,9 +95,6 @@ class LibraryBackup {
 
     final portableHistory = <Map<String, dynamic>>[];
     for (final record in history) {
-      if (!include(_portableHistoryContentId(record)?.toString() ?? '')) {
-        continue;
-      }
       portableHistory.add({
         ..._portableHistoryRecord(record),
         'kind': record['kind'] ?? 'book',
@@ -136,15 +109,13 @@ class LibraryBackup {
       'createdAt': (createdAt ?? DateTime.now()).millisecondsSinceEpoch,
       'shelf': [
         for (final record in shelf)
-          if (includeShelf(record))
-            {..._shelfJson(record), 'cover': _portableCover(record.item.cover)},
+          {..._shelfJson(record), 'cover': _portableCover(record.item.cover)},
       ],
       'history': portableHistory,
       'watched': [
         for (final entry in watched.entries)
-          if (include(entry.key)) {'id': entry.key, 'episodes': entry.value},
+          {'id': entry.key, 'episodes': entry.value},
       ],
-      'excludedLocalRecords': excluded,
       if (portableGroups.isNotEmpty) 'groups': portableGroups,
       if (readingMarks != null && !readingMarks.isEmpty)
         'readingMarks': readingMarks.toJson(),
@@ -344,11 +315,6 @@ class LibraryBackup {
       shelf: List.unmodifiable(shelf),
       history: List.unmodifiable(history),
       watched: Map.unmodifiable(watched),
-      excludedLocalRecords: _integer(
-        raw['excludedLocalRecords'] ?? 0,
-        '排除条数',
-        2147483647,
-      ),
       aiData: aiData,
       groups: _groups(raw['groups']),
       readingMarks: raw['readingMarks'] == null
@@ -400,7 +366,6 @@ class LibraryBackup {
         for (final entry in watched.entries)
           {'id': entry.key, 'episodes': entry.value},
       ],
-      'excludedLocalRecords': excludedLocalRecords,
     };
     // An empty organization is omitted entirely (D-B1); older builds ignore
     // the unknown top-level key, so the version number does not change.
@@ -604,10 +569,8 @@ class LibraryBackup {
   }
 
   static String _id(dynamic value) {
-    if (value is! String ||
-        !_idPattern.hasMatch(value) ||
-        value.startsWith('local_')) {
-      throw const FormatException('备份含无效作品标识或本地书籍记录');
+    if (value is! String || !_idPattern.hasMatch(value)) {
+      throw const FormatException('备份含无效作品标识');
     }
     return value;
   }

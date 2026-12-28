@@ -40,7 +40,7 @@ void main() {
   test('file code 使用 FQ-/SQ- 前缀并可带缓存/导入标记', () {
     expect(archiveFileCode(_item('1')), 'FQ-00001');
     expect(archiveFileCode(_item('1', source: 'shuqi')), 'SQ-00001');
-    expect(archiveFileCode(_item('local_1')), 'FQ-local_1');
+    expect(archiveFileCode(_item('book_1')), 'FQ-book_1');
     expect(archiveFileCode(_item('1'), cached: true), 'FQ-00001 · 缓存');
     expect(
       archiveFileCode(_item('1'), fanqieImported: true),

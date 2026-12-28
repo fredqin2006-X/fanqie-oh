@@ -7,7 +7,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-import 'package:fqapp/models/chapter_ideas.dart';
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/pages/reader_page.dart';
 import 'package:fqapp/services/library_store.dart';
@@ -20,7 +19,6 @@ import 'package:fqapp/services/reader_background_store.dart';
 import 'package:fqapp/services/app_theme.dart';
 import 'package:fqapp/services/app_theme_style.dart';
 import 'package:fqapp/services/theme_package.dart';
-import 'package:fqapp/widgets/reader/reader_listen_button.dart';
 import 'package:fqapp/widgets/reader/reader_custom_background.dart';
 import 'package:fqapp/widgets/reader/reader_directory_sheet.dart';
 import 'package:fqapp/widgets/reader/reader_page_curl.dart';
@@ -295,65 +293,6 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets(
-    'local-only reader skips ideas and offers system listening without caching',
-    (tester) async {
-      setSingleChapterPrefs({'reader_page_mode': 'paged'});
-      var ideaRequests = 0;
-      final store = _FakeReaderStore()
-        ..entry = {
-          'id': 'reader-test',
-          'kind': 'book',
-          'chapterId': 'chapter-1',
-          'positionVersion': 2,
-          'textOffset': 120,
-        };
-      await pumpReaderWidget(
-        tester,
-        _readerApp(
-          readerStore: store,
-          chapterLoader: _longChapterLoader,
-          localOnly: true,
-          ideasLoader: (_) async {
-            ideaRequests++;
-            return ChapterIdeas.empty;
-          },
-        ),
-      );
-      await pumpReaderAndSettle(tester);
-      expect(ideaRequests, 0);
-      final pager = tester.widget<ReaderPagedView>(
-        find.byType(ReaderPagedView),
-      );
-      final layout = pager.layout;
-      final restored = layout.displayOffsetForSource(120);
-      final line = layout.textOffsetAtScroll(
-        layout.scrollForTextOffset(restored),
-      );
-      expect(layout.pages[pager.pageIndex].start, line);
-      expect(store.entry?['textOffset'], 120);
-      expect(
-        store.entry?['progress'],
-        closeTo(120 / layout.sourceTextLength / 3, .0001),
-      );
-      await _openMenu(tester);
-      final listenEntry = find.byType(ReaderListenButton);
-      expect(listenEntry.hitTestable(), findsOneWidget);
-      final button = tester.widget<ReaderListenButton>(listenEntry);
-      expect(button.onTap, isNotNull);
-      expect(button.loading, isFalse);
-      expect(button.unavailable, isFalse);
-      expect(find.byTooltip('缓存'), findsNothing);
-      expect(find.byKey(const ValueKey('reader-action-listen')), findsNothing);
-      await tester.tap(find.byKey(const ValueKey('reader-header-more')));
-      await pumpReaderAndSettle(tester);
-      expect(
-        find.byKey(const ValueKey('reader-refresh-chapter')),
-        findsNothing,
-      );
-      expect(tester.takeException(), isNull);
-    },
-  );
   for (final loadState in ['pending', 'failed', 'not yet displayed']) {
     testWidgets('leaving a $loadState chapter preserves saved progress', (
       tester,
@@ -1606,7 +1545,6 @@ Widget _readerApp({
   int startIndex = 0,
   ReaderStore? readerStore,
   ChapterCache? chapterCache,
-  bool localOnly = false,
   ChapterIdeasLoader? ideasLoader,
   TextScaler textScaler = TextScaler.noScaling,
 }) {
@@ -1621,7 +1559,6 @@ Widget _readerApp({
       title: '测试书籍',
       chapters: _chapters,
       startIndex: startIndex,
-      localOnly: localOnly,
       chapterLoader: chapterLoader ?? _shortChapterLoader,
       readerStore: readerStore ?? _FakeReaderStore(),
       chapterCache: chapterCache ?? MemoryChapterCache(),

@@ -236,7 +236,7 @@ class _SystemTtsSettingsPageState extends State<SystemTtsSettingsPage>
                   padding: featurePadding(context),
                   children: [
                     const SettingsHint(
-                      '从小说或本地书阅读页点“听书”即可使用。支持已安装的系统 TTS '
+                      '从小说阅读页点“听书”即可使用。支持已安装的系统 TTS '
                       '引擎（如 Google TTS、MultiTTS）；可在此调节音色、语速与音调。',
                     ),
                     const SizedBox(height: 16),

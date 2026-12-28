@@ -24,7 +24,6 @@ class AiStore {
   static const trialsBoxName = 'ai_trials_v1';
   static const trialResultsBoxName = 'ai_trial_results_v1';
   static const usageBoxName = 'ai_usage_aggregate_v1';
-  static const pendingBoxName = 'ai_pending_bindings_v1';
   static const chapterStatusBoxName = 'ai_chapter_status_v1';
   static const metaBoxName = 'ai_meta_v1';
 
@@ -41,7 +40,6 @@ class AiStore {
   Box<dynamic>? _trials;
   Box<dynamic>? _trialResults;
   Box<dynamic>? _usage;
-  Box<dynamic>? _pending;
   Box<dynamic>? _chapterStatus;
   Box<dynamic>? _meta;
 
@@ -57,8 +55,7 @@ class AiStore {
       (_candidates?.isOpen ?? false) &&
       (_trials?.isOpen ?? false) &&
       (_trialResults?.isOpen ?? false) &&
-      (_usage?.isOpen ?? false) &&
-      (_pending?.isOpen ?? false);
+      (_usage?.isOpen ?? false);
   String? get status => _status;
 
   Future<void> init() {
@@ -83,7 +80,6 @@ class AiStore {
         AppHive.openBox<dynamic>(Hive, trialsBoxName),
         AppHive.openBox<dynamic>(Hive, trialResultsBoxName),
         AppHive.openBox<dynamic>(Hive, usageBoxName),
-        AppHive.openBox<dynamic>(Hive, pendingBoxName),
         AppHive.openBox<dynamic>(Hive, chapterStatusBoxName),
         AppHive.openBox<dynamic>(Hive, metaBoxName),
       ]);
@@ -96,9 +92,8 @@ class AiStore {
       _trials = opened[6];
       _trialResults = opened[7];
       _usage = opened[8];
-      _pending = opened[9];
-      _chapterStatus = opened[10];
-      _meta = opened[11];
+      _chapterStatus = opened[9];
+      _meta = opened[10];
       _available = true;
       _status = null;
     } catch (error) {
@@ -611,28 +606,6 @@ class AiStore {
       for (final value in _usage?.values ?? const [])
         ?AiBudgetProjection.fromJson(value),
     ];
-  }
-
-  // ── Pending local-book bindings ─────────────────────────────────────────
-
-  Future<void> putPending(AiPendingBinding binding) async {
-    final box = _pending;
-    if (!isAvailable || box == null) {
-      throw StateError(_status ?? 'AI 待绑定存储不可用');
-    }
-    await box.put(binding.id, binding.toJson());
-  }
-
-  Future<List<AiPendingBinding>> pendingBindings() async {
-    if (!_available) return const [];
-    return [
-      for (final value in _pending?.values ?? const [])
-        ?AiPendingBinding.fromJson(value),
-    ];
-  }
-
-  Future<void> deletePending(String id) async {
-    await _pending?.delete(id);
   }
 
   /// Device-only retention: request/run rows older than 180 days and raw trial

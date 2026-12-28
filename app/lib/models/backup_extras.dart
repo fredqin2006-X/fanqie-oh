@@ -107,7 +107,7 @@ const Set<String> portableSettingsAllowlist = {
   'boss_key_shortcut',
 };
 
-/// Portable reading time statistics (non-local books/media only).
+/// Portable reading time statistics.
 ///
 /// Merges commutatively and idempotently by taking `max(local, incoming)` per
 /// `(bookId, dayKey)`.
@@ -135,11 +135,7 @@ class ReadingStatsBackup {
       days.values.fold<int>(0, (sum, perDay) => sum + perDay.length);
 
   static bool isPortableId(String id) =>
-      id.isNotEmpty &&
-      !id.startsWith('local_') &&
-      !id.contains(':local_') &&
-      !id.contains('/local_') &&
-      _idPattern.hasMatch(id);
+      id.isNotEmpty && _idPattern.hasMatch(id);
 
   factory ReadingStatsBackup.capture({
     required Map<String, Map<String, double>> days,

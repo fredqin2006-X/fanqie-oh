@@ -1,6 +1,5 @@
 import 'dart:convert';
 
-import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -221,68 +220,5 @@ class ReaderChineseConverter {
       output.toString(),
       TextOffsetMap.fromSegments(text.length, output.length, edits),
     );
-  }
-}
-
-class ReaderEpubLayoutPreferences {
-  static const flags = [
-    'publisher',
-    'font',
-    'size',
-    'color',
-    'decoration',
-    'paragraph',
-    'title',
-    'initial',
-  ];
-  // Saved layout configuration version. Version 1 stored only the eight
-  // switches, with every value true as the implicit default. Version 2 marks
-  // the new default explicitly so an intentional "keep publisher layout"
-  // choice stays distinguishable from the old implicit default.
-  static const version = 2;
-  static const defaults = ReaderConfigValues({
-    'publisher': false,
-    'font': true,
-    'size': true,
-    'color': true,
-    'decoration': true,
-    'paragraph': true,
-    'title': true,
-    'initial': true,
-  });
-  static bool defaultFlag(String flag) => defaults.flag(flag, true);
-  static String key(String bookUrl) =>
-      'epubLayout.${sha256.convert(utf8.encode(bookUrl))}';
-  static Future<ReaderConfigValues> load(String bookUrl) async {
-    final sp = await SharedPreferences.getInstance();
-    final json = sp.getString(key(bookUrl));
-    if (json == null) return defaults;
-    final decoded = jsonDecode(json);
-    final value = ReaderConfigValues.fromJson(decoded);
-    if (decoded is Map && decoded['version'] == version) return value;
-    // Legacy preview builds defaulted every switch to true, which silently
-    // kept the publisher layout and ignored the app typography settings.
-    // Migrate that untouched shape to app typography; any deliberate mix of
-    // switches is preserved as-is.
-    final untouchedLegacy = flags.every((flag) => value.flag(flag, true));
-    return untouchedLegacy ? defaults : value;
-  }
-
-  static Future<void> save(String bookUrl, ReaderConfigValues value) async {
-    final sp = await SharedPreferences.getInstance();
-    if (!await sp.setString(
-      key(bookUrl),
-      jsonEncode({
-        'version': version,
-        for (final flag in flags) flag: value.flag(flag, defaultFlag(flag)),
-      }),
-    )) {
-      throw StateError('EPUB设置保存失败');
-    }
-  }
-
-  static Future<void> reset(String bookUrl) async {
-    final sp = await SharedPreferences.getInstance();
-    await sp.remove(key(bookUrl));
   }
 }

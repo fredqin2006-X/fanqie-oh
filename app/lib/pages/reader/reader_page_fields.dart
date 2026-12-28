@@ -7,7 +7,6 @@ mixin _ReaderPageFields on State<ReaderPage> {
   late int _index;
   late List<Chapter> _sourceChapters;
   late List<Chapter> _chapters;
-  bool _isLocalTxtBook = false;
   int _chapterOrderRevision = 0;
   VoidCallback? _unsubscribeChapterOrder;
   Future<Set<String>>? _tocCachedIdsFuture;
@@ -116,24 +115,6 @@ mixin _ReaderPageFields on State<ReaderPage> {
   ReaderPreferences _preferences = const ReaderPreferences();
   ReaderMenuSettings _menuSettings = const ReaderMenuSettings();
   bool _narrationParagraphJumping = false;
-  bool _isEpub = false;
-  ReaderEpubDocument? _epubDocument;
-  ReaderConfigValues _epubFeatures = const ReaderConfigValues();
-  final _epubController = ReaderEpubController();
-  ReaderEpubPosition? _epubPosition;
-  String? _epubPositionChapterId;
-  ReaderChapterLayout? _epubProjectionLayout;
-  final _epubRuleRanges =
-      Expando<({Record key, List<Map<String, dynamic>> ranges})>();
-  String _epubWindowShape = '';
-  Future<_ReaderEpubPreparedWindow>? _epubWindowFuture;
-  _ReaderEpubPreparedWindow? _epubPreparedWindow;
-  final _epubPreparedChapters = <int, _ReaderEpubPreparedChapter>{};
-  int _epubContentRevision = 0;
-  int _epubWindowGeneration = 0;
-  Size _epubViewport = Size.zero;
-  bool _epubGesture = false;
-  String? _epubRenderError;
   String _bookAuthor = '';
   Timer? _keepLightTimer;
   String? _titleFontFamily;
@@ -336,6 +317,7 @@ mixin _ReaderPageFields on State<ReaderPage> {
   final _playerPillHostKey = GlobalKey<ReaderPlayerPillHostState>();
   final _fullPageTurnController = ReaderFullPageTurnController();
   ReaderChapterLayout? _chapterLayout;
+  int? get _readerPageCount => _chapterLayout?.pages.length;
   int _layoutDisplayRevision = -1;
   ReaderPageMode? _layoutMode;
   int _layoutRevision = 0;

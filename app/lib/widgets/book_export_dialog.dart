@@ -13,8 +13,6 @@ import '../services/chapter_cache_store.dart';
 import '../services/cached_library.dart';
 import '../services/media_export.dart';
 import '../services/export_directory_preferences.dart';
-import '../services/imported_book_store.dart';
-import '../services/last_read_launcher.dart';
 import '../services/txt_text_pipeline.dart';
 import 'detail/detail_style.dart';
 import 'home/home_design.dart';
@@ -31,7 +29,6 @@ class BookExportFlowHooks {
     this.directoryPicker,
     this.defaultDirectoryLoader,
     this.fileOpener,
-    this.inAppOpener,
     this.supportsCustomDirectory,
   });
 
@@ -46,8 +43,6 @@ class BookExportFlowHooks {
     BookExportFormat format,
   )?
   fileOpener;
-  final Future<void> Function(BuildContext context, BookExportResult result)?
-  inAppOpener;
   final bool? supportsCustomDirectory;
 }
 
@@ -181,7 +176,6 @@ Future<BookExportResult?> showBookExportFlow(
       barrierDismissible: false,
       builder: (dialogContext) => _BookExportResultDialog(
         result: result,
-        hostContext: context,
         hooks: hooks,
       ),
     );
@@ -499,11 +493,10 @@ class _BookExportConfigSheetState extends State<_BookExportConfigSheet> {
         ? range.selectChapters(
             catalog.chapters,
             catalog.cachedChapterIds,
-            allCached: catalog.isLocal,
           )
         : null;
     final selectedCount = selectedSlice?.chapters.length ?? 0;
-    final uncachedInSelection = (catalog == null || catalog.isLocal)
+    final uncachedInSelection = catalog == null
         ? 0
         : selectedSlice == null
         ? 0
@@ -544,9 +537,7 @@ class _BookExportConfigSheetState extends State<_BookExportConfigSheet> {
                       ? '正在加载目录与缓存信息…'
                       : _loadError != null
                       ? '目录加载失败'
-                      : catalog!.isLocal
-                      ? '本地书籍 · 共 $total 章'
-                      : '共 $total 章 · 已缓存 $cachedCount 章${catalog.offlineFallback ? '（离线目录）' : ''}',
+                      : '共 $total 章 · 已缓存 $cachedCount 章${catalog!.offlineFallback ? '（离线目录）' : ''}',
                   style: TextStyle(fontSize: 12.5, color: palette.muted),
                 ),
               ],
@@ -679,12 +670,8 @@ class _BookExportConfigSheetState extends State<_BookExportConfigSheet> {
                       ? '按最新目录逐本导出，自动拉取未缓存的章节'
                       : catalog!.offlineFallback
                       ? '无法确认最新目录，点击重试或选择已缓存'
-                      : widget.preferCached &&
-                            !_refreshedDirectory &&
-                            !catalog.isLocal
+                      : widget.preferCached && !_refreshedDirectory
                       ? '重新获取最新目录，补齐未缓存的章节'
-                      : catalog.isLocal
-                      ? '导出全部 $total 章'
                       : cachedCount == total
                       ? '全部 $total 章均已缓存'
                       : '共 $total 章，未缓存的 ${total - cachedCount} 章将自动拉取',
@@ -694,8 +681,7 @@ class _BookExportConfigSheetState extends State<_BookExportConfigSheet> {
                   accentFill: accentFill,
                   onTap: () {
                     if (!_batch &&
-                        !catalog!.isLocal &&
-                        (catalog.offlineFallback ||
+                        (catalog!.offlineFallback ||
                             (widget.preferCached && !_refreshedDirectory))) {
                       unawaited(_loadCatalog(refresh: true));
                       return;
@@ -708,7 +694,7 @@ class _BookExportConfigSheetState extends State<_BookExportConfigSheet> {
                   key: const Key('export_range_cached'),
                   title: '已缓存',
                   subtitle: _batch
-                      ? '仅导出各书已缓存的章节，本地书导出全本'
+                      ? '仅导出各书已缓存的章节'
                       : cachedCount > 0
                       ? '仅导出已缓存的 $cachedCount 章（无需联网）'
                       : '暂无已缓存章节',
@@ -1566,12 +1552,10 @@ class _BookExportProgressDialogState extends State<_BookExportProgressDialog> {
 class _BookExportResultDialog extends StatefulWidget {
   const _BookExportResultDialog({
     required this.result,
-    required this.hostContext,
     this.hooks,
   });
 
   final BookExportResult result;
-  final BuildContext hostContext;
   final BookExportFlowHooks? hooks;
 
   @override
@@ -1581,7 +1565,6 @@ class _BookExportResultDialog extends StatefulWidget {
 
 class _BookExportResultDialogState extends State<_BookExportResultDialog> {
   bool _openingExternal = false;
-  bool _openingInApp = false;
   String? _actionFeedback;
 
   Future<void> _copyPath() async {
@@ -1613,72 +1596,13 @@ class _BookExportResultDialogState extends State<_BookExportResultDialog> {
         case OpenExportedFileStatus.noApp:
           setState(
             () => _actionFeedback =
-                '${res.message ?? '系统未安装可打开此文件的应用'}，可点击「本应用阅读」直接查看',
+                '${res.message ?? '系统未安装可打开此文件的应用'}，可在系统文件管理器中查看',
           );
         case OpenExportedFileStatus.failed:
           setState(() => _actionFeedback = res.message ?? '打开文件失败');
       }
     } finally {
       if (mounted) setState(() => _openingExternal = false);
-    }
-  }
-
-  Future<void> _openInApp() async {
-    if (_openingInApp) return;
-    if (widget.hooks?.inAppOpener != null) {
-      Navigator.pop(context);
-      await widget.hooks!.inAppOpener!(widget.hostContext, widget.result);
-      return;
-    }
-    final bytes = widget.result.exportedBytes;
-    final fileName =
-        widget.result.fileName ??
-        '${widget.result.title}.${widget.result.format.extension}';
-    if (bytes == null || bytes.isEmpty) {
-      setState(() => _actionFeedback = '文件较大，请通过系统文件管理器打开查看');
-      return;
-    }
-    setState(() {
-      _openingInApp = true;
-      _actionFeedback = null;
-    });
-    ImportedBook? imported;
-    try {
-      imported = await ImportedBookStore.instance.importBytes(
-        fileName: fileName,
-        bytes: bytes,
-        txtEncoding: widget.result.format == BookExportFormat.txt
-            ? widget.result.txtEncoding
-            : null,
-      );
-      if (!mounted || !widget.hostContext.mounted) {
-        await ImportedBookStore.instance
-            .deleteBook(imported.id)
-            .catchError((_) => false);
-        return;
-      }
-      final previewBook = imported;
-      imported = null;
-      Navigator.pop(context);
-      try {
-        await openLocalBook(widget.hostContext, previewBook.toMediaItem());
-      } finally {
-        await ImportedBookStore.instance
-            .deleteBook(previewBook.id)
-            .catchError((_) => false);
-      }
-    } catch (error) {
-      if (imported != null) {
-        await ImportedBookStore.instance
-            .deleteBook(imported.id)
-            .catchError((_) => false);
-      }
-      if (!mounted) return;
-      setState(
-        () => _actionFeedback = '本应用打开失败：${formatExportFailureReason(error)}',
-      );
-    } finally {
-      if (mounted) setState(() => _openingInApp = false);
     }
   }
 
@@ -1689,13 +1613,8 @@ class _BookExportResultDialogState extends State<_BookExportResultDialog> {
     final result = widget.result;
     final failed = result.failedChapters;
     final target = result.target;
-    final hasInAppBytes =
-        result.succeeded &&
-        ((result.exportedBytes != null && result.exportedBytes!.isNotEmpty) ||
-            widget.hooks?.inAppOpener != null);
-
     return PopScope(
-      canPop: !_openingInApp,
+      canPop: true,
       child: AlertDialog(
         key: const Key('book_export_result_dialog'),
         title: Row(
@@ -1861,16 +1780,9 @@ class _BookExportResultDialogState extends State<_BookExportResultDialog> {
               icon: const Icon(LucideIcons.external_link, size: 15),
               label: Text(_openingExternal ? '打开中…' : '系统打开'),
             ),
-          if (hasInAppBytes)
-            TextButton.icon(
-              key: const Key('export_open_in_app'),
-              onPressed: _openingInApp ? null : _openInApp,
-              icon: const Icon(LucideIcons.book_open, size: 15),
-              label: Text(_openingInApp ? '打开中…' : '本应用阅读'),
-            ),
           FilledButton(
             key: const Key('export_result_close'),
-            onPressed: _openingInApp ? null : () => Navigator.pop(context),
+            onPressed: () => Navigator.pop(context),
             child: const Text('完成'),
           ),
         ],

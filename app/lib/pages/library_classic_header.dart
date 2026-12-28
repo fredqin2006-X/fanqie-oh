@@ -538,7 +538,6 @@ mixin _LibraryClassicHeader on _LibraryClassicChrome {
               children: [
                 for (final (value, label, enabled) in [
                   (ShelfSourceFilter.all, '全部', true),
-                  (ShelfSourceFilter.local, '本地导入', true),
                   (ShelfSourceFilter.cached, '已缓存', _cacheScanComplete),
                   (ShelfSourceFilter.online, '在线收藏', true),
                 ])
@@ -659,8 +658,6 @@ mixin _LibraryClassicHeader on _LibraryClassicChrome {
       return;
     }
     switch (action) {
-      case _ClassicMenuAction.importBook:
-        unawaited(_importLocalBook());
       case _ClassicMenuAction.cachedBooks:
         _openCachedBooks();
       case _ClassicMenuAction.filter:

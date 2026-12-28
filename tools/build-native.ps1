@@ -1,5 +1,5 @@
 #requires -Version 7.0
-param([ValidateSet('ohos-arm64','ohos-x64')][string]$Target='ohos-arm64')
+param([ValidateSet('ohos-arm64')][string]$Target='ohos-arm64')
 $ErrorActionPreference='Stop'
 $taskRoot=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 . (Join-Path $PSScriptRoot 'environment.ps1') | Out-Null

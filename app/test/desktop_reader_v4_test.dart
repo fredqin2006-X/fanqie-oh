@@ -102,7 +102,6 @@ void main() {
           title: '雾港电台',
           chapters: _chapters,
           startIndex: 0,
-          localOnly: true,
           readerStore: MemoryReaderStore(),
           chapterLoader: _longChapterLoader,
         ),

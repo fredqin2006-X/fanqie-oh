@@ -88,13 +88,12 @@ const Duration kAiCommentFetchTimeout = Duration(seconds: 3);
 
 /// 当前书源是否支持番茄段评。
 ///
-/// 只有番茄书才去请求段评接口：本地导入书（`local_<millis>_<hex>`）、插件书
-/// （`<plugin>:book:<id>`）、书旗（`shuqi:`）、Legado（`legado:`）与 RSS
+/// 只有番茄书才去请求段评接口：插件书（`<plugin>:book:<id>`）、书旗
+/// （`shuqi:`）、Legado（`legado:`）与 RSS
 /// （`rss_`）都不是番茄书源，它们的 bookId / itemId 不保证是番茄上游标识，
 /// 不能拿去请求段评接口。阅读页与书级校对共用这一判断。
 bool aiChapterHasFanqieComments(String bookId) {
   if (bookId.isEmpty) return false;
-  if (ShelfIdentity.localContentIdPattern.hasMatch(bookId)) return false;
   if (bookId.startsWith('rss_')) return false;
   if (bookId.startsWith('audio:') || bookId.startsWith('manga:')) {
     return false;
@@ -296,8 +295,7 @@ Future<_ChapterCommentsBatch> _fetchChapterComments({
 /// 本章读者评论正文的小缓存：校对请求与面板共用同一份。
 ///
 /// 约定：
-/// - 按 `bookId|itemId` 分开存储：番茄 `itemId` 全局唯一，但本地导入书与插件书
-///   不保证唯一，必须带上 `bookId` 才不会跨书串评论；
+/// - 按 `bookId|itemId` 分开存储，必须带上 `bookId` 才不会跨书串评论；
 /// - 按 `version` 隔离：章节更新后不复用旧评论；
 /// - 按段落上限取大：面板（4 段）可复用模型的 8 段结果，反过来补拉更大
 ///   上限时复用已解析的段评清单与已取段落，只请求新增段落；

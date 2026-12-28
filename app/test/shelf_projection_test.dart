@@ -98,34 +98,6 @@ void main() {
   });
 
   group('ShelfProjection source filter', () {
-    test('local is derived from the source-qualified key', () {
-      final local = _row('book:local_1700000000000_ab');
-      final online = _row('book:123');
-      expect(
-        ShelfProjection.matchesSource(
-          ShelfSourceFilter.local,
-          local,
-          const ShelfFilterFacts(),
-        ),
-        isTrue,
-      );
-      expect(
-        ShelfProjection.matchesSource(
-          ShelfSourceFilter.online,
-          local,
-          const ShelfFilterFacts(),
-        ),
-        isFalse,
-      );
-      expect(
-        ShelfProjection.matchesSource(
-          ShelfSourceFilter.online,
-          online,
-          const ShelfFilterFacts(),
-        ),
-        isTrue,
-      );
-    });
 
     test('cached waits for the scan and matches complete source keys', () {
       final fanqie = _row('book:123');
@@ -178,17 +150,6 @@ void main() {
         ),
         isFalse,
         reason: 'an incomplete scan must not claim "not cached"',
-      );
-      expect(
-        ShelfProjection.matchesSource(
-          ShelfSourceFilter.cached,
-          _row('book:local_1_ab'),
-          const ShelfFilterFacts(
-            cachedContentKeys: {'book:local_1_ab'},
-            cacheScanComplete: true,
-          ),
-        ),
-        isFalse,
       );
     });
   });

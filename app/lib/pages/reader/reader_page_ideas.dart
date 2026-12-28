@@ -273,7 +273,6 @@ extension _ReaderPageIdeas on _ReaderPageState {
     if (!current()) return;
     await _awaitChapterLayoutReady();
     if (!current()) return;
-    if (_nativeEpub && !await _awaitEpubReady(dock.chapter.itemId)) return;
     if (!current() || !_progressReady || _layoutInTransition) return;
     final block = dock.blockIn(_chapterLayout);
     if (block == null) {
@@ -284,7 +283,6 @@ extension _ReaderPageIdeas on _ReaderPageState {
     final samePage =
         origin?.chapter == dock.chapter.itemId &&
         _paged &&
-        !_nativeEpub &&
         _chapterLayout?.pageForOffset(block.start) == _pageIndex;
     await _landAtOffset(block.start, end: block.end, isCurrent: current);
     if (!samePage && current()) _recordDesktopJump(origin);

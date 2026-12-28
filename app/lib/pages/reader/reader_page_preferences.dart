@@ -608,7 +608,7 @@ extension _ReaderPagePreferences on _ReaderPageState {
     // offset avoids walking up the text on successive zoom in/out cycles.
     final layout = _chapterLayout;
     final anchor = _desktopFontAnchor;
-    if (desktopFontChange && !_paged && !_nativeEpub && layout != null) {
+    if (desktopFontChange && !_paged && layout != null) {
       if (anchor != null && anchor.generation == _loadGeneration) {
         _textOffset = layout.displayOffsetForSource(anchor.source);
       } else {

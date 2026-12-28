@@ -84,7 +84,6 @@ Dart 3 对 null-safe 旧包的 SDK 上限处理见 [Dart 3 官方迁移说明](h
 | `fqapp/native_player`、`fqapp/native_player/events` | ArkTS 媒体、原生解密桥及 Flutter 输出表面；保留 Dart 事件/生命周期契约 | 明文与 CENC、Range/seek、首帧、音频、切页销毁、迟到事件隔离；先 G3 再接完整媒体 UI | 未验 / 未验 |
 | `fqapp/reader`、`fqapp/reader/events` | 亮度、沉浸、保亮、安全区和字体；会话原值恢复 | 退出/后台恢复、旧会话不得覆盖新会话、系统返回和字体选择 | 未验 / 未验 |
 | `fqapp/system_tts`、`fqapp/system_tts_events` | Core Speech Kit；能力差异通过 Dart 契约明确表达 | API 23 中文、语速、停止、跨章及后台策略；缺失范围事件不可伪造 | 未验 / 未验 |
-| `fqapp/local_books` | 文档选择与沙箱导入 | TXT/EPUB、取消、异常文件、重开；保留大小与路径限制 | 未验 / 未验 |
 | `fqapp/library_backup` | 系统保存/选择，沿用 JSON 预览与合并 | Android version 1 备份、重复导入幂等、错误与取消不假成功 | 未验 / 未验 |
 | `fqapp/share` | 系统分享 | 成功/取消/无目标结果准确 | 未验 / 未验 |
 | `fqapp/downloads` | 用户选择 TXT 输出文件并写入 | UTF-8、文件名、取消、磁盘满与写失败 | 未验 / 未验 |

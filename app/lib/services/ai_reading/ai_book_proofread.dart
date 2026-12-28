@@ -305,7 +305,7 @@ class AiBookProofread extends ChangeNotifier {
   ///
   /// 与阅读页共用 [AiChapterCommentsCache.shared]：同一章已经拉过的评论
   /// 不会在书级校对里再请求一次。评论只是参考线索，任何一步失败都按没有
-  /// 评论继续，不影响正文校对；非番茄书源（插件书、本地导入书等）不请求
+  /// 评论继续，不影响正文校对；非番茄书源（例如插件书）不请求
   /// 番茄段评接口，直接按无评论处理。
   static Future<List<AiReaderComment>> _defaultComments({
     required String bookId,

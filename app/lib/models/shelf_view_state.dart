@@ -68,7 +68,6 @@ enum ShelfReadingFilter {
 /// 来源筛选。旧的 `history` 是死值（历史 tab 不筛来源），读取时视为非法。
 enum ShelfSourceFilter {
   all,
-  local,
   cached,
   online;
 
@@ -76,7 +75,6 @@ enum ShelfSourceFilter {
 
   static ShelfSourceFilter? tryParse(Object? value) => switch (value) {
     'all' => all,
-    'local' => local,
     'cached' => cached,
     'online' => online,
     _ => null,

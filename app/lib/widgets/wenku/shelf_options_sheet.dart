@@ -209,12 +209,7 @@ class ShelfFilterOptions extends StatelessWidget {
     required this.onSort,
     required this.onReading,
     required this.onSource,
-    this.sourceOptions = const {
-      'all': '全部',
-      'local': '本地导入',
-      'cached': '已缓存',
-      'online': '在线收藏',
-    },
+    this.sourceOptions = const {'all': '全部', 'cached': '已缓存', 'online': '在线收藏'},
     this.cachedAvailable = true,
   });
   final ShelfSort sort;

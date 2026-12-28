@@ -189,20 +189,5 @@ void main() {
     final legacy = Map<String, dynamic>.of(reader.toJson())..remove('source');
     expect(AiFeedbackCase.fromJson(legacy)!.source, AiFeedbackSource.edit);
 
-    final rebound = AiFeedbackService.rebindAggregate(
-      aggregate: AiFeedbackAggregate(
-        bookId: 'book',
-        chapterId: 'chapter',
-        canonicalVersion: 1,
-        canonicalHash: 'hash',
-        aggregateRevision: 1,
-        cases: [reader],
-        protections: const [],
-        updatedAt: now,
-      ),
-      bookId: 'book-2',
-      chapterId: 'chapter-2',
-    );
-    expect(rebound.cases.single.source, AiFeedbackSource.readerComment);
   });
 }

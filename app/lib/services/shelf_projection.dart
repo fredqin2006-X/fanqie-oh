@@ -18,7 +18,6 @@ library;
 import 'package:flutter/foundation.dart';
 
 import '../models/shelf_categories.dart';
-import '../models/shelf_identity.dart';
 import '../models/shelf_view_state.dart';
 import '../widgets/shelf/shelf_design.dart';
 
@@ -131,12 +130,7 @@ abstract final class ShelfProjection {
     String? groupName,
   }) {
     if (tokens.isEmpty) return true;
-    final local = ShelfIdentity.isLocalContentKey(row.contentKey);
-    final sourceLabel = local
-        ? '本地'
-        : row.source == 'shuqi'
-        ? '书旗'
-        : '番茄';
+    final sourceLabel = row.source == 'shuqi' ? '书旗' : '番茄';
     final kindLabel = bookshelfKindLabel(row.kind);
     final normalizedGroup = groupName != null && groupName != '全部书籍'
         ? groupName
@@ -170,14 +164,11 @@ abstract final class ShelfProjection {
     ShelfProjectable row,
     ShelfFilterFacts facts,
   ) {
-    final local = ShelfIdentity.isLocalContentKey(row.contentKey);
     return switch (source) {
       ShelfSourceFilter.all => true,
-      ShelfSourceFilter.local => local,
-      ShelfSourceFilter.online => !local,
+      ShelfSourceFilter.online => true,
       ShelfSourceFilter.cached =>
-        !local &&
-            facts.cacheScanComplete &&
+        facts.cacheScanComplete &&
             row.kind == 'book' &&
             facts.cachedContentKeys.contains(row.contentKey),
     };

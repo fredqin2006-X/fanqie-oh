@@ -289,7 +289,6 @@ Future<void> _loadLocalData() async {
     optional(() async {
       await probeMemoryClass();
       if (!lowRamDevice.value) return;
-      // The PDF reader also owns native page images outside this shared cache.
       final cache = PaintingBinding.instance.imageCache;
       const lowRamBudget = 64 * 1024 * 1024;
       if (cache.maximumSizeBytes > lowRamBudget) {

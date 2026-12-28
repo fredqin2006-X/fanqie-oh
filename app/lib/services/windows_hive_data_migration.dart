@@ -41,7 +41,6 @@ class WindowsHiveDataMigration {
     'rank_cache_v1',
     'reader_bookmarks_v1',
     'reader_underlines_v1',
-    'pending_local_marks_v1',
     'audio_download_v1',
     'drama_download_v1',
     'download_resume_v1',
@@ -59,7 +58,6 @@ class WindowsHiveDataMigration {
     'ai_trials_v1',
     'ai_trial_results_v1',
     'ai_usage_aggregate_v1',
-    'ai_pending_bindings_v1',
     'ai_chapter_status_v1',
     'ai_meta_v1',
   };

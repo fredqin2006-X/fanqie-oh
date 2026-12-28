@@ -1,23 +1,17 @@
 part of '../reader_page.dart';
 
 extension _ReaderBookPanel on _ReaderPageState {
-  bool get _readerBookIsImported =>
-      ImportedBookStore.isLocalBookId(widget.bookId) ||
-      ImportedBookStore.isLocalBookId(_shelfEntry.id);
-
-  bool get _canOpenReaderDetails =>
-      !_readerBookIsImported && (_usesCore || isShuqiItem(_shelfEntry));
+  bool get _canOpenReaderDetails => _usesCore || isShuqiItem(_shelfEntry);
 
   bool get _usesCore => PluginManager.instance.usesCore(_shelfEntry.source);
 
-  bool get _canOpenReaderAuthor => !_readerBookIsImported && _usesCore;
+  bool get _canOpenReaderAuthor => _usesCore;
 
   Future<BookDetail> _loadReaderBookDetail() async {
     final supplied = widget.bookDetail;
     if (supplied != null) return supplied;
     final loader = widget.bookDetailLoader;
-    if (_readerBookIsImported ||
-        (loader == null && (widget.localOnly || !_usesCore))) {
+    if (loader == null && (widget.localOnly || !_usesCore)) {
       final book = _shelfEntry;
       return BookDetail(
         bookId: book.id,
@@ -66,13 +60,6 @@ extension _ReaderBookPanel on _ReaderPageState {
     return _pageBookmarks
         .where((mark) {
           if (mark.chapterId != _chapter.itemId) return false;
-          if (_nativeEpub) {
-            final position = _epubPosition;
-            return position != null &&
-                mark.sourceOffset >= position.textOffset &&
-                mark.sourceOffset <
-                    math.max(position.endOffset, position.textOffset + 1);
-          }
           final offset = layout.displayOffsetForSource(mark.sourceOffset);
           if (_paged) return layout.pageForOffset(offset) == _pageIndex;
           final block = layout.blockAtOffset(offset);
@@ -181,7 +168,6 @@ extension _ReaderBookPanel on _ReaderPageState {
         await _jumpToChapter(target, navigationGeneration: generation);
       }
       await _awaitChapterLayoutReady();
-      if (_nativeEpub && !await _awaitEpubReady(chapterId)) return;
       if (!mounted ||
           generation != _readerNavigationGeneration ||
           _chapter.itemId != chapterId ||

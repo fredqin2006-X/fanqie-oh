@@ -14,17 +14,14 @@ import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/pages/settings_page.dart';
 import 'package:fqapp/pages/about_page.dart';
 import 'package:fqapp/pages/multi_device_sync_page.dart';
-import 'package:fqapp/pages/pdf_reader_page.dart';
 import 'package:fqapp/pages/reader_page.dart';
 import 'package:fqapp/pages/webdav_sync_page.dart';
 import 'package:fqapp/services/api_client.dart';
 import 'package:fqapp/services/app_theme_style.dart';
 import 'package:fqapp/services/harmony_secure_key_storage.dart';
-import 'package:fqapp/services/local_pdf_document.dart';
 import 'package:fqapp/services/native_player.dart';
 import 'package:fqapp/services/reader_device.dart';
 import 'package:fqapp/services/system_tts.dart';
-import 'package:fqapp/services/imported_book_store.dart';
 import 'package:fqapp/services/shelf_group_store.dart';
 import 'package:fqapp/services/shelf_store.dart';
 import 'package:fqapp/services/sync/multi_device_sync_service.dart';
@@ -95,22 +92,6 @@ Future<Map<String, Object?>> _run(Map<String, String> args) async {
       };
     case 'comments':
       return _comments(args);
-    case 'pdf':
-      final path = await _pdfFixture();
-      const renderer = MethodChannelLocalPdfRenderer();
-      final page = await renderer.renderPage(
-        path,
-        pageIndex: 1,
-        targetWidth: 900,
-      );
-      final codec = await ui.instantiateImageCodec(page.bytes);
-      final frame = await codec.getNextFrame();
-      return {
-        'ok': true,
-        'pages': await renderer.pageCount(path),
-        'width': frame.image.width,
-        'height': frame.image.height,
-      };
     case 'voices':
       return {
         'ok': true,
@@ -140,14 +121,7 @@ Future<Map<String, Object?>> _run(Map<String, String> args) async {
         'about' => const AboutPage(),
         'webdav' => const WebDavSyncPage(),
         'sync' => const MultiDeviceSyncPage(),
-        'reader' => await _readerFixture(),
         'onlineReader' => await _onlineReader(args),
-        'pdf' => PdfReaderPage(
-          bookId: 'local_acceptance_pdf',
-          title: 'PDF 验证',
-          filePath: await _pdfFixture(),
-          initialPageCount: 1,
-        ),
         'home' => null,
         _ => throw ArgumentError('Unsupported UI page'),
       };
@@ -261,15 +235,9 @@ Future<Map<String, Object?>> _run(Map<String, String> args) async {
           .invokeMapMethod<String, Object?>('saveText', {
             'fileName': 'fq-harmony-acceptance.txt',
             'text':
-                '鸿蒙移植验证\n\n第一章 原版界面\n这是公开测试文本，用于验证系统文件选择、导入和阅读。\n\n第二章 离线阅读\n离线正文应在重新启动后保持可读。\n',
+                '鸿蒙移植验证\n\n第一章 原版界面\n这是公开测试文本，用于验证系统文件保存和正文导出。\n\n第二章 阅读记录\n正文记录应在重新启动后保持可读。\n',
           });
       if (result?['public'] != true) throw StateError('Document export failed');
-    case 'importFixture':
-      final book = await ImportedBookStore.instance.pickAndImport();
-      if (book == null || book.chapters.length != 2) {
-        throw StateError('Document import failed');
-      }
-      return {'ok': true, 'chapters': book.chapters.length};
     case 'status':
       break;
     default:
@@ -450,7 +418,7 @@ Future<Map<String, Object?>> _host(Map<String, String> args) async {
     case 'saveBytes':
       final reply = await downloads
           .invokeMapMethod<String, Object?>('saveBytes', {
-            'fileName': 'fq-harmony-acceptance.epub',
+            'fileName': 'fq-harmony-acceptance.bin',
             'bytes': Uint8List.fromList(utf8.encode('synthetic')),
           });
       return {'ok': true, 'path': reply?['path']};
@@ -478,20 +446,6 @@ Future<Map<String, Object?>> _host(Map<String, String> args) async {
             'mimeType': 'image/png',
           });
       return {'ok': true, 'path': reply?['path']};
-    case 'pickBooks':
-      final store = ImportedBookStore.instance;
-      final books = await store.pickBookFiles();
-      if (books == null) return {'ok': true, 'cancelled': true};
-      final result = await store.importBatch(books, skipDuplicates: false);
-      return {
-        'ok': true,
-        'picked': [for (final book in books) book.relativePath],
-        'imported': [for (final book in result.imported) book.format],
-        'failures': [
-          for (final failure in result.failures)
-            '${failure.name}: ${failure.reason}',
-        ],
-      };
     case 'pickImage':
       final reply = await const MethodChannel(
         'fqapp/reader',
@@ -503,40 +457,6 @@ Future<Map<String, Object?>> _host(Map<String, String> args) async {
       };
   }
   throw ArgumentError('Unsupported host step');
-}
-
-/// A two-page PDF with one filled rectangle per page.
-Future<String> _pdfFixture() async {
-  final body = StringBuffer('%PDF-1.4\n');
-  final offsets = <int>[];
-  void add(String object) {
-    offsets.add(body.length);
-    body.write('${offsets.length} 0 obj\n$object\nendobj\n');
-  }
-
-  add('<< /Type /Catalog /Pages 2 0 R >>');
-  add('<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 >>');
-  for (final color in ['0.8 0.2 0.2', '0.2 0.4 0.8']) {
-    final content = '$color rg 60 60 180 280 re f';
-    add(
-      '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 400] '
-      '/Resources << >> /Contents ${offsets.length + 2} 0 R >>',
-    );
-    add('<< /Length ${content.length} >>\nstream\n$content\nendstream');
-  }
-  final xref = body.length;
-  body.write('xref\n0 ${offsets.length + 1}\n0000000000 65535 f \n');
-  for (final offset in offsets) {
-    body.write('${offset.toString().padLeft(10, '0')} 00000 n \n');
-  }
-  body.write(
-    'trailer\n<< /Size ${offsets.length + 1} /Root 1 0 R >>\n'
-    'startxref\n$xref\n%%EOF\n',
-  );
-  final root = await getApplicationSupportDirectory();
-  final file = File('${root.path}/acceptance.pdf');
-  await file.writeAsString(body.toString());
-  return file.path;
 }
 
 NavigatorState _navigator() {
@@ -552,24 +472,4 @@ NavigatorState _navigator() {
 
   WidgetsBinding.instance.rootElement!.visitChildren(visit);
   return found ?? (throw StateError('Root navigator unavailable'));
-}
-
-Future<Widget> _readerFixture() async {
-  final first = List.filled(
-    28,
-    '这是一段公开生成的平板阅读验证文本，用于检查横屏、竖屏、章节目录和阅读工具栏。',
-  ).join('\n\n');
-  final second = List.filled(20, '切换屏幕方向后，正文应重新排版，内容和工具栏保持可操作。').join('\n\n');
-  final text = '平板界面验证\n\n第一章 宽屏阅读\n$first\n\n第二章 旋转与恢复\n$second';
-  final book = await ImportedBookStore.instance.importBytes(
-    fileName: 'tablet-acceptance.txt',
-    bytes: Uint8List.fromList(utf8.encode(text)),
-  );
-  return ReaderPage(
-    bookId: book.id,
-    title: book.title,
-    chapters: book.chapters,
-    startIndex: 0,
-    localOnly: true,
-  );
 }

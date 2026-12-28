@@ -435,7 +435,6 @@ extension _ReaderPageConfiguration on _ReaderPageState {
       await _jumpToChapter(target, navigationGeneration: generation);
     }
     await _awaitChapterLayoutReady();
-    if (_nativeEpub && !await _awaitEpubReady(scene.chapterId)) return;
     if (!mounted || generation != _readerNavigationGeneration) return;
     if (_chapter.itemId != scene.chapterId || _error != null) {
       _showMessage(_error != null ? '目标章节加载失败：$_error' : '插图章节暂时无法打开，请重试');
@@ -581,13 +580,6 @@ extension _ReaderPageConfiguration on _ReaderPageState {
       _ruleConfigurationChangedListener,
     );
     _bookAuthor = widget.shelfItem?.author ?? '';
-    if (ImportedBookStore.isLocalBookId(widget.bookId)) {
-      final book = await ImportedBookStore.instance.book(widget.bookId);
-      _isEpub = book?.format == 'epub';
-      _isLocalTxtBook = book?.format == 'txt';
-      _bookAuthor = book?.author ?? _bookAuthor;
-    }
-    await _loadEpubConfiguration();
     await ReaderCharacterStore.instance.load();
     if (!mounted) return fallback;
     final profile = await ReaderCharacterStore.instance.ensureProfile(
@@ -714,10 +706,6 @@ extension _ReaderPageConfiguration on _ReaderPageState {
           bookId: widget.bookId,
           onChanged: () => unawaited(_reloadReaderContentSettings()),
           onReplacement: () => unawaited(_showTextReplacement()),
-          onEpubLayoutChanged: _nativeEpub
-              ? () => unawaited(_reloadEpubLayoutSettings())
-              : null,
-          epub: _isEpub,
         );
       case ReaderBottomTool.floating:
         await showReaderFloatingSettingsSheet(
@@ -757,14 +745,7 @@ extension _ReaderPageConfiguration on _ReaderPageState {
     ),
   );
 
-  Future<void> _reloadEpubLayoutSettings() async {
-    final features = await ReaderEpubLayoutPreferences.load(widget.bookId);
-    if (!mounted) return;
-    _setState(() => _epubFeatures = features);
-  }
-
   Future<void> _reloadReaderContentSettings() async {
-    if (_nativeEpub) await _reloadEpubLayoutSettings();
     if (!mounted) return;
     await _onReplacementChanged();
   }

@@ -195,7 +195,7 @@ void main() {
           .whereType<ReaderBlockMarkPainter>()
           .toList();
       expect(painters, hasLength(1));
-      // Block-local: body block starts at 4, so (8,12) -> (4,8).
+      // Block-book: body block starts at 4, so (8,12) -> (4,8).
       expect(painters.single.narrationRange, (4, 8));
       expect(painters.single.narrationColor, Colors.amber);
       expect(tester.takeException(), isNull);

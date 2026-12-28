@@ -467,7 +467,6 @@ Future<void> _mount(
         title: '书签丝带验收',
         chapters: _chapters,
         startIndex: index,
-        localOnly: true,
         bookmarkStore: bookmarks,
         readerStore: MemoryReaderStore(),
         chapterCache: MemoryChapterCache(),

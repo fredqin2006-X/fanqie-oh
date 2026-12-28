@@ -53,7 +53,7 @@ void main() {
 
     test('returns null when nothing openable is in there', () {
       expect(resolveAppLink(''), isNull);
-      expect(resolveAppLink('sslocal://lynxview?template.js'), isNull);
+      expect(resolveAppLink('ssbook://lynxview?template.js'), isNull);
       expect(resolveAppLink('dragon1967://webview'), isNull);
       // 不是合法 URI 时不能抛。
       expect(resolveAppLink('http://[::1'), isNull);

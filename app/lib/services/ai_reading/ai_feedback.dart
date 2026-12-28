@@ -82,67 +82,6 @@ class AiFeedbackService extends ChangeNotifier {
     ];
   }
 
-  /// Re-points a pending aggregate at a freshly imported local book. The
-  /// canonical hash and every source offset stay unchanged; only the book and
-  /// chapter ids move. Callers must verify the target snapshot first.
-  static AiFeedbackAggregate rebindAggregate({
-    required AiFeedbackAggregate aggregate,
-    required String bookId,
-    required String chapterId,
-  }) {
-    AiFeedbackCase rebindCase(AiFeedbackCase source) => AiFeedbackCase(
-      feedbackId: source.feedbackId,
-      bookId: bookId,
-      chapterId: chapterId,
-      canonicalVersion: source.canonicalVersion,
-      canonicalHash: source.canonicalHash,
-      anchor: source.anchor,
-      kind: source.kind,
-      assertion: source.assertion,
-      comment: source.comment,
-      source: source.source,
-      caseRevision: source.caseRevision,
-      history: source.history,
-      status: source.status,
-      protectionEnabled: source.protectionEnabled,
-      createdAt: source.createdAt,
-      updatedAt: source.updatedAt,
-      originalObservation: source.originalObservation,
-    );
-
-    AiFeedbackProtection rebindProtection(AiFeedbackProtection source) =>
-        AiFeedbackProtection(
-          protectionId: source.protectionId,
-          sourceFeedbackId: source.sourceFeedbackId,
-          sourceFeedbackRevision: source.sourceFeedbackRevision,
-          bookId: bookId,
-          chapterId: chapterId,
-          canonicalVersion: source.canonicalVersion,
-          canonicalHash: source.canonicalHash,
-          sourceStart: source.sourceStart,
-          sourceEnd: source.sourceEnd,
-          sourceText: source.sourceText,
-          paragraphIndex: source.paragraphIndex,
-          policy: source.policy,
-          status: source.status,
-          createdAt: source.createdAt,
-          updatedAt: source.updatedAt,
-          approvedEdit: source.approvedEdit,
-          supersededByFeedbackId: source.supersededByFeedbackId,
-        );
-
-    return AiFeedbackAggregate(
-      bookId: bookId,
-      chapterId: chapterId,
-      canonicalVersion: aggregate.canonicalVersion,
-      canonicalHash: aggregate.canonicalHash,
-      aggregateRevision: aggregate.aggregateRevision,
-      cases: aggregate.cases.map(rebindCase).toList(),
-      protections: aggregate.protections.map(rebindProtection).toList(),
-      updatedAt: DateTime.now(),
-    );
-  }
-
   /// True when the aggregate belongs to [snapshot] and every stored source
   /// offset still points at the exact text it was created from.
   static bool aggregateFitsSnapshot(

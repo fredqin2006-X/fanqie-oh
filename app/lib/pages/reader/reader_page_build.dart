@@ -829,13 +829,10 @@ extension _ReaderPageBuild on _ReaderPageState {
   Widget _wrapFullPageTurnSurface(Widget child) => ClipRect(
     key: const ValueKey('reader-full-page-turn-overlay'),
     child: ExcludeSemantics(
-      child: ReaderIllustrationBookScope(
-        bookId: widget.bookId,
-        child: ImageFiltered(
-          imageFilter: _readerWhitePointFilter(_preferences.negativeBrightness),
-          enabled: _preferences.negativeBrightness > 0,
-          child: child,
-        ),
+      child: ImageFiltered(
+        imageFilter: _readerWhitePointFilter(_preferences.negativeBrightness),
+        enabled: _preferences.negativeBrightness > 0,
+        child: child,
       ),
     ),
   );
@@ -844,7 +841,7 @@ extension _ReaderPageBuild on _ReaderPageState {
     BuildContext context,
     ReaderThemePreset preset,
   ) {
-    if (!_paged || _nativeEpub) return const SizedBox.shrink();
+    if (!_paged) return const SizedBox.shrink();
     final preserveBackdrop =
         _contentBackgroundColor.a < 1 ||
         _displayPreferences.effectiveBackgroundColor.a < 1;
@@ -1254,13 +1251,7 @@ extension _ReaderPageBuild on _ReaderPageState {
                                   color: _contentBackgroundColor,
                                   child: AnimatedBuilder(
                                     animation: _scrollController,
-                                    child: ReaderIllustrationBookScope(
-                                      bookId: widget.bookId,
-                                      child: _buildContent(
-                                        preset,
-                                        windowPadding,
-                                      ),
-                                    ),
+                                    child: _buildContent(preset, windowPadding),
                                     builder: (context, content) =>
                                         ReaderBookmarkPull(
                                           enabled:
@@ -1578,12 +1569,9 @@ extension _ReaderPageBuild on _ReaderPageState {
       valueListenable: ShelfStore.instance.listenable,
       builder: (context, _, _) => ReaderClassicToolbar(
         preset: preset,
-        showCache: !widget.localOnly && !_readerBookIsImported,
+        showCache: !widget.localOnly,
         showComments:
-            !_readerBookIsImported &&
-            !_loading &&
-            _error == null &&
-            _paragraphCommentsAvailable,
+            !_loading && _error == null && _paragraphCommentsAvailable,
         commentsEnabled: _paragraphCommentsEnabled,
         inShelf: inShelf(_shelfEntry),
         onBack: () => Navigator.of(context).pop(),
@@ -1592,9 +1580,7 @@ extension _ReaderPageBuild on _ReaderPageState {
         onShelf: () => unawaited(
           toggleShelf(context, _shelfEntry, onMessage: _showMessage),
         ),
-        onShare: widget.localOnly || _readerBookIsImported
-            ? null
-            : () => unawaited(_shareBook()),
+        onShare: widget.localOnly ? null : () => unawaited(_shareBook()),
         onMore: () => unawaited(_showClassicMore()),
       ),
     );
@@ -1633,7 +1619,7 @@ extension _ReaderPageBuild on _ReaderPageState {
                 ? CrossAxisAlignment.stretch
                 : CrossAxisAlignment.center,
             children: [
-              if (!widget.localOnly && !_readerBookIsImported)
+              if (!widget.localOnly)
                 GlassMenuItem(
                   key: ValueKey('${keyPrefix}reader-cache'),
                   icon: CupertinoIcons.tray_arrow_down,

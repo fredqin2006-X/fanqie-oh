@@ -347,7 +347,6 @@ class _Harness {
                 Chapter(itemId: '$bookId-$i', title: '第 $i 章', volumeName: ''),
             ],
             startIndex: 0,
-            localOnly: true,
             readerStore: store,
             chapterCache: MemoryChapterCache(),
             chapterLoader: (_) async => text,

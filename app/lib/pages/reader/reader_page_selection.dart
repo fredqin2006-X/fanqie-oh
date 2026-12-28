@@ -577,7 +577,6 @@ extension _ReaderPageSelection on _ReaderPageState {
 
   void _clearSelection() {
     _mouseSelection = false;
-    if (_nativeEpub) unawaited(_epubController.clearSelection());
     _longPressDragging = false;
     if (_selection == null) return;
     _setState(() => _selection = null);

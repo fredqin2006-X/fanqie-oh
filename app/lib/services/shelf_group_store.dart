@@ -328,14 +328,14 @@ class ShelfGroupStore implements ShelfCategoryMatcher {
     },
   };
 
-  /// Visible groups and their assignments only; tombstones and local books are
-  /// stripped so a backup carries no device-private path or history.
+  /// Visible groups and their assignments only. Tombstones are stripped so a
+  /// backup carries no deleted group records.
   Map<String, dynamic> backupOrganization() =>
       portableOrganization(exportOrganization());
 
   /// Fills gaps only: existing groups/assignments win, tombstones never
-  /// resurrect, same-name groups remap onto the local id, local-book keys are
-  /// skipped, and an invalid document throws before any write.
+  /// resurrect, same-name groups remap onto the local id, and an invalid
+  /// document throws before any write.
   Future<ShelfGroupMerge> mergeBackup(Object? organization) {
     final incoming = validateOrganization(organization);
     return _organize(() async {
@@ -378,7 +378,6 @@ class ShelfGroupStore implements ShelfCategoryMatcher {
         final at = value['at'] as int;
         _advanceClock(at);
         if (nextAssignments.containsKey(key)) continue;
-        if (ShelfIdentity.isLocalContentKey(key)) continue;
         final incomingGroup = value['group'] as String;
         String? group;
         if (incomingGroup == unfiled) {
@@ -433,8 +432,7 @@ class ShelfGroupStore implements ShelfCategoryMatcher {
       final at = _stamp();
       for (final entry in nameByKey.entries) {
         final key = entry.key;
-        if (ShelfIdentity.parseContentKey(key) == null ||
-            ShelfIdentity.isLocalContentKey(key)) {
+        if (ShelfIdentity.parseContentKey(key) == null) {
           continue;
         }
         final prior = nextAssignments[key];
@@ -551,8 +549,8 @@ class ShelfGroupStore implements ShelfCategoryMatcher {
     return result;
   }
 
-  /// Drops tombstones, local-book assignments, and assignments pointing at
-  /// deleted groups. Used by backups so they never carry device-private keys.
+  /// Drops tombstones and assignments pointing at deleted groups. Used by
+  /// backups so they carry only visible organization.
   static Map<String, dynamic> portableOrganization(Object? input) {
     final valid = validateOrganization(input);
     final groups = valid['groups'] as Map<String, dynamic>;
@@ -569,7 +567,6 @@ class ShelfGroupStore implements ShelfCategoryMatcher {
     final portableAssignments = <String, dynamic>{};
     for (final entry in assignments.entries) {
       final key = entry.key;
-      if (ShelfIdentity.isLocalContentKey(key)) continue;
       final group = entry.value['group'] as String;
       if (group != unfiled && !visibleIds.contains(group)) continue;
       portableAssignments[key] = Map<String, dynamic>.from(entry.value as Map);

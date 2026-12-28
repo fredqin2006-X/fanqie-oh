@@ -1,6 +1,6 @@
 part of 'library_page.dart';
 
-/// 书架页的页头部分：档案 masthead + 搜索 / 导入 / 更多三动作、一级 tab
+/// 书架页的页头部分：档案 masthead + 搜索 / 更多两动作、一级 tab
 /// 分段、L2 工具条，以及编辑态的顶栏与底栏。
 mixin _LibraryShelfChrome on _LibraryPageActions {
   /// 档案页头：masthead + 搜索 / 导入 / 更多。三个动作在 360dp、1.4x 字号下
@@ -22,12 +22,6 @@ mixin _LibraryShelfChrome on _LibraryPageActions {
         icon: CupertinoIcons.search,
         label: '搜索',
         onPressed: _openSearch,
-      ),
-      GlassIconButton(
-        key: const Key('library-import-button'),
-        icon: CupertinoIcons.arrow_down_doc,
-        label: '导入图书',
-        onPressed: _importLocalBook,
       ),
       GlassMenuAnchor(
         child: Builder(
@@ -87,15 +81,6 @@ mixin _LibraryShelfChrome on _LibraryPageActions {
                       ),
                       const SizedBox(width: 8),
                     ],
-                    _desktopShelfAction(
-                      key: const Key('library-import-button'),
-                      icon: CupertinoIcons.arrow_down_doc,
-                      label: '导入图书',
-                      showLabel: showLabels,
-                      palette: palette,
-                      onPressed: _importLocalBook,
-                    ),
-                    const SizedBox(width: 8),
                     GlassMenuAnchor(
                       child: Builder(
                         builder: (anchor) => _desktopShelfAction(

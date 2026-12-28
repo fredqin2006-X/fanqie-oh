@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -17,7 +16,6 @@ import 'package:fqapp/services/chapter_cache_store.dart';
 import 'package:fqapp/services/download_resume_store.dart';
 import 'package:fqapp/services/drama_downloader.dart';
 import 'package:fqapp/services/drama_download_store.dart';
-import 'package:fqapp/services/imported_book_store.dart';
 import 'package:fqapp/services/shelf_store.dart';
 import 'package:http/testing.dart';
 
@@ -290,55 +288,6 @@ void main() {
       expect(snapshot.entries, isEmpty);
       expect(snapshot.bytes, 0);
       expect(await media.exists(), isFalse);
-    },
-  );
-
-  test(
-    'clear all removes cache owners and preserves source data and progress',
-    () async {
-      await novel();
-      await video('d');
-      await sound('one');
-
-      final history = await Hive.openBox<dynamic>('history');
-      await history.put('same', {
-        'id': 'same',
-        'kind': 'book',
-        'chapterId': 'n',
-        'position': 42.0,
-      });
-      await ShelfStore.instance.init();
-      final shelfItem = MediaItem(
-        id: 'same',
-        title: '小说',
-        cover: '',
-        author: '',
-        badge: '',
-        ep: '',
-        kind: 'book',
-      );
-      await ShelfStore.instance.add(shelfItem);
-      final importedStore = ImportedBookStore(
-        rootDirectoryProvider: () async => root,
-      );
-      final imported = await importedStore.importBytes(
-        fileName: '本地导入.txt',
-        bytes: Uint8List.fromList(utf8.encode('本地导入\n第一章\n原书正文')),
-      );
-
-      await library.clearAll();
-
-      expect((await library.load()).entries, isEmpty);
-      expect(history.get('same')['position'], 42.0);
-      expect(ShelfStore.instance.containsItem(shelfItem), isTrue);
-      expect(await importedStore.book(imported.id), isNotNull);
-      expect(
-        await importedStore.chapterText(
-          imported.id,
-          imported.chapters.single.itemId,
-        ),
-        contains('原书正文'),
-      );
     },
   );
 

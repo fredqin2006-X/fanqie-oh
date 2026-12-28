@@ -12,7 +12,6 @@ import 'package:fqapp/services/book_txt_export.dart';
 import 'package:fqapp/services/chapter_text_formatter.dart';
 import 'package:fqapp/services/desktop_platform.dart';
 import 'package:fqapp/services/export_directory_preferences.dart';
-import 'package:fqapp/services/imported_book_store.dart';
 import 'package:fqapp/services/txt_text_pipeline.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:xml/xml.dart';
@@ -371,7 +370,6 @@ void main() {
           cover: '',
           chapters: chapters,
           cachedChapterIds: const {'c1'},
-          isLocal: false,
           offlineFallback: false,
           chapterLoader: (chapter, _) async {
             if (chapter.itemId == 'c2') {
@@ -425,7 +423,6 @@ void main() {
           cover: 'https://example.com/cover.png',
           chapters: chapters,
           cachedChapterIds: const {'c1', 'c2', 'c3'},
-          isLocal: false,
           offlineFallback: false,
           chapterLoader: (chapter, _) async {
             if (chapter.itemId == 'c3') {
@@ -479,16 +476,7 @@ void main() {
         expect(ncx, contains('第一章 风起'));
         expect(archive.findFile('EPUB/images/cover.png'), isNotNull);
 
-        // Verify common reader parser can open the exported EPUB cleanly.
-        final parsed = parseImportedBookBytes(
-          fileName: result.fileName!,
-          bytes: sink.bytes!,
-        );
-        expect(parsed.format, 'epub');
-        expect(parsed.title, '星海漫游');
-        expect(parsed.author, '林澈');
-        expect(parsed.chapters.map((c) => c.title), ['第一章 风起', '第二章 失落']);
-        expect(parsed.cover?.bytes, isNotEmpty);
+        expect(sink.bytes, isNotEmpty);
       },
     );
 
@@ -586,7 +574,6 @@ void main() {
           cover: '',
           chapters: [Chapter(itemId: '1', title: '第一章', volumeName: '')],
           cachedChapterIds: const {},
-          isLocal: false,
           offlineFallback: false,
           chapterLoader: (_, _) => hungChapter.future,
         );
@@ -617,7 +604,6 @@ void main() {
           cover: 'https://example.invalid/cover.jpg',
           chapters: [Chapter(itemId: '1', title: '第一章', volumeName: '')],
           cachedChapterIds: const {'1'},
-          isLocal: false,
           offlineFallback: false,
           chapterLoader: (_, _) async => '正文',
         );
@@ -655,7 +641,6 @@ void main() {
             Chapter(itemId: '2', title: '第二章', volumeName: ''),
           ],
           cachedChapterIds: const {},
-          isLocal: false,
           offlineFallback: false,
           chapterLoader: (_, _) async => throw StateError('网络断开'),
         );
@@ -702,7 +687,6 @@ void main() {
           cover: '',
           chapters: [Chapter(itemId: '1', title: '第一章', volumeName: '')],
           cachedChapterIds: const {'1'},
-          isLocal: false,
           offlineFallback: false,
           chapterLoader: (_, _) async => '原始正文',
         );

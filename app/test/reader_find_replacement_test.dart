@@ -29,7 +29,7 @@ void main() {
         await tester.pump(const Duration(seconds: 4));
         await tester.binding.setSurfaceSize(null);
       });
-      const bookId = 'local:find-replacement';
+      const bookId = 'book:find-replacement';
       const title = '甲章';
       const marker = '短标';
       const target = '唯一末端命中';
@@ -99,7 +99,6 @@ void main() {
             title: '查找替换回归',
             chapters: [Chapter(itemId: 'a', title: title, volumeName: '')],
             startIndex: 0,
-            localOnly: true,
             chapterLoader: (_) async => source.toCacheText(),
             readerStore: MemoryReaderStore(),
             readerDevice: _Device(),

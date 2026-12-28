@@ -188,7 +188,7 @@ void main() {
         isFalse,
       );
       expect(
-        store.matchesKey('book:1', '', shelfAuthorCategory('本地书籍')),
+        store.matchesKey('book:1', '', shelfAuthorCategory('测试书')),
         isTrue,
       );
       expect(store.matchesKey('book:1', '', ShelfCategory.unfiled), isTrue);
@@ -198,7 +198,7 @@ void main() {
 
   group('mergeBackup', () {
     test(
-      'fills gaps only, remaps same names, skips tombstones and local keys',
+      'fills gaps only, remaps same names and skips tombstones',
       () async {
         final local = await store.addGroup('G');
         await store.assignMany([_item('1')], local);
@@ -214,7 +214,6 @@ void main() {
             'book:1': {'group': 'g1a-x', 'at': 103},
             'book:2': {'group': 'g1a-x', 'at': 104},
             'book:3': {'group': 'g1b-y', 'at': 105},
-            'book:local_1_ab': {'group': 'g1a-x', 'at': 106},
             'book:4': {'group': 'g1c-z', 'at': 107},
             'book:5': {'group': 'g9z-missing', 'at': 108},
             'book:6': {'group': '_unfiled', 'at': 109},
@@ -234,7 +233,6 @@ void main() {
         expect(store.groupOfKey('book:6'), ShelfGroupStore.unfiled);
         expect(store.groupOfKey('book:4'), ShelfGroupStore.unfiled);
         expect(store.groupOfKey('book:5'), ShelfGroupStore.unfiled);
-        expect(store.groupOfKey('book:local_1_ab'), ShelfGroupStore.unfiled);
         expect(store.groups.values, isNot(contains('删了')));
         expect(store.groups.values, contains('想读'));
 
@@ -290,7 +288,7 @@ void main() {
       expect(store.groups, hasLength(1));
     });
 
-    test('portableOrganization strips local book keys and tombstones', () {
+    test('portableOrganization strips tombstones and unfiled assignments', () {
       final portable = ShelfGroupStore.portableOrganization({
         'version': 1,
         'groups': {
@@ -299,7 +297,6 @@ void main() {
         },
         'assignments': {
           'book:1': {'group': 'g1a-x', 'at': 3},
-          'book:local_1_ab': {'group': 'g1a-x', 'at': 4},
           'book:2': {'group': 'g1b-y', 'at': 5},
           'book:3': {'group': '_unfiled', 'at': 6},
         },

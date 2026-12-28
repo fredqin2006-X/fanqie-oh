@@ -19,7 +19,6 @@ import 'package:fqapp/services/app_theme_style.dart';
 import 'package:fqapp/services/chapter_text_formatter.dart';
 import 'package:fqapp/services/reader_bookmark_store.dart';
 import 'package:fqapp/services/reader_device.dart';
-import 'package:fqapp/services/reader_epub_document.dart';
 import 'package:fqapp/services/reader_preferences.dart';
 import 'package:fqapp/services/text_replacement_engine.dart';
 import 'package:fqapp/services/text_replacement_store.dart';
@@ -95,94 +94,6 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('1234 字'), findsNothing);
     });
-
-    testWidgets('窄屏大字号下 TXT 操作和书签导出菜单独立显示', (tester) async {
-      final store = await _style(AppThemeStyle.classic);
-      tester.platformDispatcher.textScaleFactorTestValue = 1.6;
-      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
-      await _launch<int>(
-        tester,
-        store,
-        ReaderDirectorySheet(
-          chapters: _volumes,
-          currentIndex: 0,
-          cachedIds: const {},
-          bookId: 'directory-txt',
-          aiStatuses: const [],
-          aiController: AiReadingController.instance,
-          preset: ReaderThemePreset.dark,
-          onResplitToc: () {},
-          canExportOriginalTxt: true,
-        ),
-        size: const Size(320, 700),
-        textScale: 1.6,
-      );
-      final menu = find.byTooltip('目录菜单');
-      await tester.tap(menu);
-      await tester.pumpAndSettle();
-      expect(find.text('TXT 目录规则与重切'), findsOneWidget);
-      expect(find.text('导出导入时原文'), findsOneWidget);
-      expect(find.text('导出书签 JSON'), findsNothing);
-      expect(tester.takeException(), isNull);
-      await tester.tapAt(const Offset(10, 20));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('书签'));
-      await tester.pumpAndSettle();
-      await tester.tap(menu);
-      await tester.pumpAndSettle();
-      expect(find.text('导出书签 JSON'), findsOneWidget);
-      expect(find.text('导出书签 Markdown'), findsOneWidget);
-      expect(find.text('目录反序'), findsNothing);
-      expect(find.text('导出导入时原文'), findsNothing);
-      expect(tester.takeException(), isNull);
-    });
-
-    testWidgets(
-      'publisher EPUB navigation expands and returns its fragment target',
-      (tester) async {
-        final store = await _style(AppThemeStyle.archive);
-        const navigation = [
-          ReaderEpubNavigationNode(
-            label: 'Part I',
-            sectionIndex: 0,
-            chapterId: 'c0',
-            fragment: 'part',
-            children: [
-              ReaderEpubNavigationNode(
-                label: 'Opening',
-                sectionIndex: 1,
-                chapterId: 'c1',
-                fragment: 'opening',
-                children: [],
-              ),
-            ],
-          ),
-        ];
-        ReaderEpubNavigationNode? selected;
-        await _launch<void>(
-          tester,
-          store,
-          _directory(
-            chapters: _volumes,
-            epubNavigation: navigation,
-            onEpubNavigationSelected: (entry) => selected = entry,
-          ),
-        );
-
-        await tester.tap(find.text('原书目录'));
-        await tester.pumpAndSettle();
-        expect(find.text('Part I'), findsOneWidget);
-        expect(find.text('Opening'), findsNothing);
-        await tester.tap(find.byTooltip('展开目录'));
-        await tester.pumpAndSettle();
-        expect(find.text('Opening'), findsOneWidget);
-        await tester.tap(find.text('Opening'));
-        expect(selected?.chapterId, 'c1');
-        expect(selected?.sectionIndex, 1);
-        expect(selected?.fragment, 'opening');
-        expect(tester.takeException(), isNull);
-      },
-    );
 
     testWidgets(
       'classic restores search/order/status/volume rows and AI/cache',
@@ -888,7 +799,6 @@ void main() {
             title: '查找替换回归',
             chapters: [Chapter(itemId: 'a', title: '甲章', volumeName: '')],
             startIndex: 0,
-            localOnly: true,
             chapterLoader: (_) async => source.toCacheText(),
             readerStore: MemoryReaderStore(),
             readerDevice: _Device(),
@@ -2067,8 +1977,6 @@ Widget _directory({
   List<AiChapterCheckStatus>? aiStatuses,
   int currentIndex = 0,
   ReaderThemePreset preset = ReaderThemePreset.light,
-  List<ReaderEpubNavigationNode> epubNavigation = const [],
-  ValueChanged<ReaderEpubNavigationNode>? onEpubNavigationSelected,
 }) => ReaderDirectorySheet(
   chapters: chapters,
   currentIndex: currentIndex,
@@ -2079,8 +1987,6 @@ Widget _directory({
       [_aiStatus('c1', AiChapterCheckState.checked, version: 'v1')],
   aiController: AiReadingController.instance,
   preset: preset,
-  epubNavigation: epubNavigation,
-  onEpubNavigationSelected: onEpubNavigationSelected,
 );
 
 /// Mounts the embedded sheet with a real text scale (the classic book panel
@@ -2430,7 +2336,7 @@ Future<void> _mountReader(
               bookId: 'classic-panels',
               title: '经典面板测试',
               author: BookAuthor(name: '测试作者', id: 'classic-panels-author'),
-              abstract: '用于经典阅读面板测试的本地书籍详情。',
+              abstract: '用于经典阅读面板测试的测试书详情。',
             ),
             chapters: [
               Chapter(itemId: 'c1', title: '第一章', volumeName: '正文'),

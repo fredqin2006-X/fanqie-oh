@@ -14,7 +14,6 @@ import 'package:fqapp/pages/reader_page.dart';
 import 'package:fqapp/services/chapter_cache_store.dart';
 import 'package:fqapp/services/drama_download_store.dart';
 import 'package:fqapp/services/library_store.dart';
-import 'package:fqapp/services/imported_book_store.dart';
 import 'package:fqapp/services/native_player.dart';
 import 'package:fqapp/services/ai_reading/ai_settings.dart';
 import 'package:fqapp/services/reader_ai_features.dart';
@@ -131,9 +130,6 @@ Future<void> _prepareReaderPortTestConfiguration() async {
       'Reader test path provider did not use its temporary root',
     );
   }
-  // ImportedBookStore also retains its initialization Future across readers.
-  // Create its temporary root in the real zone before a widget can load it.
-  await ImportedBookStore.instance.books();
   messenger.setMockMethodCallHandler(
     const MethodChannel('fqapp/reader-characters'),
     (call) async => call.method == 'loadMarks' ? <String, dynamic>{} : null,

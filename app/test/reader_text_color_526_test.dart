@@ -337,27 +337,6 @@ void main() {
     },
   );
 
-  test(
-    'reader_epub.js honors forceColor override for manual body text color',
-    () {
-      final js = File(
-        'android/app/src/main/assets/reader_epub.js',
-      ).readAsStringSync();
-      expect(
-        js,
-        contains(
-          "const overrideColor = off('color') || o.forceColor === true;",
-        ),
-      );
-      expect(
-        js,
-        contains("if (overrideColor) set(root, 'color', o.color || '#222');"),
-      );
-      expect(js, contains('else if (overrideColor)'));
-    },
-    skip: !File('android/app/src/main/assets/reader_epub.js').existsSync(),
-  );
-
   testWidgets('ReaderStyleColors renders without overflow on narrow screen', (
     tester,
   ) async {

@@ -48,7 +48,6 @@ void main() {
     expect(requestedId, item.id);
     expect(_reader(tester).bookId, readerId);
     expect(_reader(tester).shelfItem?.source, source);
-    expect(_reader(tester).localOnly, isFalse);
     expect(find.textContaining('第二章的正文'), findsWidgets);
     expect((await cache.savedCatalogue(readerId))!.chapters, hasLength(3));
     expect(await cache.savedCatalogue(item.id), isNull);

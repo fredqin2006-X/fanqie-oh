@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -15,7 +14,7 @@ import 'package:fqapp/services/shelf_view_store.dart';
 
 import 'support/fakes.dart';
 
-/// 书架分组：三 tab 共用归属、作者分类、移出保留归属、删本地书清归属、
+/// 书架分组：三 tab 共用归属、作者分类、移出保留归属、
 /// 分组未就绪只读。
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -132,46 +131,6 @@ void main() {
     await tester.pumpAndSettle();
     expect(ShelfStore.instance.records(), isEmpty);
     expect(ShelfGroupStore.instance.groupOfKey('book:a'), group);
-  });
-
-  testWidgets('删除本地导入书同时清理分组归属', (tester) async {
-    await tester.binding.setSurfaceSize(const Size(400, 800));
-    addTearDown(() => tester.binding.setSurfaceSize(null));
-    late String group;
-    await tester.runAsync(() async {
-      await ShelfStore.instance.add(_item('local_1_ab', title: '本地书'));
-      group = await ShelfGroupStore.instance.addGroup('想读');
-      await ShelfGroupStore.instance.assignKeys(['book:local_1_ab'], group);
-    });
-    await tester.pumpWidget(_app());
-    await tester.pumpAndSettle();
-
-    await tester.longPress(
-      find.byKey(const ValueKey('shelf-book-book:local_1_ab')),
-    );
-    await tester.pumpAndSettle();
-    await tester.runAsync(() async {
-      final removed = Completer<void>();
-      void onChanged() {
-        if (!removed.isCompleted) removed.complete();
-      }
-
-      final changes = ShelfGroupStore.instance.listenable;
-      changes.addListener(onChanged);
-      try {
-        await tester.tap(find.byKey(const Key('shelf-remove-action')));
-        // The assignment changes only after its Hive write and flush finish.
-        await removed.future;
-      } finally {
-        changes.removeListener(onChanged);
-      }
-    });
-    await tester.pumpAndSettle();
-    expect(ShelfStore.instance.records(), isEmpty);
-    expect(
-      ShelfGroupStore.instance.groupOfKey('book:local_1_ab'),
-      ShelfGroupStore.unfiled,
-    );
   });
 
   testWidgets('分组未就绪时分类弹层只读且不写回', (tester) async {

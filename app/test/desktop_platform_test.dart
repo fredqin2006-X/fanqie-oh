@@ -610,22 +610,6 @@ void main() {
     },
   );
 
-  test('Linux local text supports UTF-8 and UTF-16', () async {
-    expect(await decodeLinuxText(Uint8List.fromList([0xe4, 0xb8, 0xad])), '中');
-    expect(
-      await decodeLinuxText(Uint8List.fromList([0xff, 0xfe, 0x2d, 0x4e])),
-      '中',
-    );
-  });
-
-  test(
-    'Linux local text supports GB18030 through system iconv',
-    () async {
-      expect(await decodeLinuxText(Uint8List.fromList([0xd6, 0xd0])), '中');
-    },
-    skip: !Platform.isLinux,
-  );
-
   test(
     'Linux close waits for local initialization, flush and media shutdown before app exit',
     () async {
@@ -1267,23 +1251,6 @@ void main() {
     await expectLater(
       channel.invokeMethod<void>('saveBackup'),
       throwsA(isA<PlatformException>()),
-    );
-  });
-
-  test('TXT decoder preserves Unicode and UTF16 BOM', () {
-    expect(
-      decodeDesktopText(
-        Uint8List.fromList([0xef, 0xbb, 0xbf, 0xe4, 0xb8, 0xad]),
-      ),
-      '中',
-    );
-    expect(
-      decodeDesktopText(Uint8List.fromList([0xff, 0xfe, 0x2d, 0x4e])),
-      '中',
-    );
-    expect(
-      decodeDesktopText(Uint8List.fromList([0xfe, 0xff, 0x4e, 0x2d])),
-      '中',
     );
   });
 

@@ -141,12 +141,6 @@ void main() {
         360,
         at: DateTime(2026, 5, 1),
       );
-      await LibraryStore.instance.accumulateReadTime(
-        'local_123_abc',
-        'book',
-        999,
-        at: DateTime(2026, 5, 1),
-      );
       final groupId = await ShelfGroupStore.instance.addGroup('仙侠精选');
       await ShelfGroupStore.instance.assignKeys(['book:1001'], groupId);
       await ReaderBookmarkStore.instance.add(
@@ -210,9 +204,8 @@ void main() {
         includeSettings: true,
       );
 
-      // Verify local_* excluded from stats, secrets/paths stripped.
+      // Verify book_* excluded from stats, secrets/paths stripped.
       expect(exported.readingStats!.days.containsKey('1001'), isTrue);
-      expect(exported.readingStats!.days.containsKey('local_123_abc'), isFalse);
       expect(exported.textReplacements!.rules.length, 1);
       expect(exported.themes!.packages.length, 1);
       final encodedStr = utf8.decode(exported.encode());

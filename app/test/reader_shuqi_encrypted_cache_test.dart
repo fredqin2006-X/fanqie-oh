@@ -79,7 +79,6 @@ Future<ReaderFullSearchPanel> _mountSearch(
         cover: _cover,
         chapters: _chapters,
         startIndex: 0,
-        localOnly: true,
         chapterLoader: loader,
         chapterCache: cache,
         readerStore: MemoryReaderStore(),

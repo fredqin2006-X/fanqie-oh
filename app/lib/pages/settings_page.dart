@@ -52,7 +52,6 @@ import 'core_library_page.dart';
 import 'legado_source_manager_page.dart';
 import 'plugin_manager_page.dart';
 import 'api_service_page.dart';
-import 'lan_web_transfer_page.dart';
 import 'proxy_settings_page.dart';
 import 'boss_key_settings_page.dart';
 import 'playback_hotkey_settings_page.dart';
@@ -64,7 +63,6 @@ import 'settings_category_page.dart';
 import 'system_tts_settings_page.dart';
 import 'legado_http_tts_page.dart';
 import 'text_replacement_page.dart';
-import 'txt_toc_rules_page.dart';
 import '../l10n/app_localizations.dart';
 import '../services/app_locale_service.dart';
 import 'language_settings_page.dart';
@@ -255,7 +253,7 @@ class _SettingsPageState extends State<SettingsPage> {
         title: l10n.settingsReadingTitle,
         subtitle: '阅读器、正文替换与 AI 优化',
         group: SettingsCategoryGroup.experience,
-        keywords: const ['字体', '翻页', '排版', 'TXT', '目录', 'AI', '校对'],
+        keywords: const ['字体', '翻页', '排版', 'AI', '校对'],
         sections: [
           SettingsCategorySection(
             title: '阅读基础',
@@ -289,16 +287,6 @@ class _SettingsPageState extends State<SettingsPage> {
                   MaterialPageRoute(
                     builder: (_) => const TextReplacementPage(),
                   ),
-                ),
-              ),
-              SettingsItem(
-                icon: LucideIcons.list_tree,
-                title: '本地 TXT 目录规则',
-                subtitle: '分章正则表达式、自定义规则与 Legado 导入导出',
-                keywords: const ['TXT', '分章', '目录', '正则'],
-                onTap: (context, _) => Navigator.push(
-                  context,
-                  MaterialPageRoute(builder: (_) => const TxtTocRulesPage()),
                 ),
               ),
             ],
@@ -342,7 +330,7 @@ class _SettingsPageState extends State<SettingsPage> {
                   SettingsItem(
                     icon: CupertinoIcons.mic,
                     title: '系统朗读',
-                    subtitle: '选择 TTS 引擎与语速，支持本地书',
+                    subtitle: '选择 TTS 引擎与语速',
                     keywords: const ['TTS', '语音合成', '朗读引擎'],
                     onTap: (context, _) => Navigator.push(
                       context,
@@ -625,8 +613,8 @@ class _SettingsPageState extends State<SettingsPage> {
         icon: SettingsCategoryIcons.service,
         title: l10n.settingsNetworkTitle,
         subtitle: (isWindowsDesktop || isLinuxDesktop)
-            ? '线路与接口、代理设置、局域网传书'
-            : '线路与接口、局域网传书',
+            ? '线路与接口、代理设置'
+            : '线路与接口',
         group: SettingsCategoryGroup.dataAndExtensions,
         keywords: const [
           '网络设置',
@@ -637,7 +625,6 @@ class _SettingsPageState extends State<SettingsPage> {
           '线路',
           '切换',
           '域名',
-          '局域网传书',
           'Wi-Fi',
           '接口服务',
           '日志',
@@ -681,16 +668,6 @@ class _SettingsPageState extends State<SettingsPage> {
                     ),
                   ),
                 ),
-              SettingsItem(
-                icon: CupertinoIcons.wifi,
-                title: '局域网传书',
-                subtitle: '临时 Web 书架与 TXT / EPUB 导入',
-                keywords: const ['Wi-Fi', 'Web', '传书', 'TXT', 'EPUB'],
-                onTap: (context, _) => Navigator.push(
-                  context,
-                  MaterialPageRoute(builder: (_) => const LanWebTransferPage()),
-                ),
-              ),
             ],
           ),
         ],

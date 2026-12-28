@@ -115,7 +115,6 @@ class _MemoryUnderlines extends ReaderUnderlineStore {
 Widget _app(
   ReaderUnderlineStore store, {
   String? html,
-  bool localOnly = false,
   TextReplacementStore? replacementStore,
 }) => MaterialApp(
   home: ReaderPage(
@@ -123,7 +122,6 @@ Widget _app(
     title: '测试书籍',
     chapters: _chapters,
     startIndex: 0,
-    localOnly: localOnly,
     readerStore: MemoryReaderStore(),
     chapterCache: MemoryChapterCache(),
     chapterLoader: (_) async =>
@@ -935,25 +933,6 @@ void main() {
     expect(find.text('取消划线'), findsNothing);
     await tester.tapAt(const Offset(200, 60));
     await pumpReaderAndSettle(tester);
-    expect(tester.takeException(), isNull);
-  });
-
-  testWidgets('local-only paragraph actions offer 从本段听 via system TTS', (
-    tester,
-  ) async {
-    await tester.binding.setSurfaceSize(const Size(400, 800));
-    addTearDown(() => tester.binding.setSurfaceSize(null));
-    await pumpReaderWidget(tester, _app(_MemoryUnderlines(), localOnly: true));
-    await pumpReaderAndSettle(tester);
-
-    await _longPressParagraph(tester, 0);
-    expect(find.byKey(const ValueKey('reader-action-copy')), findsOneWidget);
-    expect(find.byKey(const ValueKey('reader-action-listen')), findsOneWidget);
-    expect(find.text('从本段听'), findsOneWidget);
-    expect(
-      find.byKey(const ValueKey('reader-action-underline')),
-      findsOneWidget,
-    );
     expect(tester.takeException(), isNull);
   });
 

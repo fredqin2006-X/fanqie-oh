@@ -110,7 +110,6 @@ void main() {
       expect(find.byType(ReaderPage), findsOneWidget);
       final reader = tester.widget<ReaderPage>(find.byType(ReaderPage));
       expect(reader.bookId, article.id);
-      expect(reader.localOnly, isTrue);
       expect(reader.shelfItem?.source, RssArticle.sourceId);
       expect(reader.readerStore, isNot(same(LibraryStore.instance)));
       expect(store.article(article.id)?.isRead, isTrue);

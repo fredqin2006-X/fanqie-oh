@@ -1276,7 +1276,7 @@ void main() {
     test(
       'local-only and source-qualified records survive fanqie application',
       () async {
-        final imported = item('local_100_abcd');
+        final imported = item('book_100_abcd');
         final shuqi = item('123', source: 'shuqi');
         await ShelfStore.instance.add(imported);
         await ShelfStore.instance.add(shuqi);
@@ -1297,7 +1297,7 @@ void main() {
 
         expect(
           ShelfStore.instance.records().map((record) => record.item.id).toSet(),
-          {'local_100_abcd', '123', 'cloud'},
+          {'book_100_abcd', '123', 'cloud'},
         );
         expect(
           WebDavSyncDocument.decode(

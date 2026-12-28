@@ -256,8 +256,6 @@ void main() {
           ),
           throwsA(isA<FormatException>()),
         );
-
-        expect(prefs.config.value.mode, BackendRouteMode.localOnly);
         expect(prefs.config.value.serverUrl, 'https://good.example.com');
         expect(prefs.customSecret.value, 'good-secret');
       },

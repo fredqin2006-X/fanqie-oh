@@ -1200,7 +1200,6 @@ void main() {
       MemoryChapterCache? chapterCache,
       Future<String> Function(Chapter)? chapterLoader,
       MemoryReaderStore? readerStore,
-      bool localOnly = false,
       bool? canRefreshChapter,
       String bookId = 'book',
       TextReplacementEngine? replacementEngine,
@@ -1215,7 +1214,6 @@ void main() {
             title: '测试书',
             chapters: chapters ?? _chapters,
             startIndex: 0,
-            localOnly: localOnly,
             canRefreshChapter: canRefreshChapter,
             replacementEngine: replacementEngine,
             readerStore: readerStore ?? MemoryReaderStore(),
@@ -1562,7 +1560,6 @@ void main() {
           tester,
           bookId: source,
           chapters: [_chapters.first],
-          localOnly: true,
           canRefreshChapter: true,
           ideasLoader: (_) async => ChapterIdeas.empty,
           chapterLoader: (_) async {

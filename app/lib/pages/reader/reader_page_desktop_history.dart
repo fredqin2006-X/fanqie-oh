@@ -25,7 +25,7 @@ extension _DesktopReaderHistory on _ReaderPageState {
     final chapter = joined == null ? _chapter : _chapters[joined.index];
     final scroll =
         joined?.scroll ??
-        (!_nativeEpub && !_paged && _scrollController.hasClients
+        (!_paged && _scrollController.hasClients
             ? _scrollController.offset
             : null);
     final display = scroll == null
@@ -144,7 +144,6 @@ extension _DesktopReaderHistory on _ReaderPageState {
       if (!current() || _chapter.itemId != target.chapter || _error != null) {
         return;
       }
-      if (_nativeEpub && !await _awaitEpubReady(target.chapter)) return;
       final layout = _chapterLayout;
       if (!current() || layout == null || !_progressReady) return;
       final offset = layout.displayOffsetForSource(target.offset);

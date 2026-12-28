@@ -10,7 +10,7 @@
 // - `NavalMotion`-style `NovelMotion` constants -> `WenkuMotion`
 //   (`wenku_theme.dart`).
 // - `AppTonalColors` -> `WenkuTonalColors` (`wenku_theme.dart`).
-// - `NovelCover`/`LegacyCover`/`LocalBookMedia` -> `ShelfCoverImage`
+// - `NovelCover`/`LegacyCover` -> `ShelfCoverImage`
 //   (`widgets/shelf/shelf_cover_image.dart`), backed by the single
 //   `PosterCache`.
 // - `LibraryReflowPart` wrappers are dropped: fqapp has no reflow scope (same

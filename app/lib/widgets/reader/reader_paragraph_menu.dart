@@ -2,7 +2,7 @@
 //   lib/reader_selection.dart -> _selectionAction / the glass selection bar
 //
 // fqapp keeps its paragraph/range geometry and existing listening/underline
-// actions. The source glass surface exposes local bookmarks and AI feedback;
+// actions. The source glass surface exposes bookmarks and AI feedback;
 // narrow viewports scroll the actions without changing the selection anchor.
 // Mechanical substitutions: shared Wenku8 controls replace upstream app_ui;
 // GlassOverlaySurface is the shared port and uses the reader's Theme.

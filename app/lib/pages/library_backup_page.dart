@@ -19,7 +19,6 @@ import '../models/library_backup.dart';
 import '../services/app_theme_style.dart';
 import '../services/library_backup_service.dart';
 import '../services/linux_platform.dart';
-import '../services/pending_local_marks_store.dart';
 import '../services/shelf_group_store.dart';
 import '../services/shelf_store.dart';
 import '../widgets/app_ui/app_ui_scope.dart';
@@ -32,7 +31,6 @@ import '../widgets/wenku/wenku_ui.dart';
 import 'ai_reading/settings/ai_settings_widgets.dart';
 import 'backup_snapshots_page.dart';
 import 'fanqie_history_import_page.dart';
-import 'local_marks_rebind_page.dart';
 import 'multi_device_sync_page.dart';
 import 'webdav_sync_page.dart';
 import '../services/sync/multi_device_sync_service.dart';
@@ -55,7 +53,6 @@ class _LibraryBackupPageState extends State<LibraryBackupPage> {
   /// card: the card's shell changes with the presentation and the list item is
   /// disposed once it scrolls out of view.
   bool _helpExpanded = false;
-  int _pendingLocalMarksBooks = 0;
   final _previewKey = GlobalKey();
   final _messageKey = GlobalKey();
 
@@ -67,27 +64,10 @@ class _LibraryBackupPageState extends State<LibraryBackupPage> {
   @override
   void initState() {
     super.initState();
-    PendingLocalMarksStore.instance.changes.addListener(
-      _refreshPendingLocalMarks,
-    );
-    unawaited(_refreshPendingLocalMarks());
-  }
-
-  Future<void> _refreshPendingLocalMarks() async {
-    try {
-      final count = await PendingLocalMarksStore.instance.count();
-      if (!mounted || count == _pendingLocalMarksBooks) return;
-      setState(() => _pendingLocalMarksBooks = count);
-    } catch (_) {
-      // Pending local marks are optional and must not disturb backup UI.
-    }
   }
 
   @override
   void dispose() {
-    PendingLocalMarksStore.instance.changes.removeListener(
-      _refreshPendingLocalMarks,
-    );
     _anchor.dispose();
     _scroll.dispose();
     super.dispose();
@@ -196,7 +176,6 @@ class _LibraryBackupPageState extends State<LibraryBackupPage> {
                   '${_service.lastAiExportNote == null ? '' : '\n${_service.lastAiExportNote}'}'
                   '${_service.lastReadingMarksExportNote == null ? '' : '\n${_service.lastReadingMarksExportNote}'}'
                   '${_service.lastExtrasExportNote == null ? '' : '\n${_service.lastExtrasExportNote}'}'
-                  '${backup.excludedLocalRecords > 0 ? '\n已排除 ${backup.excludedLocalRecords} 条本地书籍相关记录。' : ''}'
                   '${groupsReady ? '' : '\n本次备份不含书架分组。'}'
             : '已取消导出';
       });
@@ -279,7 +258,6 @@ class _LibraryBackupPageState extends State<LibraryBackupPage> {
             : '';
         final ai = _service.lastAiRestore;
         final marks = _service.lastReadingMarksRestore;
-        final pendingLocal = _service.lastPendingLocalMarksRestore;
         final statsAdded = _service.lastStatsRestore;
         final rulesAdded = _service.lastReplacementsRestore;
         final themesAdded = _service.lastThemesRestore;
@@ -299,7 +277,6 @@ class _LibraryBackupPageState extends State<LibraryBackupPage> {
             '${backup.shelf.length + backup.history.length - result.shelf - result.history} 条。'
             '${_service.lastAutoSnapshot == null ? '' : '\n已自动保存恢复前快照，可在「快照与回滚」一键撤销。'}'
             '${marks == null ? '' : '\n新增 ${marks.bookmarks} 个书签、${marks.underlines} 条划线。'}'
-            '${pendingLocal == null ? '' : '\n另有 ${pendingLocal.books} 本本地书的 ${pendingLocal.marks} 条标记待绑定，导入本地书后可在「本地书待绑定标记」绑定。'}'
             '${ai == null ? '' : '\n${ai.summary}'}';
       });
     }, restoring: true);
@@ -389,23 +366,6 @@ class _LibraryBackupPageState extends State<LibraryBackupPage> {
             enabled: enabled,
             onPressed: _pick,
           ),
-          if (_pendingLocalMarksBooks > 0)
-            SettingsActionRow(
-              key: const ValueKey('backup-local-marks-rebind'),
-              icon: CupertinoIcons.bookmark,
-              classicIcon: LucideIcons.bookmark,
-              title: '本地书待绑定标记',
-              subtitle: '$_pendingLocalMarksBooks 本本地书的书签或划线等待绑定',
-              enabled: enabled,
-              onPressed: () {
-                Navigator.push(
-                  context,
-                  MaterialPageRoute<void>(
-                    builder: (_) => const LocalMarksRebindPage(),
-                  ),
-                );
-              },
-            ),
         ],
       ),
       const SizedBox(height: 24),
@@ -529,21 +489,8 @@ class _LibraryBackupPageState extends State<LibraryBackupPage> {
                     const SizedBox(height: 8),
                     Text(
                       '预计新增 ${marks.bookmarks} 个书签、${marks.underlines} 条划线。'
-                      '已有位置会跳过。'
-                      '${preview.readingMarks?.hasLocalMarks == true ? '本地电子书的标记会暂存为待绑定，导入对应本地书后可重新绑定。' : ''}',
+                      '已有位置会跳过。',
                       style: muted.copyWith(fontSize: 12),
-                    ),
-                  ],
-                  if (preview.excludedLocalRecords > 0) ...[
-                    const SizedBox(height: 8),
-                    Text(
-                      '此备份不含 ${preview.excludedLocalRecords} 条本地书籍记录。',
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: classic
-                            ? palette.muted
-                            : scheme.onSurfaceVariant,
-                      ),
                     ),
                   ],
                   // Classic keeps the restore action in the fixed bottom bar,
@@ -622,7 +569,7 @@ class _LibraryBackupPageState extends State<LibraryBackupPage> {
                   '包含在线小说、听书、漫画、短剧和漫剧的收藏、已保存进度、'
                   '已看剧集、阅读统计、书架分组、书签和划线、文本替换规则、'
                   '外观主题与便携阅读设置。\n\n'
-                  '本地 TXT / EPUB 原文件、下载缓存、设备本地图片/字体路径、'
+                  '下载缓存、设备本地图片/字体路径、'
                   '账号凭据、WebDAV 密码与 API Key 不会写入备份文件。\n\n'
                   '恢复前会自动生成本地压缩快照，随时可在「恢复前快照与回滚」中一键撤销。',
                   style: muted.copyWith(fontSize: 13),

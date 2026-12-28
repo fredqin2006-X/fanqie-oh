@@ -48,7 +48,7 @@ void main() {
         '${style.name}, AI enabled=$enabled: AI stays visible and guards loading',
         (tester) async {
           final classic = style == AppThemeStyle.classic;
-          final bookId = 'local:ai-entry-${style.name}-$enabled';
+          final bookId = 'book:ai-entry-${style.name}-$enabled';
           final store = AppThemeStyleStore();
           final first = Completer<String>();
           final second = Completer<String>();
@@ -95,7 +95,6 @@ void main() {
                       title: 'AI 入口策略',
                       chapters: _chapters,
                       startIndex: 0,
-                      localOnly: true,
                       chapterLoader: (chapter) {
                         loads.add(chapter.itemId);
                         return chapter.itemId == 'a'

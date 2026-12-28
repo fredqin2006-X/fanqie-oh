@@ -6,7 +6,6 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/shelf_identity.dart';
 import '../models/shuqi_book.dart';
-import 'pending_local_marks_store.dart';
 import 'reader_bookmark_store.dart';
 import 'reader_underline_store.dart';
 import 'startup_failure.dart';
@@ -222,7 +221,6 @@ class LibraryStore implements ReaderStore {
     // Hive has a directory now, so optional boxes may be opened too.
     ReaderUnderlineStore.hiveReady = true;
     ReaderBookmarkStore.hiveReady = true;
-    PendingLocalMarksStore.hiveReady = true;
     await _migrateFromSp();
     // Copy typed legacy media before a novel can reuse its original key.
     // The originals remain available if a write fails or migration is retried.
@@ -415,10 +413,8 @@ class LibraryStore implements ReaderStore {
     for (final key in _histBox.keys) {
       final record = _historyRecord(_histBox.get(key), id: key.toString());
       if (record != null) {
-        final (source, _, contentId) = _historyIdentity(record);
-        if (source == ShelfIdentity.fanqie && !contentId.startsWith('local_')) {
-          oldKeys.add(key);
-        }
+        final (source, _, _) = _historyIdentity(record);
+        if (source == ShelfIdentity.fanqie) oldKeys.add(key);
       }
     }
     final writes = <String, dynamic>{};
@@ -439,15 +435,10 @@ class LibraryStore implements ReaderStore {
     _localHistoryCount = null;
     if (writes.isNotEmpty) await _histBox.putAll(writes);
     await _histBox.deleteAll(oldKeys.where((k) => !writes.containsKey(k)));
-    final watchedWrites = {
-      for (final e in watched.entries)
-        if (!e.key.startsWith('local_')) e.key: e.value,
-    };
+    final watchedWrites = {for (final e in watched.entries) e.key: e.value};
     if (watchedWrites.isNotEmpty) await _watchedBox.putAll(watchedWrites);
     await _watchedBox.deleteAll(
-      oldWatched.keys.where(
-        (k) => !k.startsWith('local_') && !watchedWrites.containsKey(k),
-      ),
+      oldWatched.keys.where((k) => !watchedWrites.containsKey(k)),
     );
     await _histBox.flush();
     await _watchedBox.flush();
@@ -471,9 +462,9 @@ class LibraryStore implements ReaderStore {
     ),
   );
 
-  /// Imports validated content IDs, keeping every existing local record.
-  /// Do not call addHistory here: its normal retention sweep would delete
-  /// local entries midway through restoring a larger backup.
+  /// Imports validated content IDs. Do not call addHistory here because its
+  /// normal retention sweep could run midway through restoring a larger
+  /// backup.
   Future<({int history, int episodes})> mergeBackup({
     required List<Map<String, dynamic>> history,
     required Map<String, Map<String, int>> watched,
@@ -535,7 +526,7 @@ class LibraryStore implements ReaderStore {
       var updatedDays = 0;
       for (final entry in days.entries) {
         final id = entry.key;
-        if (id.isEmpty || id.startsWith('local_')) continue;
+        if (id.isEmpty) continue;
         final current = _readTimeStorage(_readTimeBox.get(id));
         final saved = _readTimeRecord(current);
         var changed = false;

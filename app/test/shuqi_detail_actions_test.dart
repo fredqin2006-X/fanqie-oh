@@ -294,7 +294,6 @@ void main() {
         startIndex: 0,
         initialContent: ChapterContent.fromPlainText('开头'),
         cache: cache,
-        localOnly: true,
         textLoader: (_) async => throw StateError('should not fetch online'),
       );
       expect((await tts.load(1)).toCacheText(), contains('离线正文 c1'));
@@ -637,7 +636,6 @@ void main() {
       await tester.tap(_key('ai_proofread_open_reader'));
       await pumpReaderAndSettle(tester);
       final reader = tester.widget<ReaderPage>(find.byType(ReaderPage));
-      expect(reader.localOnly, isTrue);
       expect(reader.bookId, 'shuqi:42');
       expect(reader.chapters[reader.startIndex].itemId, 'c1');
       expect(

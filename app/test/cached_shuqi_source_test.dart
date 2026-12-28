@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:archive/archive.dart';
@@ -16,7 +17,6 @@ import 'package:fqapp/services/book_epub_export.dart';
 import 'package:fqapp/services/book_txt_export.dart';
 import 'package:fqapp/services/chapter_cache_store.dart';
 import 'package:fqapp/services/chapter_text_formatter.dart';
-import 'package:fqapp/services/imported_book_store.dart';
 import 'package:fqapp/services/shuqi_reader_source.dart';
 
 import 'support/app_ui_host.dart';
@@ -130,7 +130,7 @@ void main() {
   );
 
   testWidgets(
-    'EPUB export keeps Shuqi chapter requests on Shuqi and round-trips',
+    'EPUB export keeps Shuqi chapter requests on Shuqi',
     (tester) async {
       final cache = await _cache();
       final sink = _Sink();
@@ -177,16 +177,13 @@ void main() {
       expect(sink.fileNames, ['书旗缓存书.epub']);
       final archive = ZipDecoder().decodeBytes(sink.epubs.single, verify: true);
       expect(archive.first.name, 'mimetype');
-      final roundTrip = parseImportedBookBytes(
-        fileName: sink.fileNames.single,
-        bytes: sink.epubs.single,
-      );
-      expect(roundTrip.chapters.map((chapter) => chapter.title), [
-        '第一章',
-        '第二章',
-      ]);
-      expect(roundTrip.chapters.first.text, contains('书旗缓存正文'));
-      expect(roundTrip.chapters.last.text, contains('书旗远程正文'));
+      final chapterFiles = archive.files
+          .where((file) => file.name.startsWith('EPUB/text/'))
+          .map((file) => utf8.decode(file.content))
+          .toList();
+      expect(chapterFiles, hasLength(2));
+      expect(chapterFiles.any((text) => text.contains('书旗缓存正文')), isTrue);
+      expect(chapterFiles.any((text) => text.contains('书旗远程正文')), isTrue);
       expect(find.textContaining('已导出《书旗缓存书》2 章'), findsOneWidget);
     },
   );
@@ -263,7 +260,6 @@ void main() {
       final reader = tester.widget<ReaderPage>(find.byType(ReaderPage));
       expect(reader.bookId, 'shuqi:34078');
       expect(reader.startIndex, 0);
-      expect(reader.localOnly, isTrue);
       expect(reader.canRefreshChapter, isFalse);
       expect(reader.chapterCache, same(cache.memory));
       expect(reader.shelfItem!.id, '34078');

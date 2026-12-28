@@ -1,4 +1,3 @@
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
@@ -13,7 +12,6 @@ import 'package:fqapp/pages/library_page.dart';
 import 'package:fqapp/services/app_theme.dart';
 import 'package:fqapp/services/app_theme_style.dart';
 import 'package:fqapp/services/classic_shelf_layout.dart';
-import 'package:fqapp/services/imported_book_store.dart';
 import 'package:fqapp/services/library_store.dart';
 import 'package:fqapp/services/reader_underline_store.dart';
 import 'package:fqapp/services/secure_key_provider.dart';
@@ -319,36 +317,6 @@ void main() {
         groupNameOf: (key) => key == 'book:c' ? '玄幻组' : null,
       );
       expect(byGroup.map((r) => r.contentKey).toList(), ['book:c']);
-    },
-  );
-
-  test(
-    'ImportedBookStore.updateMetadata updates local book title, author, and cover',
-    () async {
-      final store = ImportedBookStore(
-        rootDirectoryProvider: () async => tempDir,
-      );
-      final imported = await store.importBytes(
-        fileName: 'demo.txt',
-        bytes: Uint8List.fromList(utf8.encode('第一章 初遇\n正文内容在这里。')),
-      );
-      final updated = await store.updateMetadata(
-        imported.id,
-        title: '重命名本地书',
-        author: '本地作者',
-        coverBytes: Uint8List.fromList([0xFF, 0xD8, 0xFF, 0xD9]),
-        coverExtension: 'jpg',
-      );
-      expect(updated, isNotNull);
-      expect(updated!.title, '重命名本地书');
-      expect(updated.author, '本地作者');
-      expect(updated.coverFile, 'cover.jpg');
-      expect(File(updated.coverPath!).existsSync(), isTrue);
-
-      final reloaded = await store.book(imported.id);
-      expect(reloaded!.title, '重命名本地书');
-      expect(reloaded.author, '本地作者');
-      expect(reloaded.coverFile, 'cover.jpg');
     },
   );
 

@@ -12,18 +12,6 @@ extension _ReaderPageNavigation on _ReaderPageState {
   double? get _chapterLocalFraction {
     if (_loading || !_progressReady || _chapterLayout == null) return null;
     if (_chapterPreviewFraction != null) return _chapterPreviewFraction;
-    if (_nativeEpub) {
-      final position = _epubPosition;
-      if (position == null) return null;
-      if (!_paged) {
-        return position.maxScroll <= 0
-            ? 0
-            : (position.scroll / position.maxScroll).clamp(0.0, 1.0);
-      }
-      return position.pageCount <= 1
-          ? 0
-          : position.pageIndex / (position.pageCount - 1);
-    }
     if (_paged) {
       final count = _chapterLayout!.pages.length;
       return count <= 1 ? 0 : (_pageIndex / (count - 1)).clamp(0.0, 1.0);
@@ -45,7 +33,7 @@ extension _ReaderPageNavigation on _ReaderPageState {
     if (_pagePreviewIndex != null) {
       return _pagePreviewIndex!.clamp(0, count - 1);
     }
-    if (_nativeEpub || _paged) {
+    if (_paged) {
       return _pageIndex.clamp(0, count - 1);
     }
     final layout = _chapterLayout;
@@ -92,19 +80,6 @@ extension _ReaderPageNavigation on _ReaderPageState {
     if (count <= 0) return null;
     final target = page.clamp(0, count - 1);
     final fraction = count <= 1 ? 0.0 : (target / (count - 1)).clamp(0.0, 1.0);
-    if (_nativeEpub) {
-      final command = _epubController.command('page', {
-        'index': target,
-        'animate': false,
-      });
-      unawaited(command);
-      _setState(() {
-        _pageIndex = target;
-        _pagePreviewIndex = target;
-        _chapterPreviewFraction = fraction;
-      });
-      return command;
-    }
     if (_paged) {
       if (layout.pages.isEmpty) return null;
       final clamped = target.clamp(0, layout.pages.length - 1);
@@ -142,15 +117,12 @@ extension _ReaderPageNavigation on _ReaderPageState {
     if (!_progressPreviewActive) _setChapterPreview(true);
     if (!_progressPreviewActive) return;
     final applied = _previewLoadGeneration == _loadGeneration;
-    Future<void>? epubCommand;
     if (applied) {
       final target = page.clamp(0, math.max(1, _readerPageCount ?? 1) - 1);
-      if (!(_nativeEpub && _pagePreviewIndex == target)) {
-        epubCommand = _applyChapterPage(target);
-      }
+      _applyChapterPage(target);
     }
-    final moved = applied && _paged && !_nativeEpub && _pageIndex != startPage;
-    _finishChapterPreview(recordEinkPageTurn: moved, epubCommand: epubCommand);
+    final moved = applied && _paged && _pageIndex != startPage;
+    _finishChapterPreview(recordEinkPageTurn: moved);
   }
 
   void _cancelChapterPagePreview() {
@@ -170,20 +142,13 @@ extension _ReaderPageNavigation on _ReaderPageState {
         _previewLoadGeneration = null;
       });
       if (!sameChapter) return;
-      if (_paged &&
-          !_nativeEpub &&
-          startPage != null &&
-          _pageIndex != startPage) {
+      if (_paged && startPage != null && _pageIndex != startPage) {
         _recordEinkPageTurn();
       }
-      if (!_nativeEpub) {
-        _captureScrollProgress(updateTextOffset: true);
-        _settleReadTime();
-        unawaited(_persistProgress());
-        unawaited(_maybeAiPrefetch());
-      } else {
-        unawaited(_persistProgress());
-      }
+      _captureScrollProgress(updateTextOffset: true);
+      _settleReadTime();
+      unawaited(_persistProgress());
+      unawaited(_maybeAiPrefetch());
     });
   }
 
@@ -228,15 +193,6 @@ extension _ReaderPageNavigation on _ReaderPageState {
     final layout = _chapterLayout;
     if (layout == null || _loading || !_progressReady) return null;
     final fraction = value.clamp(0.0, 1.0);
-    if (_nativeEpub) {
-      final command = _epubController.command('fraction', {
-        'fraction': fraction,
-        'animate': false,
-      });
-      unawaited(command);
-      _setState(() => _chapterPreviewFraction = fraction);
-      return command;
-    }
     if (_paged) {
       if (layout.pages.isEmpty) return null;
       final target = (fraction * (layout.pages.length - 1)).round();
@@ -268,54 +224,32 @@ extension _ReaderPageNavigation on _ReaderPageState {
     if (!_progressPreviewActive) return;
     final applied = _previewLoadGeneration == _loadGeneration;
     _pendingChapterPreview = null;
-    Future<void>? epubCommand;
     if (applied) {
-      epubCommand = _applyChapterFraction(value.clamp(0.0, 1.0));
+      _applyChapterFraction(value.clamp(0.0, 1.0));
     }
-    final moved = applied && _paged && !_nativeEpub && _pageIndex != startPage;
-    _finishChapterPreview(recordEinkPageTurn: moved, epubCommand: epubCommand);
+    final moved = applied && _paged && _pageIndex != startPage;
+    _finishChapterPreview(recordEinkPageTurn: moved);
   }
 
-  void _finishChapterPreview({
-    bool recordEinkPageTurn = false,
-    Future<void>? epubCommand,
-  }) {
+  void _finishChapterPreview({bool recordEinkPageTurn = false}) {
     if (!_progressPreviewActive) return;
     final generation = _previewLoadGeneration;
     final sameChapter = generation == _loadGeneration;
     final pending = _pendingChapterPreview;
     _pendingChapterPreview = null;
     if (mounted && pending != null && sameChapter) {
-      epubCommand ??= _applyChapterFraction(pending);
+      _applyChapterFraction(pending);
     }
     if (!mounted) return;
     if (sameChapter) _keepChapterEndAnchor = false;
-    final latchEpubFraction = _nativeEpub && sameChapter && epubCommand != null;
     _setState(() {
       _progressPreviewActive = false;
-      if (!latchEpubFraction) _chapterPreviewFraction = null;
+      _chapterPreviewFraction = null;
       _pagePreviewIndex = null;
       _pagePreviewStartPage = null;
       _previewLoadGeneration = null;
     });
     if (recordEinkPageTurn) _recordEinkPageTurn();
-    if (_nativeEpub) {
-      void settleEpub() {
-        if (!mounted || generation != _loadGeneration) return;
-        if (_chapterPreviewFraction != null && !_progressPreviewActive) {
-          _setState(() => _chapterPreviewFraction = null);
-        }
-        unawaited(_persistProgress());
-      }
-
-      if (epubCommand != null) {
-        unawaited(epubCommand.whenComplete(settleEpub));
-      } else {
-        WidgetsBinding.instance.addPostFrameCallback((_) => settleEpub());
-        WidgetsBinding.instance.ensureVisualUpdate();
-      }
-      return;
-    }
     // Joined scroll reports its actual chapter position after layout. Save that
     // position, not an old frame's cached value.
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -463,7 +397,6 @@ extension _ReaderPageNavigation on _ReaderPageState {
     // through source offsets would expand a hit inside a replacement to the
     // entire replacement, so retain its exact range while the text is stable.
     await WidgetsBinding.instance.endOfFrame;
-    if (_nativeEpub && !await _awaitEpubReady(chapterId)) return;
     if (!mounted ||
         _chapter.itemId != chapterId ||
         generation != _readerNavigationGeneration) {
@@ -635,7 +568,7 @@ extension _ReaderPageNavigation on _ReaderPageState {
   }
 
   Future<void> _shareBook() async {
-    if (widget.localOnly || _readerBookIsImported) return;
+    if (widget.localOnly) return;
     final outcome = await SharePlusLite.share(
       title: widget.title,
       text:
@@ -788,7 +721,6 @@ extension _ReaderPageNavigation on _ReaderPageState {
     // Chapter loading completes before the layout's restore callback. Wait for
     // that actual frame, otherwise its restore would overwrite the bookmark.
     await _awaitChapterLayoutReady();
-    if (_nativeEpub && !await _awaitEpubReady(mark.chapterId)) return;
     if (!mounted ||
         generation != _readerNavigationGeneration ||
         _chapter.itemId != mark.chapterId) {
@@ -816,10 +748,7 @@ extension _ReaderPageNavigation on _ReaderPageState {
     _takeOverListening();
     _closeSelectionBar(clearSelection: true);
     final start = offset.clamp(0, layout.textLength);
-    if (_nativeEpub) {
-      await _epubGoDisplayOffset(start);
-      if (!mounted || isCurrent?.call() == false) return;
-    } else if (_paged) {
+    if (_paged) {
       _pagedKey.currentState?.followPage(layout.pageForOffset(start));
     } else {
       _jumpScroll(joinedScroll ?? layout.scrollForTextOffset(start));
@@ -832,7 +761,7 @@ extension _ReaderPageNavigation on _ReaderPageState {
       // late paragraph bubbles can push this hit onto a different page.
       _textOffset = start;
       _keepChapterEndAnchor = false;
-      if (_paged && !_nativeEpub) _pageIndex = layout.pageForOffset(start);
+      if (_paged) _pageIndex = layout.pageForOffset(start);
       final stop = (end ?? start + 1).clamp(start, layout.textLength);
       _locationHighlight = stop > start
           ? ReaderTextSelection(start: start, end: stop)
@@ -859,10 +788,6 @@ extension _ReaderPageNavigation on _ReaderPageState {
   /// layouts) and its post-frame restore/ready callback has run. Navigation
   /// callers that land at an offset need the layout, not just the loaded text.
   Future<void> _awaitChapterLayoutReady() async {
-    if (_nativeEpub) {
-      await WidgetsBinding.instance.endOfFrame;
-      return;
-    }
     final deadline = DateTime.now().add(const Duration(seconds: 30));
     while (mounted) {
       if (_error != null) return;

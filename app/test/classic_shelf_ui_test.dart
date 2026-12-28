@@ -879,7 +879,7 @@ void main() {
       });
       setSingleChapterPrefs({
         'shelfLayout': 'shelfGrid',
-        'shelfSourceFilter': 'local',
+        'shelfSourceFilter': 'all',
         'shelfCategory': group,
       });
       await ShelfViewStore.instance.load();
@@ -919,7 +919,10 @@ void main() {
         'categories',
         'edit',
       ]) {
-        expect(find.byKey(Key('library-menu-$name')), findsOneWidget);
+        expect(
+          find.byKey(Key('library-menu-$name')),
+          name == 'importBook' ? findsNothing : findsOneWidget,
+        );
       }
       expect(tester.takeException(), isNull);
       await pumpReaderWidget(tester, const SizedBox.shrink());
@@ -1191,7 +1194,7 @@ void main() {
       await pumpReaderAndSettle(tester);
       await tester.runAsync(() async {
         await ShelfViewStore.instance.setCategoryOf(ShelfTabScope.shelf, group);
-        await ShelfViewStore.instance.setSource(ShelfSourceFilter.local);
+        await ShelfViewStore.instance.setSource(ShelfSourceFilter.cached);
       });
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 350));

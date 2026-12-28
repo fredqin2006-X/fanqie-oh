@@ -1,20 +1,15 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
-import 'dart:isolate';
 import 'dart:math';
 
 import 'package:archive/archive.dart';
-import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:xml/xml.dart';
 
 import '../models/media_item.dart';
 import 'chapter_text_formatter.dart';
-import 'imported_book_store.dart';
 import 'platform_channel.dart';
-import 'reader_epub_document.dart';
 import 'book_txt_export.dart'
     show
         ExportChapterFailure,
@@ -121,8 +116,7 @@ class BookEpubExportState {
 }
 
 /// Builds one EPUB from the selected source's fresh directory and chapter
-/// loader. The caller owns source routing; this class never substitutes a
-/// local-book ID for an online ID or selects a different provider on failure.
+/// loader. The caller owns source routing and selects the online source.
 /// Missing chapters are omitted and counted. Nothing reaches the save sink
 /// until a complete, validated ZIP has been built in memory.
 class BookEpubExport extends ValueNotifier<BookEpubExportState> {
@@ -143,7 +137,6 @@ class BookEpubExport extends ValueNotifier<BookEpubExportState> {
     String author = '',
     required Future<List<Chapter>> Function(String bookId) directoryLoader,
     required Future<String> Function(Chapter chapter) chapterLoader,
-    Map<String, Uint8List> sourceResources = const {},
     Uint8List? coverBytes,
     String? coverExtension,
     Future<Uint8List?> Function(String chapterId, String url)? imageLoader,
@@ -286,7 +279,6 @@ class BookEpubExport extends ValueNotifier<BookEpubExportState> {
         title: title,
         author: author,
         chapters: exported,
-        sourceResources: sourceResources,
         coverBytes: coverBytes,
         coverExtension: coverExtension,
         imageLoader: imageLoader,
@@ -398,33 +390,13 @@ class EpubExportChapter {
   final String body;
 }
 
-@immutable
-class ImportedBookEpubSource {
-  const ImportedBookEpubSource({
-    required this.book,
-    required this.chapters,
-    required this.chapterBodies,
-    required this.resources,
-    required this.coverBytes,
-    required this.coverExtension,
-  });
-
-  final ImportedBook book;
-  final List<Chapter> chapters;
-  final Map<String, String> chapterBodies;
-  final Map<String, Uint8List> resources;
-  final Uint8List? coverBytes;
-  final String? coverExtension;
-}
-
 /// Creates and validates an EPUB 3 package with a stored-first mimetype,
 /// EPUB2-compatible NCX, EPUB3 XHTML navigation, OPF manifest/spine, chapters,
-/// optional cover and locally available chapter images.
+/// optional cover and available chapter images.
 Future<Uint8List> buildEpubArchive({
   required String title,
   required String author,
   required List<EpubExportChapter> chapters,
-  Map<String, Uint8List> sourceResources = const {},
   Uint8List? coverBytes,
   String? coverExtension,
   Future<Uint8List?> Function(String chapterId, String url)? imageLoader,
@@ -493,8 +465,8 @@ Future<Uint8List> buildEpubArchive({
           }
           var href = imageHrefBySource[sourceKey];
           if (href == null) {
-            Uint8List? bytes = _localImageBytes(url, sourceResources);
-            if (bytes == null && imageLoader != null) {
+            Uint8List? bytes;
+            if (imageLoader != null) {
               try {
                 bytes = await imageLoader(
                   chapter.id,
@@ -677,44 +649,11 @@ void _validateEpubArchive(Uint8List bytes, {required int expectedChapters}) {
   }
 }
 
-Uint8List? _localImageBytes(String url, Map<String, Uint8List> resources) {
-  final uri = Uri.tryParse(url);
-  if (uri == null ||
-      uri.scheme != 'epub-resource' ||
-      uri.hasAuthority ||
-      uri.hasQuery ||
-      uri.hasFragment ||
-      !uri.path.startsWith('/')) {
-    return null;
-  }
-  try {
-    final path = Uri.decodeComponent(uri.path.substring(1));
-    if (!isReaderEpubResourcePath(path)) return null;
-    return resources[path];
-  } on FormatException {
-    return null;
-  }
-}
-
 String? _imageSourceKey(String raw) {
   final uri = Uri.tryParse(raw);
   if (uri == null) return null;
-  if (uri.scheme == 'epub-resource' && !uri.hasAuthority) {
-    final path = _localResourcePath(uri);
-    return path == null ? null : 'resource:$path';
-  }
   if (uri.scheme == 'http' || uri.scheme == 'https') return 'url:$raw';
   return null;
-}
-
-String? _localResourcePath(Uri uri) {
-  if (!uri.path.startsWith('/') || uri.hasQuery || uri.hasFragment) return null;
-  try {
-    final path = Uri.decodeComponent(uri.path.substring(1));
-    return isReaderEpubResourcePath(path) ? path : null;
-  } on FormatException {
-    return null;
-  }
 }
 
 String? _sniffImageExtension(Uint8List bytes) =>
@@ -841,111 +780,3 @@ th, td { border: 1px solid #888; padding: .25em .4em; }
 figure { margin: 1em 0; text-align: center; }
 img { height: auto; max-width: 100%; }
 ''';
-
-/// Reads the real imported-book chapter files and retained EPUB publication.
-/// This path is intentionally local-only: online books are exported by the
-/// cache-page loader, preserving their source routing and cache semantics.
-Future<ImportedBookEpubSource?> loadImportedBookEpubSource(
-  ImportedBookStore store,
-  String bookId,
-) async {
-  final book = await store.book(bookId);
-  if (book == null || (book.format != 'epub' && book.format != 'txt')) {
-    return null;
-  }
-
-  List<String>? sourceChapterBodies;
-  List<int>? sourceSpineOrder;
-  Map<String, Uint8List> sourceResources = const {};
-  if (book.format == 'epub') {
-    final sourcePath = '${book.directory}${Platform.pathSeparator}source.epub';
-    // The imported directory already contains source.epub. Avoid preparing or
-    // mutating the reader's derived publication cache during export.
-    try {
-      final sourceFile = File(sourcePath);
-      if (await sourceFile.exists()) {
-        final sourceBytes = await sourceFile.readAsBytes();
-        if (book.sourceSha256 != null &&
-                sha256.convert(sourceBytes).toString() != book.sourceSha256 ||
-            book.sourceByteLength != null &&
-                sourceBytes.length != book.sourceByteLength) {
-          throw const FormatException('保留的 EPUB 原书文档与导入记录不匹配');
-        }
-        final sourceData = await Isolate.run<Map<String, Object?>>(() {
-          final parsed = parseImportedBookBytes(
-            fileName: 'source.epub',
-            bytes: sourceBytes,
-          );
-          return {
-            'chapters': [for (final chapter in parsed.chapters) chapter.text],
-            'spine': [
-              for (final section in parsed.epub!.sections) section.spineIndex,
-            ],
-            'resources': parsed.epub?.resources ?? const <String, Uint8List>{},
-          };
-        });
-        sourceChapterBodies = (sourceData['chapters'] as List).cast<String>();
-        final order = (sourceData['spine'] as List).cast<int>()..sort();
-        if (order.length == book.chapters.length &&
-            order.toSet().length == order.length &&
-            order.every(
-              (index) => index >= 0 && index < book.chapters.length,
-            ) &&
-            sourceChapterBodies.length == book.chapters.length) {
-          sourceSpineOrder = order;
-        } else {
-          sourceChapterBodies = null;
-        }
-        sourceResources = (sourceData['resources'] as Map)
-            .cast<String, Uint8List>();
-      }
-    } catch (_) {
-      // The preserved chapter files remain an independent readable source.
-    }
-  }
-
-  final result = <Chapter>[];
-  final chapterBodies = <String, String>{};
-  final order =
-      sourceSpineOrder ??
-      List<int>.generate(book.chapters.length, (index) => index);
-  for (final index in order) {
-    final chapter = book.chapters[index];
-    try {
-      chapterBodies[chapter.itemId] = await store.chapterText(
-        bookId,
-        chapter.itemId,
-      );
-      result.add(chapter);
-    } catch (_) {
-      if (sourceChapterBodies != null && index < sourceChapterBodies.length) {
-        chapterBodies[chapter.itemId] = sourceChapterBodies[index];
-        result.add(chapter);
-      }
-    }
-  }
-  if (result.isEmpty) return null;
-
-  Uint8List? coverBytes;
-  String? coverExtension;
-  final coverPath = book.coverPath;
-  if (coverPath != null) {
-    try {
-      final coverFile = File(coverPath);
-      if (await coverFile.exists()) {
-        coverBytes = await coverFile.readAsBytes();
-        coverExtension = coverFile.path.split('.').last.toLowerCase();
-      }
-    } catch (_) {
-      coverBytes = null;
-    }
-  }
-  return ImportedBookEpubSource(
-    book: book,
-    chapters: result,
-    chapterBodies: Map.unmodifiable(chapterBodies),
-    resources: sourceResources,
-    coverBytes: coverBytes,
-    coverExtension: coverExtension,
-  );
-}

@@ -524,9 +524,8 @@ void main() {
     },
   );
 
-  for (final local in [false, true]) {
-    testWidgets(
-      '未配置 HTTP 规则时保留系统朗读偏好 (localOnly=$local)',
+  testWidgets(
+      '未配置 HTTP 规则时保留系统朗读偏好',
       (tester) async {
         await _size(tester, const Size(390, 800));
         final prefs = AudioPreferences.instance;
@@ -540,7 +539,7 @@ void main() {
         rules.resetForTest();
         await rules.load();
         expect(rules.selectedRule, isNull);
-        await pumpReaderWidget(tester, _app(_reader(localOnly: local)));
+        await pumpReaderWidget(tester, _app(_reader()));
         await pumpReaderAndSettle(tester);
         await _openListeningSettings(tester);
         await tester.tap(find.text('HTTP 朗读'));
@@ -552,7 +551,6 @@ void main() {
       },
       variant: TargetPlatformVariant({TargetPlatform.android}),
     );
-  }
 
   testWidgets(
     'Android can reselect smart audio after choosing system TTS',
@@ -600,24 +598,6 @@ void main() {
       await tester.tap(find.byTooltip('关闭'));
       await pumpReaderAndSettle(tester);
       expect(preferences.listenEngine.value, ListenEngine.http);
-      await tester.pumpWidget(const SizedBox.shrink());
-    },
-    variant: TargetPlatformVariant({TargetPlatform.android}),
-  );
-
-  testWidgets(
-    'Android local books only offer system and HTTP narration',
-    (tester) async {
-      await _size(tester, const Size(390, 800));
-      await pumpReaderWidget(tester, _app(_reader(localOnly: true)));
-      await pumpReaderAndSettle(tester);
-      await _openListeningSettings(tester);
-      expect(find.text('系统朗读'), findsOneWidget);
-      expect(find.text('HTTP 朗读'), findsOneWidget);
-      expect(find.text('智能朗读'), findsNothing);
-      expect(find.text('从本页播放'), findsNothing);
-      await tester.tap(find.byTooltip('关闭'));
-      await pumpReaderAndSettle(tester);
       await tester.pumpWidget(const SizedBox.shrink());
     },
     variant: TargetPlatformVariant({TargetPlatform.android}),
@@ -706,7 +686,7 @@ void main() {
     'Windows 悬停打开听书菜单后可取消和选择，底栏恢复自动隐藏',
     (tester) async {
       await _size(tester, const Size(390, 800));
-      await pumpReaderWidget(tester, _app(_reader(localOnly: true)));
+      await pumpReaderWidget(tester, _app(_reader()));
       await pumpReaderAndSettle(tester);
       final button = find.byKey(const ValueKey('desktop-reader-listen-more'));
       final mouse = await tester.createGesture(
@@ -743,39 +723,6 @@ void main() {
           cancel ? findsNothing : findsOneWidget,
         );
       }
-      await tester.pumpWidget(const SizedBox.shrink());
-    },
-    variant: TargetPlatformVariant({TargetPlatform.windows}),
-  );
-
-  testWidgets(
-    'Windows local books hide system-only listening entries',
-    (tester) async {
-      await _size(tester, const Size(390, 800));
-      await pumpReaderWidget(tester, _app(_reader(localOnly: true)));
-      await pumpReaderAndSettle(tester);
-      await _openMenu(tester);
-      expect(
-        find.byKey(const ValueKey('desktop-reader-listen')),
-        findsOneWidget,
-      );
-      expect(
-        tester
-            .getSemantics(find.byKey(const ValueKey('desktop-reader-listen')))
-            .getSemanticsData()
-            .hasAction(SemanticsAction.tap),
-        isFalse,
-      );
-      await tester.tap(
-        find.byKey(const ValueKey('desktop-reader-listen-more')),
-      );
-      await pumpReaderAndSettle(tester);
-      await tester.tap(find.text('听书方式'));
-      await pumpReaderAndSettle(tester);
-      expect(find.text('使用自定义在线朗读规则'), findsOneWidget);
-      expect(find.text('使用作品自带音频'), findsNothing);
-      expect(find.text('系统朗读'), findsNothing);
-      expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox.shrink());
     },
     variant: TargetPlatformVariant({TargetPlatform.windows}),
@@ -833,13 +780,11 @@ final _chapters = [
 ReaderPage _reader({
   MemoryReaderStore? store,
   _Device? device,
-  bool localOnly = false,
 }) => ReaderPage(
   bookId: 'interface-test',
   title: '山川来信',
   chapters: _chapters,
   startIndex: 0,
-  localOnly: localOnly,
   readerDevice: device ?? _Device(),
   readerStore: store ?? MemoryReaderStore(),
   chapterCache: MemoryChapterCache(),

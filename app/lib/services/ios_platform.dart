@@ -60,11 +60,10 @@ class IosPlatform {
           // reader/player 双投票是唯一的所有权来源,谁都不许单方面关掉对方
           // 要的常亮(见 _setAwake)。
           return DesktopPlatform.instance.invoke(channel, method, arguments);
-        // 文件通路(备份、本地书籍、TXT/日志导出、番茄分卷)与阅读器设备
-        // 状态复用桌面实现:`_save` 在 iOS 上换成系统分享面板,pickBook 与
-        // openBackup 换成语义等价的 UTI(见 desktop_platform.dart)。
+        // 备份、TXT/日志导出、番茄分卷与阅读器设备状态复用桌面实现。
+        // `_save` 在 iOS 上换成系统分享面板，`openBackup` 换成语义等价的
+        // UTI（见 desktop_platform.dart）。
         case 'fqapp/library_backup':
-        case 'fqapp/local_books':
         case 'fqapp/downloads':
         case 'fqapp/reader':
           return DesktopPlatform.instance.invoke(channel, method, arguments);

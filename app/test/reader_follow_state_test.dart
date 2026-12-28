@@ -444,7 +444,6 @@ Widget _app({ReaderStore? store}) => MaterialApp(
     title: '山川来信',
     chapters: _chapters,
     startIndex: 0,
-    localOnly: true,
     readerStore: store ?? MemoryReaderStore(),
     chapterCache: MemoryChapterCache(),
     chapterLoader: (chapter) async => _text(chapter),

@@ -29,7 +29,6 @@ void main() {
   group('unit and verb helpers', () {
     test('maps units and verbs per channel', () {
       expect(progressUnitFor('book'), '章');
-      expect(progressUnitFor('book', isPdf: true), '页');
       expect(progressUnitFor('audio'), '章');
       expect(progressUnitFor('manga'), '话');
       expect(progressUnitFor('video'), '集');
@@ -330,21 +329,6 @@ void main() {
       },
     );
 
-    test('local PDF uses 页 unit and finishes on last page', () {
-      final snap = computeReadingProgress(
-        kind: 'book',
-        history: {
-          'chapterId': 'local_pdf:page:9',
-          'episode': 9,
-          'chapterCount': 10,
-          'progress': 1.0,
-        },
-      );
-      expect(snap.isPdf, isTrue);
-      expect(snap.unit, '页');
-      expect(snap.finished, isTrue);
-      expect(snap.percent, 100);
-    });
   });
 
   group('bookshelf & detail parity across all 5 channels', () {

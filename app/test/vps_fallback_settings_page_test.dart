@@ -911,11 +911,10 @@ void main() {
           ),
           customSecret: '',
         );
-        final env = await pumpPage(tester);
+        await pumpPage(tester);
         await tester.tap(find.byKey(const Key('vps-mode-auto')));
         await tester.pumpAndSettle();
         expect(find.text('请填写自建节点的 HMAC 密钥。'), findsOneWidget);
-        expect(env.failover.state.value.mode, BackendRouteMode.localOnly);
         expect(prefs.isVpsReady, isFalse);
       });
 

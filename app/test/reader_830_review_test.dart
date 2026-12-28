@@ -11,7 +11,6 @@ import 'package:fqapp/services/chapter_text_formatter.dart';
 import 'package:fqapp/services/reader_bookmark_store.dart';
 import 'package:fqapp/services/reader_characters.dart';
 import 'package:fqapp/services/reader_device.dart';
-import 'package:fqapp/services/reader_epub_projection.dart';
 import 'package:fqapp/services/reader_highlight_rules.dart';
 import 'package:fqapp/services/reader_preferences.dart';
 import 'package:fqapp/services/reader_underline_store.dart';
@@ -413,28 +412,6 @@ Future<void> _deleteRule(WidgetTester tester, String id) async {
 }
 
 void main() {
-  test(
-    'background EPUB parsing preserves sanitized nodes and source offsets',
-    () async {
-      final source =
-          '<html><body><!--${'x' * 34000}--><script>ignored()</script><p>第一段正文。</p><p>第二段正文。</p></body></html>';
-      final layout = _layout(const ReaderPreferences());
-      final expected = ReaderEpubProjection.build(
-        html: source,
-        layout: layout,
-        sectionPath: 'chapter.xhtml',
-      );
-      final actual = await ReaderEpubProjection.prepare(
-        html: source,
-        layout: layout,
-        sectionPath: 'chapter.xhtml',
-      );
-      expect(actual.html, expected.html);
-      expect(actual.html, isNot(contains('ignored()')));
-      expect(actual.toJson(), expected.toJson());
-    },
-  );
-
   TestWidgetsFlutterBinding.ensureInitialized();
   tearDownAll(disposeReaderPortTestConfiguration);
 

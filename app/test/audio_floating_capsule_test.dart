@@ -313,11 +313,10 @@ void main() {
       await AudioPlaybackScope.startSystemTts(
         app.navigator.currentContext!,
         SystemTtsBook(
-          bookId: 'local:http',
-          title: 'Local book',
+          bookId: 'book:http',
+          title: 'Test book',
           chapters: [Chapter(itemId: 'c1', title: 'Chapter', volumeName: '')],
           startIndex: 0,
-          localOnly: true,
           initialContent: ChapterContent.fromPlainText('A sentence to speak.'),
           historyStore: app.store,
         ),
@@ -343,7 +342,7 @@ void main() {
       expect(ListeningSession.instance.playing, isFalse);
       await AudioPlaybackScope.stopSystemTtsForBook(
         app.navigator.currentContext!,
-        'local:http',
+        'book:http',
       );
       // NativePlayer retains retired IDs for 30 seconds to ignore late events.
       await tester.pump(const Duration(seconds: 31));
@@ -376,18 +375,17 @@ void main() {
     await AudioPlaybackScope.startSystemTts(
       app.navigator.currentContext!,
       SystemTtsBook(
-        bookId: 'local:book',
-        title: 'Local book',
+        bookId: 'book:book',
+        title: 'Test book',
         chapters: [Chapter(itemId: 'c1', title: 'Chapter', volumeName: '')],
         startIndex: 0,
-        localOnly: true,
         initialContent: ChapterContent.fromPlainText('A sentence to speak.'),
       ),
     );
     await _flush(tester);
     // Officially TTS is an ordinary session: no separate bottom bar.
     expect(find.byKey(toggle), findsOneWidget);
-    expect(find.text('Local book'), findsNothing);
+    expect(find.text('Test book'), findsNothing);
 
     calls.clear();
     await tester.tap(find.byKey(toggle));

@@ -23,17 +23,11 @@ const double _kThresholdEpsilon = 1e-9;
 bool isUnitScopedProgressKind(String kind) =>
     kind == 'video' || kind == 'manju' || kind == 'audio';
 
-/// Detects local PDF history entries written by `PdfReaderPage`.
-bool isPdfHistory(Map<String, dynamic>? history) {
-  final chapterId = history?['chapterId']?.toString() ?? '';
-  return chapterId.contains(':page:');
-}
-
-/// Unit noun for a media kind: 集 / 话 / 页 / 章.
-String progressUnitFor(String kind, {bool isPdf = false}) => switch (kind) {
+/// Unit noun for a media kind: 集 / 话 / 章.
+String progressUnitFor(String kind) => switch (kind) {
   'video' || 'manju' => '集',
   'manga' => '话',
-  _ => isPdf ? '页' : '章',
+  _ => '章',
 };
 
 /// Past-participle verb for progress summaries: 已看 / 已听 / 已读.
@@ -73,7 +67,7 @@ String lastActionLabelFor(String kind) => switch (kind) {
 
 final RegExp _purePositiveInt = RegExp(r'^[0-9]+$');
 final RegExp _explicitTotalPattern = RegExp(
-  r'^(?:(?:已?完结|连载中?)\s*[·\s]*)?(?:全|共|更新至)\s*([0-9]+)\s*[集章话页]$',
+  r'^(?:(?:已?完结|连载中?)\s*[·\s]*)?(?:全|共|更新至)\s*([0-9]+)\s*[集章话]$',
 );
 final RegExp _bareUnitCountPattern = RegExp(r'^([0-9]+)\s*[集话]$');
 
@@ -108,7 +102,6 @@ class ReadingProgressSnapshot {
     required this.wholeFraction,
     required this.percent,
     required this.finished,
-    required this.isPdf,
   });
 
   final String kind;
@@ -131,9 +124,7 @@ class ReadingProgressSnapshot {
   /// within-unit progress `>= 0.95`).
   final bool finished;
 
-  final bool isPdf;
-
-  String get unit => progressUnitFor(kind, isPdf: isPdf);
+  String get unit => progressUnitFor(kind);
   String get verb => progressVerbFor(kind);
   String get finishedLabel => finishedLabelFor(kind);
 }
@@ -146,9 +137,7 @@ ReadingProgressSnapshot computeReadingProgress({
   int? episodeOverride,
   int? totalUnits,
   int? fallbackEpTotal,
-  bool? isPdf,
 }) {
-  final pdf = isPdf ?? isPdfHistory(history);
   final savedEpisode = _episodeOf(history);
   final episode = episodeOverride ?? savedEpisode;
   final savedTotal = _chapterCountOf(history);
@@ -194,7 +183,6 @@ ReadingProgressSnapshot computeReadingProgress({
         wholeFraction: 1.0,
         percent: 100,
         finished: true,
-        isPdf: pdf,
       );
     }
     final rawWhole = ((clampedIndex + (intra ?? 0.0)) / total).clamp(0.0, 1.0);
@@ -207,7 +195,6 @@ ReadingProgressSnapshot computeReadingProgress({
       wholeFraction: wholeFraction,
       percent: percent,
       finished: false,
-      isPdf: pdf,
     );
   }
 
@@ -221,7 +208,6 @@ ReadingProgressSnapshot computeReadingProgress({
       wholeFraction: null,
       percent: null,
       finished: false,
-      isPdf: pdf,
     );
   }
 
@@ -233,7 +219,6 @@ ReadingProgressSnapshot computeReadingProgress({
       wholeFraction: null,
       percent: null,
       finished: false,
-      isPdf: pdf,
     );
   }
 
@@ -249,7 +234,6 @@ ReadingProgressSnapshot computeReadingProgress({
     wholeFraction: wholeFraction,
     percent: percent,
     finished: finished,
-    isPdf: pdf,
   );
 }
 

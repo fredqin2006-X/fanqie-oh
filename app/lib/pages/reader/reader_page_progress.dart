@@ -27,23 +27,6 @@ extension _ReaderPageProgress on _ReaderPageState {
             : _fontFamily ?? Theme.of(context).textTheme.bodyLarge?.fontFamily,
       );
 
-  /// Native EPUB uses the existing layout only as a source/display mapping.
-  /// Visual typography is applied live by the WebView runtime, so changing
-  /// font size, fonts, spacing, colors or theme must not measure the chapter
-  /// again or rebuild its projection.
-  ReaderChapterLayout _prepareNativeEpubLayout(BoxConstraints constraints) {
-    final existing = _chapterLayout;
-    if (existing != null &&
-        _layoutIdeasRevision == _ideasRevision &&
-        _layoutUnderlineRevision == _underlineRevision &&
-        _layoutBubblesVisible == _preferences.showParagraphBubbles &&
-        _layoutSceneRevision == _readerSceneRevision &&
-        _layoutDisplayRevision == _aiRevision) {
-      return existing;
-    }
-    return _prepareLayout(constraints, allowSliced: false)!;
-  }
-
   bool _layoutRulesMatchStores(ReaderChapterLayout layout) =>
       layout.highlightRuleRevision ==
           ReaderHighlightRuleStore.instance.revision &&
@@ -206,7 +189,6 @@ extension _ReaderPageProgress on _ReaderPageState {
           !identical(layout, _chapterLayout)) {
         return;
       }
-      if (_nativeEpub) return;
       if (!_paged && !joinedAnchor) {
         if (!_scrollController.hasClients) return;
         _jumpScroll(restored.scroll);
@@ -242,7 +224,6 @@ extension _ReaderPageProgress on _ReaderPageState {
     ReaderLayoutSpec spec,
     bool bubblesVisible,
   ) {
-    if (_nativeEpub) return;
     final key = _preparedLayoutKey(_chapter, spec, bubblesVisible);
     _preparedLayouts.remove(key);
     _preparedLayouts[key] = _PreparedChapterLayout(
@@ -362,7 +343,6 @@ extension _ReaderPageProgress on _ReaderPageState {
   }
 
   void _captureScrollProgress({bool updateTextOffset = false}) {
-    if (_nativeEpub) return;
     // A held layout from another page mode keeps the previous anchor; its
     // scroll offset belongs to the new mode and must not replace it.
     if (_layoutInTransition) return;
@@ -387,10 +367,6 @@ extension _ReaderPageProgress on _ReaderPageState {
   }
 
   void _onPageChanged(int page) {
-    if (_nativeEpub) {
-      unawaited(_epubController.command('page', {'index': page}));
-      return;
-    }
     // Layout restoration and explicit location jumps also report a page. They
     // already own the exact text anchor; only a real page change replaces it.
     if (!_progressReady ||
@@ -555,8 +531,7 @@ extension _ReaderPageProgress on _ReaderPageState {
   /// Captures the page on screen so a chapter boundary can animate. Returns
   /// null when paging is off or the reader is set to turn without animation.
   ReaderChapterTurn? _captureChapterTurn(int direction) {
-    if (_nativeEpub ||
-        !_paged ||
+    if (!_paged ||
         _autoReadCommitting ||
         einkModeNotifier.value ||
         (_preferences.pageTurnStyle.usesPageShader &&
@@ -725,7 +700,7 @@ extension _ReaderPageProgress on _ReaderPageState {
     final contentId = shuqiId ?? item?.id ?? widget.bookId;
     final isLastChapter = _chapters.isNotEmpty && index >= _chapters.length - 1;
     final onPagedLastPage =
-        (_paged || _nativeEpub) &&
+        (_paged) &&
         _chapterLayout != null &&
         _chapterLayout!.pages.isNotEmpty &&
         _pageIndex >= _chapterLayout!.pages.length - 1;
@@ -783,13 +758,6 @@ extension _ReaderPageProgress on _ReaderPageState {
 
   double _chapterProgress({double? position, double? maxScroll, int? index}) {
     if (_chapters.isEmpty) return 0;
-    if (_nativeEpub) {
-      final layout = _chapterLayout;
-      final fraction = layout != null && layout.sourceTextLength > 0
-          ? layout.sourceOffsetForDisplay(_textOffset) / layout.sourceTextLength
-          : 0.0;
-      return ((index ?? _index) + fraction.clamp(0.0, 1.0)) / _chapters.length;
-    }
     if (_joined) {
       position ??= _joinedKey.currentState?.position?.scroll ?? _lastPosition;
       maxScroll ??= _chapterLayout?.maxScroll ?? 0;
@@ -1024,35 +992,6 @@ extension _ReaderPageProgress on _ReaderPageState {
             // pager still owns accepted input until that snapshot is taken.
             await _pagedKey.currentState?.turnPage(direction);
           }
-        }
-        return;
-      }
-      if (_nativeEpub) {
-        if (!automatic) _takeOverListening();
-        final position = _epubPosition;
-        final atStart =
-            position != null &&
-            (_paged ? position.pageIndex == 0 : position.scroll <= 2);
-        final atEnd =
-            position != null &&
-            (_paged
-                ? position.pageIndex >= position.pageCount - 1
-                : position.scroll >= position.maxScroll - 2);
-        if (direction < 0 && atStart) {
-          await _prev(startAtEnd: true, fromGesture: !automatic);
-          return;
-        }
-        if (direction > 0 && atEnd) {
-          await _next(fromGesture: !automatic);
-          return;
-        }
-        await (direction < 0
-            ? _epubController.previousPage()
-            : _epubController.nextPage());
-        if (fullScrollTurn &&
-            mounted &&
-            _epubPosition?.scroll != position?.scroll) {
-          _recordEinkPageTurn();
         }
         return;
       }

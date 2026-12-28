@@ -47,7 +47,6 @@ import '../services/video_catalogue.dart';
 import '../widgets/reader/reader_book_end_sheet.dart';
 import '../widgets/reader/reader_video_button.dart';
 import '../widgets/reader/reader_listen_button.dart';
-import '../widgets/reader/txt_toc_resplit_sheet.dart';
 import 'player_page.dart';
 import '../services/api_client.dart';
 import '../services/user_facing_error.dart';
@@ -66,8 +65,6 @@ import '../services/ai_reading/ai_models.dart';
 import '../services/chapter_text_formatter.dart';
 import '../services/text_replacement_engine.dart';
 import '../services/text_replacement_store.dart';
-import '../services/imported_book_store.dart';
-import '../services/local_txt_resplitter.dart';
 import '../services/library_store.dart';
 import '../services/legado_http_tts_rule.dart';
 import '../services/legado_http_tts_store.dart';
@@ -100,10 +97,6 @@ import '../services/reader_highlight_rules.dart';
 import '../services/reader_content_config.dart';
 import '../services/reader_characters.dart';
 import '../services/reader_ai_features.dart';
-import '../services/reader_config_values.dart';
-import '../services/reader_epub_document.dart';
-import '../services/reader_epub_projection.dart';
-import '../widgets/reader/reader_epub_surface.dart';
 import '../widgets/reader/reader_character_sheet.dart';
 import '../widgets/reader/reader_ai_features_sheet.dart';
 import '../models/text_replacement_rule.dart';
@@ -179,7 +172,6 @@ part 'reader/reader_page_chapter_loading.dart';
 part 'reader/reader_page_ideas.dart';
 part 'reader/reader_page_preferences.dart';
 part 'reader/reader_page_configuration.dart';
-part 'reader/reader_page_epub.dart';
 part 'reader/reader_page_navigation.dart';
 part 'reader/reader_page_book_panel.dart';
 part 'reader/reader_page_book_end.dart';
@@ -221,8 +213,8 @@ class ReaderPage extends StatefulWidget {
 
   /// Disable Fanqie-specific online reader actions (comments, listening/video,
   /// manual downloads and share). This is not a source identifier or a blanket
-  /// disk-cache switch: imported files stay local, while Shuqi uses its own
-  /// loader and source-scoped encrypted automatic cache.
+  /// Disable Fanqie-specific online actions while retaining source-scoped
+  /// caching for supported offline reader entries such as Shuqi.
   final bool localOnly;
   final ChapterTextLoader? chapterLoader;
 

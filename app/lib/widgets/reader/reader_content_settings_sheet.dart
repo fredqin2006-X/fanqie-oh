@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 
-import '../../services/reader_config_values.dart';
 import '../../services/reader_content_config.dart';
 import '../../services/reader_preferences.dart';
 import '../../services/reader_style_store.dart';
@@ -13,12 +12,7 @@ Future<void> showReaderContentSettingsSheet({
   required String bookId,
   required VoidCallback onChanged,
   required VoidCallback onReplacement,
-  VoidCallback? onEpubLayoutChanged,
-  bool epub = false,
 }) async {
-  final layout = epub
-      ? await ReaderEpubLayoutPreferences.load(bookId)
-      : const ReaderConfigValues();
   if (!context.mounted) return;
   await showReaderMenuSheet(
     context: context,
@@ -28,9 +22,6 @@ Future<void> showReaderContentSettingsSheet({
       bookId: bookId,
       onChanged: onChanged,
       onReplacement: onReplacement,
-      onEpubLayoutChanged: onEpubLayoutChanged,
-      epub: epub,
-      layout: layout,
     ),
   );
 }
@@ -40,34 +31,20 @@ class _ReaderContentEditor extends StatefulWidget {
     required this.bookId,
     required this.onChanged,
     required this.onReplacement,
-    this.onEpubLayoutChanged,
-    required this.epub,
-    required this.layout,
   });
   final String bookId;
   final VoidCallback onChanged, onReplacement;
-  final VoidCallback? onEpubLayoutChanged;
-  final bool epub;
-  final ReaderConfigValues layout;
   @override
   State<_ReaderContentEditor> createState() => _ReaderContentEditorState();
 }
 
 class _ReaderContentEditorState extends State<_ReaderContentEditor> {
   final store = ReaderStyleStore.instance;
-  late ReaderConfigValues layout = widget.layout;
   String? error;
-  Future<void> change(
-    Future<void> Function() action, {
-    bool epubLayout = false,
-  }) async {
+  Future<void> change(Future<void> Function() action) async {
     try {
       await action();
-      if (epubLayout) {
-        (widget.onEpubLayoutChanged ?? widget.onChanged)();
-      } else {
-        widget.onChanged();
-      }
+      widget.onChanged();
       if (mounted) setState(() => error = null);
     } catch (e) {
       if (mounted) setState(() => error = e.toString());
@@ -186,53 +163,6 @@ class _ReaderContentEditorState extends State<_ReaderContentEditor> {
           title: const Text('夜间图标颜色'),
           onTap: () => color('paragraphCommentIcon.nightColor'),
         ),
-        if (widget.epub) ...[
-          const ReaderSettingsSectionHeader(title: 'EPUB 原书排版'),
-          SwitchListTile(
-            key: const ValueKey('epub-layout-publisher'),
-            title: const Text('原书排版优先'),
-            subtitle: Text(
-              layout.flag('publisher', false)
-                  ? '保留原书样式，可按项关闭以改用应用排版'
-                  : '默认使用应用内的字号、字体与排版设置',
-            ),
-            value: layout.flag('publisher', false),
-            onChanged: (v) => change(() async {
-              layout = layout.update({'publisher': v});
-              await ReaderEpubLayoutPreferences.save(widget.bookId, layout);
-            }, epubLayout: true),
-          ),
-          for (final entry in {
-            'font': '字体',
-            'size': '字号',
-            'color': '颜色',
-            'decoration': '背景与装饰',
-            'paragraph': '段落样式',
-            'title': '标题样式',
-            'initial': '首字效果',
-          }.entries)
-            SwitchListTile(
-              key: ValueKey('epub-layout-${entry.key}'),
-              title: Text('保留原书${entry.value}'),
-              value: layout.flag(entry.key, true),
-              onChanged: layout.flag('publisher', false)
-                  ? (v) => change(() async {
-                      layout = layout.update({entry.key: v});
-                      await ReaderEpubLayoutPreferences.save(
-                        widget.bookId,
-                        layout,
-                      );
-                    }, epubLayout: true)
-                  : null,
-            ),
-          TextButton(
-            onPressed: () => change(() async {
-              await ReaderEpubLayoutPreferences.reset(widget.bookId);
-              layout = ReaderEpubLayoutPreferences.defaults;
-            }, epubLayout: true),
-            child: const Text('恢复本书EPUB默认'),
-          ),
-        ],
       ],
     );
   }

@@ -6,14 +6,12 @@ import '../../../services/ai_reading/ai_feedback.dart';
 import '../../../services/ai_reading/ai_models.dart';
 import '../../../services/ai_reading/ai_prompt.dart';
 import '../../../services/ai_reading/ai_settings.dart';
-import '../../../services/ai_reading/ai_store.dart';
 import '../../../services/chapter_cache_store.dart';
 import '../../../widgets/ai_reading/ai_ui.dart';
 import '../../../widgets/home/home_design.dart';
 import '../../../widgets/settings/settings_widgets.dart';
 import '../feedback/ai_feedback_manage_page.dart';
 import 'ai_book_proofread_page.dart';
-import 'ai_local_rebind_page.dart';
 import 'ai_prompt_candidate_page.dart';
 import 'ai_prompt_editor_page.dart';
 import 'ai_settings_page.dart';
@@ -49,7 +47,6 @@ class _AiBookSettingsPageState extends State<AiBookSettingsPage> {
 
   int _activeCases = 0;
   int _activeProtections = 0;
-  int _pendingBindings = 0;
   bool _statsLoading = true;
 
   @override
@@ -70,16 +67,10 @@ class _AiBookSettingsPageState extends State<AiBookSettingsPage> {
         activeCases += aggregate.activeCases.length;
         activeProtections += aggregate.activeProtections.length;
       }
-      var bindings = 0;
-      if (widget.bookId.startsWith('local_')) {
-        final rows = await AiStore.instance.pendingBindings();
-        bindings = rows.length;
-      }
       if (!mounted) return;
       setState(() {
         _activeCases = activeCases;
         _activeProtections = activeProtections;
-        _pendingBindings = bindings;
         _statsLoading = false;
       });
     } catch (error) {
@@ -722,28 +713,6 @@ class _AiBookSettingsPageState extends State<AiBookSettingsPage> {
                   ),
                 ],
               ),
-              if (widget.bookId.startsWith('local_')) ...[
-                const SizedBox(height: 16),
-                const SettingsSectionHeader(title: '本地书'),
-                const SizedBox(height: 8),
-                SettingsGroupCard(
-                  children: [
-                    SettingsRow(
-                      icon: Icons.link_outlined,
-                      title: '本地书待绑定',
-                      value: _statsLoading ? '检查中' : '$_pendingBindings 条',
-                      onTap: () => Navigator.of(context).push<void>(
-                        MaterialPageRoute(
-                          builder: (_) => AiLocalRebindPage(
-                            bookId: widget.bookId,
-                            title: widget.title,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ],
             ],
           ),
         );

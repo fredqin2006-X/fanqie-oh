@@ -31,7 +31,6 @@ class _ShelfEntry implements ShelfProjectable {
   final int? percent;
   @override
   final bool finished;
-  final bool isPdf;
 
   /// 目录总章数。旧历史没有这个字段（null），书架回退到百分比显示。
   final int? chapterCount;
@@ -62,7 +61,6 @@ class _ShelfEntry implements ShelfProjectable {
     this.episode,
     this.percent,
     this.finished = false,
-    this.isPdf = false,
     this.chapterCount,
     this.latestChapterCount,
     this.fallbackEpCount,
@@ -101,7 +99,6 @@ class _ShelfEntry implements ShelfProjectable {
       episode: snapshot.episode,
       percent: snapshot.percent,
       finished: snapshot.finished,
-      isPdf: snapshot.isPdf,
       chapterCount: chapterCount,
       latestChapterCount: latestChapterCount,
       fallbackEpCount: knownTotal == null ? snapshot.total : null,
@@ -146,7 +143,6 @@ class _ShelfEntry implements ShelfProjectable {
       episode: snapshot.episode,
       percent: snapshot.percent,
       finished: snapshot.finished,
-      isPdf: snapshot.isPdf,
       chapterCount: chapterCount,
       fallbackEpCount: chapterCount == null ? snapshot.total : null,
       importedResume:
@@ -198,9 +194,7 @@ class _ShelfEntry implements ShelfProjectable {
     editedFields: editedFields,
   );
 
-  bool get isLocal => ImportedBookStore.isLocalBookId(item.id);
-
-  String get _unit => progressUnitFor(item.kind, isPdf: isPdf);
+  String get _unit => progressUnitFor(item.kind);
 
   /// 新增章节优先显示「更新」，其余情况显示真实进度。
   ///
@@ -297,10 +291,9 @@ class _ShelfEntry implements ShelfProjectable {
     totalChapters: _totalChapterCount,
     sourceLabel: archiveSourceLabel(
       item,
-      local: isLocal,
+      local: false,
       sourceLabel: _sourceLabel,
     ),
-    local: isLocal,
     cached: cached,
     updated: _hasUpdate,
     pinned: pinned,

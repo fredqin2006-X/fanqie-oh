@@ -115,7 +115,7 @@ void main() {
     expect(AudioPreferences.instance.listenEngine.value, ListenEngine.smart);
     // 接续请求交给后台起播：同一本书、同一个起点。
     expect(captured, isNotNull);
-    expect(captured!.bookId, 'local:book');
+    expect(captured!.bookId, 'book:book');
     expect(captured!.chapters.single.itemId, 'c1');
     expect(captured!.startIndex, 0);
     // 旧 TTS 会话已经被关掉，胶囊不再挂系统朗读。
@@ -248,11 +248,10 @@ Future<void> _startTts(_Harness app, WidgetTester tester) async {
   await AudioPlaybackScope.startSystemTts(
     app.navigator.currentContext!,
     SystemTtsBook(
-      bookId: 'local:book',
-      title: 'Local book',
+      bookId: 'book:book',
+      title: 'Test book',
       chapters: [Chapter(itemId: 'c1', title: 'Chapter', volumeName: '')],
       startIndex: 0,
-      localOnly: true,
       initialContent: ChapterContent.fromPlainText('A sentence to speak.'),
     ),
   );

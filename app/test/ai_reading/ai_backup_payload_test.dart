@@ -100,7 +100,6 @@ void main() {
         ),
       ],
       usage: const [],
-      pending: const [],
       createdAt: now,
       globalPrompt: '全局提示词',
       bookPrompts: const {'book_1': '本书提示词'},
@@ -120,6 +119,7 @@ void main() {
       ],
     );
     final encoded = payload.toJson();
+    expect(encoded.containsKey('pending'), isFalse);
     final encodedTrial = (encoded['trialResults'] as List).single as Map;
     expect(encodedTrial.containsKey('rawValidatedEdits'), isFalse);
     final restored = AiBackupPayload.fromJson(encoded);
@@ -134,33 +134,6 @@ void main() {
     expect(restored.bookPrompts['book_1'], '本书提示词');
     expect(restored.rates.single.modelId, 'deepseek-flash');
   });
-  test('pending book prompts round-trip without a chapter aggregate', () {
-    final prompt = AiPendingBinding(
-      id: 'local_old:behaviorPrompt',
-      sourceBookId: 'local_old',
-      sourceChapterId: '',
-      title: '本书提示词',
-      canonicalHash: '',
-      canonicalVersion: 1,
-      behaviorPrompt: '只改错字',
-      createdAt: DateTime(2026, 12, 3),
-    );
-    final restored = AiPendingBinding.fromJson(prompt.toJson())!;
-    expect(restored.behaviorPrompt, '只改错字');
-    expect(restored.aggregate, isNull);
-    expect(restored.sourceBookId, 'local_old');
-    expect(
-      AiPendingBinding.fromJson({...prompt.toJson(), 'behaviorPrompt': ''}),
-      isNull,
-    );
-    expect(
-      AiPendingBinding.fromJson({
-        ...prompt.toJson(),
-        'aggregate': {'bad': 1},
-      }),
-      isNull,
-    );
-  });
   test(
     'corrupt optional sections are rejected instead of silently skipped',
     () {
@@ -168,7 +141,6 @@ void main() {
         'trials',
         'trialResults',
         'usage',
-        'pending',
         'rates',
       ]) {
         expect(

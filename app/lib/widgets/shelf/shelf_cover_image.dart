@@ -17,9 +17,8 @@ import '../wenku/wenku_theme.dart' show WenkuTheme;
 /// existing `bookshelf_card` cards. It keeps fqapp's single poster cache,
 /// file/svg local covers and the e-ink grayscale treatment.
 ///
-/// Upstream `NovelCover` loads through `LegacyCover`/`LocalBookMedia`
-/// (`W/lib/app_ui.dart:1531-1748`). Those are a second cache; fqapp maps the
-/// remote path to `PosterCache` and the local path to direct file reads.
+/// Upstream cover loading used a second cache. fqapp maps remote paths to
+/// `PosterCache` and file paths to direct reads.
 
 bool isRemoteCover(String value) {
   final lower = value.toLowerCase();

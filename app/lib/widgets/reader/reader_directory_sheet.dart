@@ -17,10 +17,8 @@ import '../../services/ai_reading/ai_models.dart';
 import '../../services/app_theme_style.dart';
 import '../../services/book_txt_export.dart';
 import '../../services/chapter_text_formatter.dart';
-import '../../services/imported_book_store.dart';
 import '../../services/reader_bookmark_store.dart';
 import '../../services/reader_chapter_order.dart';
-import '../../services/reader_epub_document.dart';
 import '../../services/reader_menu_settings.dart';
 import '../../services/reader_preferences.dart';
 import '../../services/app_style_tokens.dart';
@@ -62,10 +60,6 @@ class ReaderDirectorySheet extends StatefulWidget {
     this.replacementStore,
     this.replacementEngine,
     this.cachedWordCount,
-    this.onResplitToc,
-    this.epubNavigation = const [],
-    this.onEpubNavigationSelected,
-    this.canExportOriginalTxt = false,
   });
 
   final List<Chapter> chapters;
@@ -95,12 +89,6 @@ class ReaderDirectorySheet extends StatefulWidget {
   /// Reads existing cache only. Enabling word counts must never fetch chapters.
   final Future<int?> Function(Chapter)? cachedWordCount;
 
-  /// Optional TXT TOC re-splitting action (provided only for local TXT books).
-  final VoidCallback? onResplitToc;
-  final List<ReaderEpubNavigationNode> epubNavigation;
-  final ValueChanged<ReaderEpubNavigationNode>? onEpubNavigationSelected;
-  final bool canExportOriginalTxt;
-
   @override
   State<ReaderDirectorySheet> createState() => _ReaderDirectorySheetState();
 }
@@ -116,27 +104,7 @@ class _TocRow {
   bool get isVolume => key.isNotEmpty;
 }
 
-class _EpubNavigationRow {
-  const _EpubNavigationRow({
-    required this.node,
-    required this.depth,
-    required this.keyPath,
-  });
-
-  final ReaderEpubNavigationNode node;
-  final int depth;
-  final String keyPath;
-}
-
-enum _TocMenu {
-  reverse,
-  replace,
-  wordCount,
-  resplitTxt,
-  originalTxt,
-  json,
-  markdown,
-}
+enum _TocMenu { reverse, replace, wordCount, json, markdown }
 
 enum _BookmarkAction { edit, delete, copy }
 
@@ -157,7 +125,6 @@ class _ReaderDirectorySheetState extends State<ReaderDirectorySheet>
   String? _currentId;
   bool _descending = false;
   bool _searchOpen = false;
-  bool _showEpubNavigation = false;
   bool _reversing = false;
   bool _preferencesReady = false;
   bool _initializingSettings = false;
@@ -173,7 +140,6 @@ class _ReaderDirectorySheetState extends State<ReaderDirectorySheet>
   int _chapterRowCount = 0;
   double _rowExtent = 48;
   List<_TocRow> _rows = const [];
-  final Set<String> _expandedEpubNodes = {};
   List<int> _rowAnchors = const [];
   List<ReaderBookmark> _bookmarks = const [];
   List<ReaderBookmark> _filteredBookmarks = const [];
@@ -310,8 +276,6 @@ class _ReaderDirectorySheetState extends State<ReaderDirectorySheet>
       if (chaptersChanged) _wordCounts.clear();
       if (bookChanged) {
         _collapsedVolumes.clear();
-        _expandedEpubNodes.clear();
-        _showEpubNavigation = false;
         _titles = const {};
         _wordCounts.clear();
         unawaited(_reloadBookmarks());
@@ -577,53 +541,6 @@ class _ReaderDirectorySheetState extends State<ReaderDirectorySheet>
     }
   }
 
-  List<_EpubNavigationRow> _buildEpubNavigationRows() {
-    final rows = <_EpubNavigationRow>[];
-    final query = _query.toLowerCase();
-    void append(
-      List<ReaderEpubNavigationNode> nodes,
-      int depth,
-      String parentKey,
-    ) {
-      for (var index = 0; index < nodes.length; index++) {
-        final node = nodes[index];
-        final keyPath = parentKey.isEmpty ? '$index' : '$parentKey/$index';
-        if (query.isEmpty || node.label.toLowerCase().contains(query)) {
-          rows.add(
-            _EpubNavigationRow(node: node, depth: depth, keyPath: keyPath),
-          );
-        }
-        if (node.children.isNotEmpty &&
-            (query.isNotEmpty || _expandedEpubNodes.contains(keyPath))) {
-          append(node.children, depth + 1, keyPath);
-        }
-      }
-    }
-
-    append(widget.epubNavigation, 0, '');
-    return rows;
-  }
-
-  void _toggleEpubNavigationMode() {
-    setState(() {
-      _showEpubNavigation = !_showEpubNavigation;
-      _expandedEpubNodes.clear();
-    });
-    if (_query.isNotEmpty) {
-      _searchController.clear();
-      _applyQuery('');
-    }
-    _scheduleScroll(0);
-  }
-
-  void _toggleEpubNavigationNode(_EpubNavigationRow row) {
-    setState(() {
-      if (!_expandedEpubNodes.add(row.keyPath)) {
-        _expandedEpubNodes.remove(row.keyPath);
-      }
-    });
-  }
-
   void _onSearchChanged(String value) {
     _searchDebounce?.cancel();
     _searchDebounce = Timer(const Duration(milliseconds: 160), () {
@@ -762,13 +679,6 @@ class _ReaderDirectorySheetState extends State<ReaderDirectorySheet>
           await _preferences.setUseReplace(!_preferences.useReplace);
         case _TocMenu.wordCount:
           await _preferences.setLoadWordCount(!_preferences.loadWordCount);
-        case _TocMenu.resplitTxt:
-          if (!widget.embedded && mounted) {
-            Navigator.of(context).pop();
-          }
-          widget.onResplitToc?.call();
-        case _TocMenu.originalTxt:
-          await _exportImportedOriginal();
         case _TocMenu.json:
           await _exportBookmarks(markdown: false);
         case _TocMenu.markdown:
@@ -776,31 +686,6 @@ class _ReaderDirectorySheetState extends State<ReaderDirectorySheet>
       }
     } catch (error) {
       _message('目录操作失败：$error');
-    }
-  }
-
-  Future<void> _exportImportedOriginal() async {
-    if (_exporting) return;
-    setState(() => _exporting = true);
-    try {
-      final original = await ImportedBookStore.instance
-          .readTxtOriginalForExport(widget.bookId);
-      final title = widget.title.isEmpty ? widget.bookId : widget.title;
-      final target = await const PlatformTxtSink().saveBytes(
-        fileName: exportFileName('$title-原文'),
-        bytes: original.bytes,
-      );
-      _message(
-        original.isExactBytes
-            ? '已导出原始 TXT 字节：${target.path}'
-            : '旧书未保留原始字节，已从可读原文重建 UTF-8 文件：${target.path}',
-      );
-    } on ExportWriteException catch (error) {
-      _message(error.cancelled ? '已取消导出' : '导出失败：${error.message}');
-    } catch (error) {
-      _message('原文导出失败：$error');
-    } finally {
-      if (mounted) setState(() => _exporting = false);
     }
   }
 
@@ -1026,11 +911,7 @@ class _ReaderDirectorySheetState extends State<ReaderDirectorySheet>
                       focusNode: _searchFocus,
                       style: TextStyle(fontSize: 14, color: palette.ink),
                       decoration: InputDecoration(
-                        hintText: _tabs.index == 1
-                            ? '搜索书签'
-                            : _showEpubNavigation
-                            ? '搜索原书目录'
-                            : '搜索章节、卷名或章序',
+                        hintText: _tabs.index == 1 ? '搜索书签' : '搜索章节、卷名或章序',
                         border: InputBorder.none,
                         isDense: true,
                         contentPadding: EdgeInsets.zero,
@@ -1044,7 +925,7 @@ class _ReaderDirectorySheetState extends State<ReaderDirectorySheet>
                     ),
                   )
                 : Text(
-                    _showEpubNavigation ? '原书目录' : '目录',
+                    '目录',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
@@ -1069,7 +950,7 @@ class _ReaderDirectorySheetState extends State<ReaderDirectorySheet>
               size: 19,
             ),
           ),
-          if (!_searchOpen && !_showEpubNavigation) _menu(palette),
+          if (!_searchOpen) _menu(palette),
         ],
       ),
     ),
@@ -1185,28 +1066,6 @@ class _ReaderDirectorySheetState extends State<ReaderDirectorySheet>
                 toggled: _preferences.loadWordCount,
                 enabled: _preferencesReady,
               ),
-              if (widget.onResplitToc != null || widget.canExportOriginalTxt)
-                PopupMenuDivider(
-                  height: 8,
-                  indent: 14,
-                  endIndent: 14,
-                  color: palette.line,
-                ),
-              if (widget.onResplitToc != null)
-                item(
-                  _TocMenu.resplitTxt,
-                  LucideIcons.scissors,
-                  'TXT 目录规则与重切',
-                  key: const ValueKey('toc-menu-resplit-txt'),
-                ),
-              if (widget.canExportOriginalTxt)
-                item(
-                  _TocMenu.originalTxt,
-                  LucideIcons.file_down,
-                  '导出导入时原文',
-                  key: const ValueKey('toc-menu-export-original-txt'),
-                  enabled: !_exporting,
-                ),
             ],
     );
   }
@@ -1384,8 +1243,6 @@ class _ReaderDirectorySheetState extends State<ReaderDirectorySheet>
     final progress = _chapters.isEmpty ? 0.0 : number / _chapters.length * 100;
     final label = bookmarkTab
         ? '${_query.isEmpty ? '共' : '找到'} ${_filteredBookmarks.length} 个书签'
-        : _showEpubNavigation
-        ? '原书目录'
         : _query.isNotEmpty
         ? '找到 $_chapterRowCount 章'
         : '已读 $number / ${_chapters.length} 章 · ${progress.toStringAsFixed(1)}%';
@@ -1416,32 +1273,7 @@ class _ReaderDirectorySheetState extends State<ReaderDirectorySheet>
                   ),
                 ),
               ),
-              if (!bookmarkTab && widget.epubNavigation.isNotEmpty)
-                TextButton.icon(
-                  style: TextButton.styleFrom(
-                    minimumSize: const Size(0, 38),
-                    padding: const EdgeInsets.symmetric(horizontal: 8),
-                    foregroundColor: palette.ink,
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  ),
-                  onPressed: _toggleEpubNavigationMode,
-                  icon: Icon(
-                    _showEpubNavigation
-                        ? LucideIcons.list
-                        : LucideIcons.book_open,
-                    size: 14,
-                    color: palette.muted,
-                  ),
-                  label: Text(
-                    _showEpubNavigation ? '章节目录' : '原书目录',
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w500,
-                      color: palette.ink,
-                    ),
-                  ),
-                ),
-              if (!bookmarkTab && !_showEpubNavigation)
+              if (!bookmarkTab)
                 TextButton.icon(
                   style: TextButton.styleFrom(
                     minimumSize: const Size(0, 38),
@@ -1508,22 +1340,6 @@ class _ReaderDirectorySheetState extends State<ReaderDirectorySheet>
   }
 
   Widget _chapterPage(_TocPalette palette) {
-    if (_showEpubNavigation) {
-      final rows = _buildEpubNavigationRows();
-      if (rows.isEmpty) {
-        return _empty(palette, _query.isEmpty ? '原书目录为空' : '没有匹配的目录项');
-      }
-      return ListView.builder(
-        key: const ValueKey('reader-epub-navigation-scroll'),
-        controller: _chapterScroll,
-        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-        itemExtent: _rowExtent,
-        padding: const EdgeInsets.only(bottom: 8),
-        itemCount: rows.length,
-        itemBuilder: (context, index) =>
-            _epubNavigationRow(palette, rows[index]),
-      );
-    }
     if (_rows.isEmpty) {
       return _empty(palette, _chapters.isEmpty ? '暂无章节' : '没有匹配的章节');
     }
@@ -1542,90 +1358,6 @@ class _ReaderDirectorySheetState extends State<ReaderDirectorySheet>
         itemBuilder: (context, index) => _rows[index].isVolume
             ? _volumeRow(palette, _rows[index])
             : _chapterRow(palette, _rows[index].index),
-      ),
-    );
-  }
-
-  Widget _epubNavigationRow(_TocPalette palette, _EpubNavigationRow row) {
-    final node = row.node;
-    final current = node.chapterId != null && node.chapterId == _currentId;
-    final expanded = _expandedEpubNodes.contains(row.keyPath);
-    final hasChildren = node.children.isNotEmpty;
-    final horizontal = widget.embedded ? 12.0 : 16.0;
-    final left = horizontal + math.min(row.depth, 8) * 16.0;
-    final highlight = palette.eink
-        ? Colors.transparent
-        : palette.accent.withValues(alpha: palette.dark ? 0.16 : 0.08);
-    return Semantics(
-      key: ValueKey('reader-epub-navigation-${row.keyPath}'),
-      selected: current,
-      button: true,
-      expanded: hasChildren ? expanded : null,
-      child: InkWell(
-        onTap: () {
-          if (node.chapterId != null && node.sectionIndex != null) {
-            widget.onEpubNavigationSelected?.call(node);
-          } else if (hasChildren) {
-            _toggleEpubNavigationNode(row);
-          }
-        },
-        onLongPress: () => _showTitle(node.label),
-        child: Container(
-          padding: EdgeInsets.only(left: left, right: 16),
-          decoration: BoxDecoration(
-            color: current ? highlight : Colors.transparent,
-            border: Border(
-              bottom: BorderSide(
-                color: palette.line,
-                width: palette.eink ? 0.8 : 0.5,
-              ),
-            ),
-          ),
-          child: Row(
-            children: [
-              if (current)
-                Padding(
-                  padding: const EdgeInsets.only(right: 8),
-                  child: Container(
-                    width: 6,
-                    height: 6,
-                    decoration: BoxDecoration(
-                      color: palette.accent,
-                      shape: BoxShape.circle,
-                    ),
-                  ),
-                ),
-              Expanded(
-                child: Text(
-                  node.label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: _dense ? 14 : 15,
-                    fontWeight: current ? FontWeight.w600 : FontWeight.w400,
-                    color: current ? palette.accent : palette.ink,
-                  ),
-                ),
-              ),
-              if (hasChildren)
-                IconButton(
-                  tooltip: expanded ? '折叠目录' : '展开目录',
-                  visualDensity: VisualDensity.compact,
-                  constraints: const BoxConstraints.tightFor(
-                    width: 36,
-                    height: 36,
-                  ),
-                  padding: EdgeInsets.zero,
-                  onPressed: () => _toggleEpubNavigationNode(row),
-                  icon: Icon(
-                    expanded ? Icons.expand_more : Icons.chevron_right,
-                    size: 19,
-                    color: palette.muted,
-                  ),
-                ),
-            ],
-          ),
-        ),
       ),
     );
   }

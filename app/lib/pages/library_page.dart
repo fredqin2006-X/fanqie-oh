@@ -35,11 +35,8 @@ import '../services/classic_shelf_layout.dart';
 import '../services/classic_shelf_header_preferences.dart';
 import '../services/connectivity_status.dart';
 import '../services/desktop_platform.dart';
-import '../services/imported_book_store.dart';
-import '../services/last_read_launcher.dart';
 import '../services/legado_reader_bridge.dart';
 import '../services/legado_source_store.dart';
-import '../services/platform_capabilities.dart';
 import '../services/haptic_preferences.dart';
 import '../services/library_store.dart';
 import '../services/media_history_store.dart';
@@ -50,7 +47,6 @@ import '../services/shelf_group_store.dart';
 import '../services/shelf_projection.dart';
 import '../services/shelf_store.dart';
 import '../services/shelf_view_store.dart';
-import '../services/txt_text_pipeline.dart';
 import '../services/update_check_gate.dart';
 import '../widgets/book_export_dialog.dart';
 import '../widgets/bookshelf_card.dart';
@@ -89,7 +85,6 @@ import '../widgets/wenku/wenku_segments.dart';
 import 'cached_book_reader.dart';
 import 'library_cached_view.dart';
 import 'detail_page.dart';
-import 'txt_toc_rules_page.dart';
 
 part 'library_classic_chrome.dart';
 part 'library_classic_header.dart';
@@ -115,7 +110,6 @@ bool _isVideoKind(String kind) => kind == 'video' || kind == 'manju';
 /// 「更多」菜单只保留 fqapp 有数据源的入口。版式已移进视图弹层
 /// （design §1.3 #10），菜单不再承载 switchGrid/switchDouble/switchList。
 enum _MenuAction {
-  importBook('导入图书', CupertinoIcons.arrow_down_doc),
   cachedBooks('离线缓存', CupertinoIcons.tray_arrow_down),
   clearHistory('清空历史', CupertinoIcons.trash);
 
@@ -133,8 +127,8 @@ enum _MenuAction {
 /// [ShelfProjection] 完成。视觉按上游 1:1（WenkuPage / ShelfToolbar /
 /// ArchiveFileCarousel / ShelfNovelRow / ShelfBookGridTile / showJellySheet /
 /// GlassMenuAnchor），fqapp 专有行为（长按编辑、多选移出与撤销、历史删除
-/// 确认、续读分流、离线直读、更新检测、本地导入、下拉刷新、编辑态拦截返回、
-/// 隐藏 tab 不重建）全部保留。
+/// 确认、续读分流、离线直读、更新检测、下拉刷新、编辑态拦截返回、隐藏 tab
+/// 不重建）全部保留。
 /// 一次批量更新探测覆盖的书数：官方 `bookapi/multi-detail` 的单批上限。
 const int _updateProbeBatchSize = 100;
 
@@ -379,7 +373,6 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
     widget.onEditingChanged?.call(editing);
   }
 
-  bool _importingBook = false;
   bool _assigningCategory = false;
   final Set<String> _selected = {};
   int _todayMinutes = 0;
@@ -741,14 +734,12 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
 
   Future<void> _checkUpdates() async {
     final cache = widget.cacheStore ?? ChapterCacheStore.instance;
-    // 更新检测只处理番茄小说：书旗走只读会话、本地导入没有上游目录。
-    // 把缺书名/封面的条目排在前面，让导入后尚未补全元数据的书优先补齐。
+    // 更新检测只处理番茄小说，书旗走只读会话。
+    // 把缺书名/封面的条目排在前面，让尚未补全元数据的书优先补齐。
     final books = <MediaItem>[];
     for (var index = 0; index < _shelf.length; index++) {
       final item = _shelf[index].item;
-      if (item.kind == 'book' &&
-          PluginManager.instance.usesCore(item.source) &&
-          !ImportedBookStore.isLocalBookId(item.id)) {
+      if (item.kind == 'book' && PluginManager.instance.usesCore(item.source)) {
         books.add(item);
       }
       if (index > 0 && index % 256 == 0) {

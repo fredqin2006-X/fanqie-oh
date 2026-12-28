@@ -20,11 +20,6 @@ extension _ReaderJoinedContent on _ReaderPageState {
 
   void _scheduleJoinedAiRefresh() {
     if (!_joined) return;
-    if (_nativeEpub) {
-      _epubPreparedChapters.clear();
-      _epubProjectionLayout = null;
-      return;
-    }
     _joinedAiRefreshTimer?.cancel();
     _joinedAiRefreshTimer = Timer(const Duration(milliseconds: 250), () {
       if (!mounted) return;
@@ -76,8 +71,7 @@ extension _ReaderJoinedContent on _ReaderPageState {
         ensureActive();
         if (snapshotChanged()) continue;
         final content = ChapterContent.fromCacheText(loaded.text);
-        if (!_nativeEpub &&
-            content.withoutLeadingTitle(chapter.title).isEmpty) {
+        if (content.withoutLeadingTitle(chapter.title).isEmpty) {
           throw ApiException('正文为空');
         }
         await _replacementStore.load();

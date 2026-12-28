@@ -84,20 +84,18 @@ void main() {
     expect(restored.groupsIncluded, isFalse);
   });
 
-  test('capture drops tombstones, local assignments and dangling groups', () {
+  test('capture drops tombstones and dangling groups', () {
     final organization = _organization(
       groups: {'g1-abc': _group('想读'), 'g2-def': _group('已删', deleted: true)},
       assignments: {
         'book:123': _assignment('g1-abc'),
         'book:456': _assignment('g2-def'),
         'book:789': _assignment('g9-missing'),
-        'book:local_1_ab': _assignment('g1-abc'),
       },
     );
     final backup = LibraryBackup.capture(
       shelf: [
         ShelfRecord(item: _item('123'), addedAt: DateTime(2020)),
-        ShelfRecord(item: _item('local_1_ab'), addedAt: DateTime(2020)),
       ],
       history: [],
       watched: {},
@@ -107,7 +105,6 @@ void main() {
     expect(backup.groupCount, 1);
     expect(backup.assignmentCount, 1);
     expect((backup.groups['assignments'] as Map).keys, ['book:123']);
-    expect(backup.excludedLocalRecords, 1);
     expect(backup.shelf, hasLength(1));
   });
 
@@ -257,29 +254,6 @@ void main() {
       ));
     },
   );
-
-  test('malformed local ids are excluded instead of failing the export', () {
-    final backup = LibraryBackup.capture(
-      shelf: [
-        ShelfRecord(item: _item('local_foo'), addedAt: DateTime(2020)),
-        ShelfRecord(item: _item('local_123'), addedAt: DateTime(2020)),
-        ShelfRecord(item: _item('local_1_XYZ'), addedAt: DateTime(2020)),
-        ShelfRecord(
-          item: _item('1', seriesId: 'local_foo'),
-          addedAt: DateTime(2020),
-        ),
-        ShelfRecord(item: _item('123'), addedAt: DateTime(2020)),
-      ],
-      history: [],
-      watched: {},
-    );
-    // The pre-migration rule excluded every `local_`-prefixed id; malformed
-    // ids must not slip into the file and make `_id` reject the whole export.
-    expect(backup.shelf, hasLength(1));
-    expect(backup.shelf.single.item.id, '123');
-    expect(backup.excludedLocalRecords, 4);
-    expect(() => LibraryBackup.decode(backup.encode()), returnsNormally);
-  });
 
   test(
     'export still carries shelf and history when the group store is not ready',

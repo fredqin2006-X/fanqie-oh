@@ -1619,7 +1619,7 @@ void main() {
     final store = AppThemeStyleStore();
     addTearDown(store.dispose);
     await store.select(AppThemeStyle.classic);
-    // 非本地书 + 系统朗读偏好：入口走当前 TTS 起播。
+    // 非测试书 + 系统朗读偏好：入口走当前 TTS 起播。
     await _mountReader(
       tester,
       store,

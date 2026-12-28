@@ -73,7 +73,7 @@ extension _ReaderDesktop on _ReaderPageState {
   }
 
   DesktopReaderActions _desktopActions() {
-    final online = !widget.localOnly && !_readerBookIsImported;
+    final online = !widget.localOnly;
     final loaded = !_loading && _error == null && _chapters.isNotEmpty;
     return DesktopReaderActions(
       onAction: _onDesktopAction,
@@ -87,8 +87,7 @@ extension _ReaderDesktop on _ReaderPageState {
           DesktopReaderAction.download,
           DesktopReaderAction.share,
         ],
-        if (!_readerBookIsImported && loaded && _paragraphCommentsAvailable)
-          DesktopReaderAction.bubbles,
+        if (loaded && _paragraphCommentsAvailable) DesktopReaderAction.bubbles,
         if (_canOpenReaderDetails) DesktopReaderAction.details,
         if (_canRefreshCurrentOnlineChapter && !_refreshingCurrentChapter)
           DesktopReaderAction.refresh,

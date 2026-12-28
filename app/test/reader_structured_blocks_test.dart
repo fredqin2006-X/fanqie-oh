@@ -1,10 +1,7 @@
-import 'dart:io';
-
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter/material.dart';
 import 'package:fqapp/services/ai_reading/ai_chapter_snapshot.dart';
 import 'package:fqapp/services/chapter_text_formatter.dart';
-import 'package:fqapp/services/imported_book_store.dart';
 import 'package:fqapp/services/reader_config_values.dart';
 import 'package:fqapp/services/reader_preferences.dart';
 import 'package:fqapp/widgets/reader/reader_chapter_layout.dart';
@@ -329,14 +326,11 @@ void main() {
   testWidgets('paged fixture table occupies its own page and scrolls inside', (
     tester,
   ) async {
-    final parsed = parseImportedBookBytes(
-      fileName: 'fixture.epub',
-      bytes: File('test/fixtures/structured_blocks.epub').readAsBytesSync(),
-    );
+    final content = _structuredFixtureContent();
     final spec = _spec(ReaderPageMode.paged);
     final layout = ReaderChapterLayout(
-      title: parsed.chapters.single.title,
-      content: ChapterContent.fromCacheText(parsed.chapters.single.text),
+      title: '结构示例',
+      content: content,
       spec: spec,
     );
     final table = layout.blocks.singleWhere((b) => b.isTable);
@@ -433,14 +427,10 @@ void main() {
   testWidgets(
     'scroll EPUB fixture renders code with a themed monospace surface',
     (tester) async {
-      final parsed = parseImportedBookBytes(
-        fileName: 'fixture.epub',
-        bytes: File('test/fixtures/structured_blocks.epub').readAsBytesSync(),
-      );
-      final content = ChapterContent.fromCacheText(parsed.chapters.single.text);
+      final content = _structuredFixtureContent();
       final spec = _spec(ReaderPageMode.scroll);
       final layout = ReaderChapterLayout(
-        title: parsed.chapters.single.title,
+        title: '结构示例',
         content: content,
         spec: spec,
       );
@@ -492,3 +482,27 @@ ReaderLayoutSpec _spec(ReaderPageMode mode) => ReaderLayoutSpec(
   preferences: ReaderPreferences(pageMode: mode),
   fontFamily: null,
 );
+
+ChapterContent _structuredFixtureContent() => parseChapterContent('''
+<article>
+  <p>表格之前：下面逐行比较 egg 与 Go 的规则。</p>
+  <table>
+    <thead><tr><th>规则</th><th>egg</th><th>Go</th></tr></thead>
+    <tbody>
+      <tr><td>变量遮蔽</td><td>禁止（E106）</td><td>允许</td></tr>
+      <tr><td>未使用的局部变量</td><td><strong>编译错误</strong>（E110）</td><td>仅未使用 import 报错</td></tr>
+      <tr><td>声明与推断</td><td>const name = expr</td><td>name := expr</td></tr>
+    </tbody>
+  </table>
+  <p>表格之后、代码之前：代码包含缩进、空行与长行。</p>
+  <pre><code>func main() {
+    const name = "egg"
+
+    if name != "" {
+        println("This deliberately long line wraps inside the reader without horizontal scrolling or losing its indentation.")
+    }
+}
+</code></pre>
+  <p>代码之后：正文段落正常排版，行内 <code>name</code> 保持纯文本。</p>
+</article>
+''');

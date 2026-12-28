@@ -135,7 +135,7 @@ void main() {
     test('只有番茄书源才请求番茄段评', () {
       expect(aiChapterHasFanqieComments('7123456789'), isTrue);
       expect(aiChapterHasFanqieComments(''), isFalse);
-      expect(aiChapterHasFanqieComments('local_1700000000000_ab12cd'), isFalse);
+      expect(aiChapterHasFanqieComments('book_1700000000000_ab12cd'), isFalse);
       expect(
         aiChapterHasFanqieComments('com.example.plugin:book:book-1'),
         isFalse,

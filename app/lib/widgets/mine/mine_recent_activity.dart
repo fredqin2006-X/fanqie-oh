@@ -7,7 +7,6 @@ import '../../pages/detail_page.dart';
 import '../../services/audio_time_format.dart';
 import '../../services/connectivity_status.dart';
 import '../../services/drama_feature_preferences.dart';
-import '../../services/imported_book_store.dart';
 import '../../services/legado_reader_bridge.dart';
 import '../../services/library_store.dart';
 import '../../services/media_history_store.dart';
@@ -503,8 +502,7 @@ Future<void> _resume(BuildContext context, MediaItem item) async {
       !context.mounted) {
     return;
   }
-  if (!ImportedBookStore.isLocalBookId(item.id) &&
-      !LegadoReaderBridge.isLegadoItem(item)) {
+  if (!LegadoReaderBridge.isLegadoItem(item)) {
     final offline =
         item.kind == 'manga' && !(await currentConnectivity()).online;
     if (!context.mounted) return;

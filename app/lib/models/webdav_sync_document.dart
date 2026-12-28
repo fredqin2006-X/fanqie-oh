@@ -231,15 +231,10 @@ class WebDavSyncDocument {
       for (final item in b.selections) item.key: item,
       for (final item in a.selections) item.key: item,
     };
-    final localBooks = <String, LocalBookMarksInfo>{
-      ...b.localBooks,
-      ...a.localBooks,
-    };
     final merged = ReaderMarksBackup(
       bookmarks: bookmarks.values.toList(),
       paragraphs: paragraphs.values.toList(),
       selections: selections.values.toList(),
-      localBooks: localBooks,
     );
     return merged.isEmpty ? null : merged;
   }

@@ -18,7 +18,6 @@ import 'chapter_cache_store.dart';
 import 'chapter_download_source.dart';
 import 'chapter_text_formatter.dart';
 import 'export_directory_preferences.dart';
-import 'imported_book_store.dart';
 import 'legado_book_service.dart';
 import 'legado_reader_bridge.dart';
 import 'legado_source_store.dart';
@@ -306,7 +305,7 @@ String? _sniffUniversalEpubCoverExtension(Uint8List bytes) {
   return null;
 }
 
-/// Resolved book catalog and source-specific loaders ready for exporting.
+/// Resolved online book catalog and source-specific loaders ready for exporting.
 class BookExportCatalog {
   const BookExportCatalog({
     required this.readerId,
@@ -315,14 +314,8 @@ class BookExportCatalog {
     required this.cover,
     required this.chapters,
     required this.cachedChapterIds,
-    required this.isLocal,
     required this.offlineFallback,
     required this.chapterLoader,
-    this.sourceResources = const {},
-    this.sourceResourcesLoader,
-    this.localCoverBytes,
-    this.localCoverExtension,
-    this.localCoverLoader,
     this.imageLoader,
   });
 
@@ -332,24 +325,17 @@ class BookExportCatalog {
   final String cover;
   final List<Chapter> chapters;
   final Set<String> cachedChapterIds;
-  final bool isLocal;
   final bool offlineFallback;
   final Future<String> Function(Chapter chapter, BackendRequest request)
   chapterLoader;
-  final Map<String, Uint8List> sourceResources;
-  final Future<Map<String, Uint8List>> Function()? sourceResourcesLoader;
-  final Uint8List? localCoverBytes;
-  final String? localCoverExtension;
-  final Future<BookExportCover?> Function()? localCoverLoader;
   final Future<Uint8List?> Function(String chapterId, String url)? imageLoader;
 
-  int get cachedCount => isLocal
-      ? chapters.length
-      : chapters.where((c) => cachedChapterIds.contains(c.itemId)).length;
+  int get cachedCount =>
+      chapters.where((c) => cachedChapterIds.contains(c.itemId)).length;
 }
 
-/// Resolves chapters, cache status, and auto-fetch loaders for any novel source
-/// (local imported, Fanqie, Shuqi, WASM plugin, or Legado).
+/// Resolves chapters, cache status, and auto-fetch loaders for online novel
+/// sources such as Fanqie, Shuqi, WASM plugins, and Legado.
 class BookExportSourceResolver {
   const BookExportSourceResolver._();
 
@@ -370,15 +356,6 @@ class BookExportSourceResolver {
     final cover = (coverOverride?.trim().isNotEmpty == true)
         ? coverOverride!.trim()
         : item.cover.trim();
-
-    if (ImportedBookStore.isLocalBookId(item.id)) {
-      return _loadLocalCatalog(
-        item: item,
-        title: title,
-        author: author,
-        cover: cover,
-      );
-    }
 
     final cache = cacheStore ?? ChapterCacheStore.instance;
     final contentId = item.seriesId ?? item.id;
@@ -580,7 +557,6 @@ class BookExportSourceResolver {
       cover: cover,
       chapters: ordered,
       cachedChapterIds: cachedIds,
-      isLocal: false,
       offlineFallback: offlineFallback,
       chapterLoader: loadChapter,
       imageLoader: (chapterId, url) =>
@@ -588,73 +564,6 @@ class BookExportSourceResolver {
     );
   }
 
-  static Future<BookExportCatalog> _loadLocalCatalog({
-    required MediaItem item,
-    required String title,
-    required String author,
-    required String cover,
-  }) async {
-    final store = ImportedBookStore.instance;
-    final book = await store.book(item.id);
-    if (book == null) {
-      throw StateError('找不到该本地书籍的数据');
-    }
-    if (book.format.toLowerCase() == 'pdf') {
-      throw StateError('PDF 本地书籍暂不支持导出为 TXT 或 EPUB');
-    }
-    final chapters = [
-      for (final chapter in book.chapters)
-        Chapter(
-          itemId: chapter.itemId,
-          title: chapter.title,
-          volumeName: chapter.volumeName,
-        ),
-    ];
-    if (chapters.isEmpty) {
-      throw StateError('本地书籍没有可导出的章节');
-    }
-    final resolvedTitle = book.title.trim().isNotEmpty
-        ? book.title.trim()
-        : title;
-    final resolvedAuthor = author.isNotEmpty ? author : book.author.trim();
-    final resolvedCover = cover.isNotEmpty ? cover : (book.coverPath ?? '');
-    final isEpubSource = book.format.toLowerCase() == 'epub';
-    Future<ImportedBookEpubSource?>? epubSourceFuture;
-    Future<ImportedBookEpubSource?> loadEpubSource() {
-      return epubSourceFuture ??= loadImportedBookEpubSource(store, item.id);
-    }
-
-    return BookExportCatalog(
-      readerId: book.id,
-      title: resolvedTitle,
-      author: resolvedAuthor,
-      cover: resolvedCover,
-      chapters: chapters,
-      cachedChapterIds: {for (final c in chapters) c.itemId},
-      isLocal: true,
-      offlineFallback: false,
-      sourceResourcesLoader: isEpubSource
-          ? () async => (await loadEpubSource())?.resources ?? const {}
-          : null,
-      localCoverLoader: isEpubSource
-          ? () async {
-              final raw = (await loadEpubSource())?.coverBytes;
-              if (raw == null || raw.isEmpty) return null;
-              return _normalizeEpubCoverBytes(raw);
-            }
-          : null,
-      chapterLoader: (chapter, request) async {
-        if (request.isCancelled) {
-          throw BackendRequestAborted('export_cancelled');
-        }
-        final text = await store.chapterText(book.id, chapter.itemId);
-        if (text.trim().isEmpty) {
-          throw StateError('本地章节正文不可用');
-        }
-        return text;
-      },
-    );
-  }
 }
 
 /// Wraps a [TxtSink] / [ByteTxtSink] so we can retain saved bytes (up to 32 MiB)
@@ -880,7 +789,6 @@ class BookExportRunner extends ValueNotifier<BookExportProgress> {
     final selection = range.selectChapters(
       catalog.chapters,
       catalog.cachedChapterIds,
-      allCached: catalog.isLocal,
     );
     if (selection.chapters.isEmpty) {
       const msg = '导出失败：所选范围内没有可导出的章节';
@@ -1056,19 +964,7 @@ class BookExportRunner extends ValueNotifier<BookExportProgress> {
     );
     Uint8List? coverBytes;
     String? coverExtension;
-    final rawLocalCover = catalog.localCoverBytes;
-    if (rawLocalCover != null && rawLocalCover.isNotEmpty) {
-      final normalizeFuture = _normalizeEpubCoverBytes(rawLocalCover);
-      normalizeFuture.ignore();
-      final normalized = await Future.any<BookExportCover?>([
-        normalizeFuture,
-        cancelSignal.future.then((_) => null),
-      ]);
-      if (normalized != null) {
-        coverBytes = normalized.bytes;
-        coverExtension = normalized.extension;
-      }
-    } else if (catalog.cover.isNotEmpty) {
+    if (catalog.cover.isNotEmpty) {
       final coverFuture = (coverLoader ?? loadBookExportCoverBytes)(
         catalog.cover,
       );
@@ -1082,43 +978,8 @@ class BookExportRunner extends ValueNotifier<BookExportProgress> {
         coverExtension = loadedCover.extension;
       }
     }
-    if ((coverBytes == null || coverBytes.isEmpty) &&
-        !_cancelled &&
-        !_disposed &&
-        catalog.localCoverLoader != null) {
-      final fallbackFuture = catalog.localCoverLoader!().catchError(
-        (_) => null,
-      );
-      fallbackFuture.ignore();
-      final fallbackCover = await Future.any<BookExportCover?>([
-        fallbackFuture,
-        cancelSignal.future.then((_) => null),
-      ]);
-      if (fallbackCover != null) {
-        coverBytes = fallbackCover.bytes;
-        coverExtension = fallbackCover.extension;
-      }
-    }
     if (_cancelled || _disposed) {
       return cancelledResult();
-    }
-
-    Map<String, Uint8List> sourceResources = catalog.sourceResources;
-    if (sourceResources.isEmpty && catalog.sourceResourcesLoader != null) {
-      final resourcesFuture = catalog.sourceResourcesLoader!().catchError(
-        (_) => const <String, Uint8List>{},
-      );
-      resourcesFuture.ignore();
-      final loadedResources = await Future.any<Map<String, Uint8List>?>([
-        resourcesFuture,
-        cancelSignal.future.then((_) => null),
-      ]);
-      if (_cancelled || _disposed) {
-        return cancelledResult();
-      }
-      if (loadedResources != null) {
-        sourceResources = loadedResources;
-      }
     }
 
     final rawSink =
@@ -1152,7 +1013,6 @@ class BookExportRunner extends ValueNotifier<BookExportProgress> {
         author: catalog.author,
         directoryLoader: (_) async => chapters,
         chapterLoader: (chapter) => catalog.chapterLoader(chapter, request),
-        sourceResources: sourceResources,
         coverBytes: coverBytes,
         coverExtension: coverExtension,
         imageLoader: catalog.imageLoader,

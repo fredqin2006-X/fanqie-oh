@@ -304,9 +304,8 @@ extension _ReaderPageListening on _ReaderPageState {
       if (!quiet) _showMessage('找不到当前朗读句');
       return false;
     }
-    if (_nativeEpub) {
-      unawaited(_epubGoDisplayOffset(offset, onlyIfOutside: quiet));
-    } else if (_paged) {
+
+    if (_paged) {
       _pagedKey.currentState?.followOffset(offset);
     } else if (_scrollController.hasClients) {
       if (quiet) {

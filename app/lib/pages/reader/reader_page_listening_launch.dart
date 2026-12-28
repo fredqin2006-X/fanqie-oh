@@ -7,7 +7,7 @@ extension _ReaderPageListeningLaunch on _ReaderPageState {
 
   /// 默认引擎是不是「系统朗读」。
   ///
-  /// 快捷播放沿用默认引擎。本地书没有作品音频，未选 HTTP 时使用系统朗读。
+  /// 快捷播放沿用默认引擎。没有作品音频时，未选 HTTP 就使用系统朗读。
   bool get _defaultListenEngineIsSystem =>
       !_defaultListenEngineIsHttp &&
       supportsSystemTts &&
@@ -51,7 +51,6 @@ extension _ReaderPageListeningLaunch on _ReaderPageState {
       return;
     }
     if (fromPage) {
-      if (_nativeEpub && !await _awaitEpubReady(_chapter.itemId)) return;
       final anchor = _currentPageAnchor();
       fromMs ??= anchor.startMs;
       textId ??= anchor.textId;
@@ -81,7 +80,6 @@ extension _ReaderPageListeningLaunch on _ReaderPageState {
       if (!mounted || choice == null || chapterId != _chapter.itemId) return;
       // The launch helper owns the same lock; release the source sheet first.
       if (choice == 1) {
-        if (_nativeEpub && !await _awaitEpubReady(chapterId)) return;
         final anchor = _currentPageAnchor();
         await _openUpstreamListening(
           fromMs: anchor.startMs ?? fromMs,
@@ -406,30 +404,6 @@ extension _ReaderPageListeningLaunch on _ReaderPageState {
   /// 与「从本段听」同源。没有时间轴的章返回 startMs 为 null，调用方退回续播。
   ({int? startMs, int? textId}) _currentPageAnchor() {
     final layout = _chapterLayout;
-    if (_nativeEpub) {
-      if (layout == null ||
-          !_progressReady ||
-          _epubPositionChapterId != _chapter.itemId) {
-        return (startMs: null, textId: null);
-      }
-      final offset = layout.displayOffsetForSource(
-        _epubPosition?.textOffset ?? 0,
-      );
-      final end = layout.displayOffsetForSource(
-        _epubPosition?.endOffset ?? layout.sourceTextLength,
-        bias: TextBoundaryBias.end,
-      );
-      final block = layout.blocks
-          .where(
-            (block) =>
-                !block.isTitle &&
-                !block.isImage &&
-                block.end > offset &&
-                block.start < end,
-          )
-          .firstOrNull;
-      return (startMs: block?.startMs, textId: block?.textId);
-    }
     if (layout == null || layout.pages.isEmpty) {
       return (startMs: null, textId: null);
     }

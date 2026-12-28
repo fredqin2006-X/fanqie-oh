@@ -4,7 +4,7 @@ part of 'library_page.dart';
 /// 移出书架 / 删除历史。原来都写在 `library_page.dart` 的状态类里，把那个
 /// 文件推过了行数预算，按职责挪到这里。
 mixin _LibraryPageActions on _LibraryPageStateBase {
-  bool _exportingImportedEpub = false;
+  bool _exportingBook = false;
 
   ShelfTabScope get _scope => _scopeForTab(_tab);
 
@@ -174,7 +174,6 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
             title: entry.item.title,
             hasCache: () async {
               final item = entry.item;
-              if (ImportedBookStore.isLocalBookId(item.id)) return true;
               final key = historyStorageKeyFor(
                 item.seriesId ?? item.id,
                 'book',
@@ -244,7 +243,7 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
   }
 
   Future<void> _exportShelfBook(_ShelfEntry entry) async {
-    if (_exportingImportedEpub) return;
+    if (_exportingBook) return;
     if (entry.item.kind != 'book') {
       await showBatchBookExportFlow(
         context,
@@ -254,7 +253,7 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
       );
       return;
     }
-    _exportingImportedEpub = true;
+    _exportingBook = true;
     try {
       await showBookExportFlow(
         context,
@@ -263,7 +262,7 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
         coverOverride: entry.item.cover,
       );
     } finally {
-      _exportingImportedEpub = false;
+      _exportingBook = false;
     }
   }
 
@@ -499,300 +498,12 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
     );
     if (!mounted || action == null) return;
     switch (action) {
-      case _MenuAction.importBook:
-        await _importLocalBook();
       case _MenuAction.cachedBooks:
         _openCachedBooks();
       case _MenuAction.clearHistory:
         await _confirmClear();
     }
   }
-
-  Future<void> _importLocalBook() async {
-    if (_importingBook) return;
-    final choice = await showModalBottomSheet<String>(
-      context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
-      builder: (sheetContext) => SafeArea(
-        child: SingleChildScrollView(
-          child: Column(
-            key: const ValueKey('local-book-import-sheet'),
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              ListTile(
-                title: const Text(
-                  '导入本地书籍',
-                  style: TextStyle(fontWeight: FontWeight.w600),
-                ),
-                subtitle: Text(
-                  supportsLocalFolderImport
-                      ? '支持 TXT / EPUB / PDF / MOBI / AZW3 批量多选与文件夹扫描导入'
-                      : '支持 TXT / EPUB / PDF / MOBI / AZW3 批量多选导入',
-                ),
-              ),
-              const Divider(height: 1),
-              ListTile(
-                key: const ValueKey('local-import-files'),
-                leading: const Icon(LucideIcons.files),
-                title: const Text('选择文件导入（支持多选）'),
-                subtitle: const Text(
-                  '选择 1 本或多本 TXT / EPUB / PDF / MOBI / AZW3 文件',
-                ),
-                onTap: () => Navigator.pop(sheetContext, 'files'),
-              ),
-              if (supportsLocalFolderImport)
-                ListTile(
-                  key: const ValueKey('local-import-folder'),
-                  leading: const Icon(LucideIcons.folder_search),
-                  title: const Text('扫描文件夹导入'),
-                  subtitle: const Text(
-                    '递归扫描文件夹内 TXT / EPUB / PDF / MOBI / AZW3 并自动去重',
-                  ),
-                  onTap: () => Navigator.pop(sheetContext, 'folder'),
-                ),
-              ListTile(
-                key: const ValueKey('local-import-toc-rules'),
-                leading: const Icon(LucideIcons.list_tree),
-                title: const Text('TXT 目录规则设置'),
-                subtitle: const Text('管理内置/自定义分章正则与 Legado 规则'),
-                onTap: () => Navigator.pop(sheetContext, 'rules'),
-              ),
-              const SizedBox(height: 8),
-            ],
-          ),
-        ),
-      ),
-    );
-    if (!mounted || choice == null) return;
-    if (choice == 'rules') {
-      await Navigator.push<void>(
-        context,
-        MaterialPageRoute(builder: (_) => const TxtTocRulesPage()),
-      );
-      return;
-    }
-    setState(() => _importingBook = true);
-    try {
-      List<PickedBookDescriptor>? descriptors;
-      var folderTruncated = false;
-      String? folderName;
-      if (choice == 'folder') {
-        final folder = await ImportedBookStore.instance.pickBookFolder();
-        if (folder == null || !mounted) return;
-        folderName = folder.folderName;
-        folderTruncated = folder.truncated;
-        descriptors = folder.files;
-        if (descriptors.isEmpty) {
-          _showSnack('文件夹「$folderName」中未找到 TXT 或 EPUB 文件');
-          return;
-        }
-      } else {
-        descriptors = await ImportedBookStore.instance.pickBookFiles();
-        if (descriptors == null || descriptors.isEmpty || !mounted) return;
-      }
-      await _runBatchImport(
-        descriptors,
-        folderName: folderName,
-        folderTruncated: folderTruncated,
-      );
-    } catch (e) {
-      if (mounted) {
-        final message = switch (e) {
-          FormatException(:final message) => message,
-          PlatformException(:final message?) => message,
-          _ => '请重试',
-        };
-        _showSnack('导入失败：$message');
-      }
-    } finally {
-      if (mounted) setState(() => _importingBook = false);
-    }
-  }
-
-  Future<void> _runBatchImport(
-    List<PickedBookDescriptor> descriptors, {
-    String? folderName,
-    bool folderTruncated = false,
-  }) async {
-    var cancelled = false;
-    final progressNotifier = ValueNotifier<BatchImportProgress>(
-      BatchImportProgress(
-        currentIndex: 0,
-        total: descriptors.length,
-        currentName: descriptors.first.name,
-        importedCount: 0,
-        skippedCount: 0,
-        failedCount: 0,
-      ),
-    );
-    BuildContext? dialogContext;
-    if (descriptors.length > 1 && mounted) {
-      unawaited(
-        showDialog<void>(
-          context: context,
-          barrierDismissible: false,
-          builder: (ctx) {
-            dialogContext = ctx;
-            return ValueListenableBuilder<BatchImportProgress>(
-              valueListenable: progressNotifier,
-              builder: (_, p, _) => AlertDialog(
-                key: const ValueKey('local-batch-import-progress'),
-                title: Text(
-                  folderName != null ? '正在导入文件夹：$folderName' : '正在批量导入书籍',
-                ),
-                content: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    LinearProgressIndicator(
-                      value: p.total > 0 ? p.currentIndex / p.total : null,
-                    ),
-                    const SizedBox(height: 12),
-                    Text(
-                      '正在处理 (${p.currentIndex}/${p.total})：${p.currentName}',
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    const SizedBox(height: 6),
-                    Text(
-                      '成功 ${p.importedCount} · 跳过重复 ${p.skippedCount} · 失败 ${p.failedCount}',
-                      style: const TextStyle(fontSize: 12),
-                    ),
-                  ],
-                ),
-                actions: [
-                  TextButton(
-                    key: const ValueKey('local-batch-import-cancel'),
-                    onPressed: () => cancelled = true,
-                    child: const Text('停止导入'),
-                  ),
-                ],
-              ),
-            );
-          },
-        ),
-      );
-    }
-    BatchImportResult result;
-    try {
-      result = await ImportedBookStore.instance.importBatch(
-        descriptors,
-        onProgress: (p) => progressNotifier.value = p,
-        isCancelled: () => cancelled,
-        onBookImported: (book) async {
-          await ShelfStore.instance.add(book.toMediaItem());
-        },
-        selectTxtEncoding: _selectImportTxtEncoding,
-      );
-    } finally {
-      if (dialogContext != null && dialogContext!.mounted) {
-        Navigator.of(dialogContext!).pop();
-      }
-      progressNotifier.dispose();
-    }
-    if (!mounted) return;
-    if (result.imported.isNotEmpty) _load();
-    if (descriptors.length == 1 &&
-        result.imported.length == 1 &&
-        result.failures.isEmpty) {
-      _showSnack('已导入《${result.imported.first.title}》');
-      return;
-    }
-    if (result.failures.isEmpty &&
-        result.skippedDuplicates.isEmpty &&
-        !folderTruncated) {
-      _showSnack('已批量导入 ${result.imported.length} 本书籍');
-      return;
-    }
-    await showDialog<void>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        key: const ValueKey('local-batch-import-summary'),
-        title: Text(result.cancelled ? '批量导入已停止' : '批量导入完成'),
-        content: SizedBox(
-          width: 420,
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  '成功导入 ${result.imported.length} 本'
-                  '${result.skippedDuplicates.isNotEmpty ? '，跳过重复 ${result.skippedDuplicates.length} 本' : ''}'
-                  '${result.failures.isNotEmpty ? '，失败 ${result.failures.length} 本' : ''}。',
-                ),
-                if (folderTruncated)
-                  const Padding(
-                    padding: EdgeInsets.only(top: 6),
-                    child: Text(
-                      '注：文件夹文件过多，本次最多扫描前 500 本。',
-                      style: TextStyle(fontSize: 12),
-                    ),
-                  ),
-                if (result.failures.isNotEmpty) ...[
-                  const SizedBox(height: 10),
-                  const Text(
-                    '失败明细：',
-                    style: TextStyle(fontWeight: FontWeight.w600),
-                  ),
-                  for (final f in result.failures.take(10))
-                    Padding(
-                      padding: const EdgeInsets.only(top: 4),
-                      child: Text(
-                        '• ${f.name}：${f.reason}',
-                        style: const TextStyle(fontSize: 12),
-                      ),
-                    ),
-                ],
-              ],
-            ),
-          ),
-        ),
-        actions: [
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('知道了'),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Future<TxtEncoding?> _selectImportTxtEncoding(String fileName) =>
-      showDialog<TxtEncoding>(
-        context: context,
-        builder: (dialogContext) => AlertDialog(
-          key: const ValueKey('txt-import-encoding-dialog'),
-          title: const Text('请选择 TXT 编码'),
-          content: SizedBox(
-            width: 360,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text('无法可靠判断「$fileName」的编码，请选择原文件使用的编码。'),
-                for (final encoding in const [
-                  TxtEncoding.utf8,
-                  TxtEncoding.utf16Le,
-                  TxtEncoding.utf16Be,
-                  TxtEncoding.gbk,
-                ])
-                  ListTile(
-                    key: ValueKey('txt-import-encoding-${encoding.name}'),
-                    title: Text(encoding.label),
-                    onTap: () => Navigator.pop(dialogContext, encoding),
-                  ),
-              ],
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(dialogContext),
-              child: const Text('取消此文件'),
-            ),
-          ],
-        ),
-      );
 
   void _openSearch() {
     unawaited(openBookSourceSearch(context));
@@ -846,10 +557,6 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
       await openBookDetail(context, item, entry: BookOpenEntry.shelf);
       return;
     }
-    if (ImportedBookStore.isLocalBookId(item.id)) {
-      await _openLocalBook(item);
-      return;
-    }
     final offlineOnly =
         item.kind == 'manga' &&
         !(await (widget.connectivity ?? currentConnectivity)()).online;
@@ -883,17 +590,6 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
       return;
     }
     await openBookDetail(context, item, entry: BookOpenEntry.shelf);
-  }
-
-  Future<void> _openLocalBook(MediaItem item) async {
-    final opened = await openLocalBook(
-      context,
-      item,
-      readerStore: widget.readerStore,
-    );
-    if (!opened && mounted) {
-      _showSnack('本地书籍文件不可用');
-    }
   }
 
   /// 仅无网且来源对应的章节缓存可用时，才抢在联网详情页前面。
@@ -1135,8 +831,7 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
     }
   }
 
-  /// 书架 / 收藏 tab 的「移出书架」：只把条目移出本地收藏库，阅读
-  /// 历史保留；本地导入书的文件也保留，保证从历史记录仍能打开（#778）。
+  /// 书架 / 收藏 tab 的「移出书架」：只把条目移出本地收藏库，阅读历史保留。
   ///
   /// 决策：可逆操作勿扰——移出书架有 4s 撤销窗口，直接执行，不再弹确认
   /// 对话框（原对话框的「阅读记录会保留」说明挪进 SnackBar 语义里）。
@@ -1150,10 +845,6 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
     // 撤销要按原 addedAt / pinnedAt / note / editedFields 恢复：移出前把 ShelfRecord 快照留在闭包里。
     final records = [for (final entry in selected) entry.toShelfRecord()];
     final keys = [for (final entry in selected) ShelfStore.keyOf(entry.item)];
-    final localKeys = [
-      for (final entry in selected)
-        if (entry.isLocal) entry.contentKey,
-    ];
     final removed = {for (final entry in selected) entry.selectionKey};
     // The list is updated before the write lands: leaving the selection on
     // screen until the disk round trip finishes reads as a dead button.
@@ -1177,15 +868,6 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
     });
     try {
       await ShelfStore.instance.removeKeys(keys);
-      if (localKeys.isNotEmpty) {
-        // 本地书文件不删除：阅读历史仍指向这些文件，删掉会让历史里的条目
-        // 变成点不进去的死记录（#778）。只清理已移出条目的分组归属。
-        try {
-          await ShelfGroupStore.instance.removeAssignments(localKeys);
-        } catch (error, stack) {
-          AppLog.w('shelf', '清理本地书分组失败', error: error, stack: stack);
-        }
-      }
     } catch (_) {
       if (mounted) {
         _showSnack('移出书架失败，请重试');

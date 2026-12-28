@@ -2,7 +2,7 @@
 //
 // 身份格式来自本仓库既有的 `ShelfStore.keyFor`（`shelf_v1:<kind>:<id>`），
 // 并按书架移植设计扩展到能同时容纳多个数据源（番茄 / 书旗 / Legado /
-// WASM 插件 / 本地导入 / 短剧 / 漫剧）：
+// WASM 插件 / 短剧 / 漫剧）：
 //
 //   contentKey = [source/]kind:<seriesId ?? id>
 //   storageKey = 'shelf_v1:' + contentKey
@@ -13,8 +13,8 @@
 //
 // Ported concept from Wenku8_Flutter (revision ebcd7f1) `book_identity.dart`
 // and `local_library_preferences.dart`; fqapp adds the source-qualified key
-// because its shelf mixes 番茄 / 书旗 / 本地导入 items that upstream never
-// had. No upstream UI or storage constant is copied.
+// because its shelf mixes 番茄、书旗和插件内容。No upstream UI or storage
+// constant is copied.
 library;
 
 import 'media_item.dart';
@@ -24,7 +24,7 @@ abstract final class ShelfIdentity {
   /// Kinds the shelf stores. Mirrors the `MediaItem.kind` values the app emits.
   static const Set<String> kinds = {'book', 'audio', 'manga', 'video', 'manju'};
 
-  /// A data-source id. Simple local sources keep the historical 1–32
+  /// A data-source id. Built-in sources keep the historical 1–32
   /// character form; WASM plugin IDs use the manifest's reverse-domain form
   /// (`[a-z0-9][a-z0-9._-]{2,63}`). Preserving that ID is required to keep
   /// books with equal upstream IDs from different plugins separate.
@@ -36,13 +36,6 @@ abstract final class ShelfIdentity {
   /// restricted by this (a malformed id still opens from its storage key), but
   /// restored ids must be printable and bounded.
   static final RegExp contentIdPattern = RegExp(r'^[A-Za-z0-9_.:-]{1,128}$');
-
-  /// Local imported-book ids created by `ImportedBookStore`
-  /// (`local_<millis>_<hex>`). Mirrored here so the models layer does not have
-  /// to import the file-import service just to answer "is this local?".
-  static final RegExp localContentIdPattern = RegExp(
-    r'^local_[0-9]+_[a-f0-9]+$',
-  );
 
   static const String fanqie = 'fanqie';
   static const String storagePrefix = 'shelf_v1:';
@@ -100,14 +93,6 @@ abstract final class ShelfIdentity {
     final contentId = rest.substring(colon + 1);
     if (!kinds.contains(kind) || !isValidContentId(contentId)) return null;
     return (source: source, kind: kind, contentId: contentId);
-  }
-
-  /// Whether a content key refers to a locally imported book. Malformed keys
-  /// are treated as local so a backup never exports data it cannot account for.
-  static bool isLocalContentKey(String key) {
-    final parsed = parseContentKey(key);
-    if (parsed == null) return true;
-    return localContentIdPattern.hasMatch(parsed.contentId);
   }
 }
 

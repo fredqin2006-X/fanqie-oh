@@ -20,8 +20,8 @@ import 'support/fakes.dart';
 
 const _original = '甲舟停在岸边。';
 const _corrected = '甲舟停在河边。';
-const _openBook = 'local:ai-already-open';
-const _loadingBook = 'local:ai-still-loading';
+const _openBook = 'book:ai-already-open';
+const _loadingBook = 'book:ai-still-loading';
 
 void main() {
   testWidgets('AI 存储就绪后，已打开和正在合成的章节均显示缓存校对', (tester) async {
@@ -36,10 +36,9 @@ void main() {
       child: ReaderPage(
         key: ValueKey(bookId),
         bookId: bookId,
-        title: '本地书',
+        title: '测试书',
         chapters: [Chapter(itemId: 'a', title: '甲章', volumeName: '')],
         startIndex: 0,
-        localOnly: true,
         chapterLoader: (_) async => _original,
         readerStore: MemoryReaderStore(),
         chapterCache: MemoryChapterCache(),

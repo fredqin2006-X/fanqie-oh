@@ -393,7 +393,6 @@ void main() {
         trials: const [],
         trialResults: const [],
         usage: const [],
-        pending: const [],
         createdAt: now,
       );
       final encodedAi = base64Encode(
@@ -415,21 +414,6 @@ void main() {
         AiStore.instance.putPrompt(payload.prompts.first),
         throwsStateError,
       );
-      await expectLater(
-        AiStore.instance.putPending(
-          AiPendingBinding(
-            id: 'pend1',
-            sourceBookId: 'local_1',
-            sourceChapterId: 'c1',
-            title: '第一章',
-            canonicalHash: 'deadbeef',
-            canonicalVersion: 1,
-            createdAt: now,
-          ),
-        ),
-        throwsStateError,
-      );
-
       // Prepare directly while AI store is unavailable -> fails in preflight.
       await expectLater(
         AiBackupService.instance.prepareEncoded(encodedAi),

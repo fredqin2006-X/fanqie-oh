@@ -418,10 +418,10 @@ class SystemTtsBook {
     if (edited != null) return ChapterContent.fromCacheText(edited);
     if (chapter.itemId == initialChapterId) return initialContent;
     final loader = textLoader;
-    // Imported files use the loader directly. Shuqi can also have pinned
+    // Offline sources use the loader directly. Shuqi can also have pinned
     // chapters on disk, including chapters beyond the initial TTS page.
     if (localOnly && shuqiBookIdFromReaderId(bookId) == null) {
-      if (loader == null) throw StateError('本地书籍正文不可用');
+      if (loader == null) throw StateError('离线正文不可用');
       return ChapterContent.fromCacheText(await loader(chapter));
     }
     try {
@@ -439,7 +439,7 @@ class SystemTtsBook {
     if (loader != null) {
       return ChapterContent.fromCacheText(await loader(chapter));
     }
-    if (localOnly) throw StateError('本地书籍正文不可用');
+    if (localOnly) throw StateError('离线正文不可用');
     if (request?.isCancelled ?? false) throw BackendRequestAborted('已停止朗读');
     return ApiClient.instance.withCancellation(
       request ?? BackendRequest(),

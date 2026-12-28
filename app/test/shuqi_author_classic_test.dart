@@ -173,7 +173,6 @@ void main() {
       await tester.pump(const Duration(milliseconds: 300));
 
       final reader = tester.widget<ReaderPage>(find.byType(ReaderPage));
-      expect(reader.localOnly, isTrue);
       expect(reader.bookId, 'shuqi:34078');
       final readerStore = reader.readerStore;
       expect(

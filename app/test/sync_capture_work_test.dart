@@ -139,7 +139,7 @@ void main() {
         shelf: [],
         history: [
           {'id': 'kept', 'kind': 'book', 'time': 2, 'position': 42},
-          {'id': 'local_123_abcd', 'kind': 'book', 'time': 1},
+          {'id': 'book_123_abcd', 'kind': 'book', 'time': 1},
         ],
         watched: {},
       );

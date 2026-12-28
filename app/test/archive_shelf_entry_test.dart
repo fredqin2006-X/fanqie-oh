@@ -170,8 +170,8 @@ void main() {
       'SQ-00123',
     );
     expect(
-      ArchiveShelfEntry(item: _item(id: 'local_1_ab')).fileCode,
-      'FQ-local_1_ab',
+      ArchiveShelfEntry(item: _item(id: 'book_1_ab')).fileCode,
+      'FQ-book_1_ab',
     );
     expect(ArchiveShelfEntry(item: _item(id: '')).fileCode, 'FQ-UNFILED');
   });
@@ -263,6 +263,5 @@ void main() {
     );
     expect(archiveSourceLabel(_item(kind: 'video'), local: false), '短剧');
     expect(archiveSourceLabel(_item(kind: 'manju'), local: false), '漫剧');
-    expect(archiveSourceLabel(_item(source: 'shuqi'), local: true), '本地');
   });
 }

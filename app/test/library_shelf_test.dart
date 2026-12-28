@@ -733,7 +733,7 @@ void main() {
       await tester.tap(find.byKey(const Key('library-more-button')));
       await pumpReaderAndSettle(tester);
       expect(find.byKey(const Key('library-menu-switchList')), findsNothing);
-      expect(find.byKey(const Key('library-menu-importBook')), findsOneWidget);
+      expect(find.byKey(const Key('library-menu-importBook')), findsNothing);
       expect(find.byKey(const Key('library-menu-cachedBooks')), findsOneWidget);
       await tester.tapAt(const Offset(10, 10));
       await pumpReaderAndSettle(tester);
@@ -754,7 +754,7 @@ void main() {
       await pumpReaderAndSettle(tester);
 
       expect(find.byKey(const Key('library-search-button')), findsOneWidget);
-      expect(find.byKey(const Key('library-import-button')), findsOneWidget);
+      expect(find.byKey(const Key('library-import-button')), findsNothing);
       expect(find.byKey(const Key('library-more-button')), findsOneWidget);
       expect(find.byKey(const Key('shelf-category')), findsOneWidget);
       expect(tester.takeException(), isNull);
@@ -974,7 +974,7 @@ void main() {
       await pumpReaderAndSettle(tester);
       await tester.tap(find.byKey(const Key('library-more-button')));
       await pumpReaderAndSettle(tester);
-      expect(find.byKey(const Key('library-menu-importBook')), findsOneWidget);
+      expect(find.byKey(const Key('library-menu-importBook')), findsNothing);
       expect(find.byKey(const Key('library-menu-cachedBooks')), findsOneWidget);
       await tester.runAsync(() async {
         await tester.tap(find.byKey(const Key('library-menu-clearHistory')));
@@ -1491,7 +1491,6 @@ void main() {
         final reader = tester.widget<ReaderPage>(find.byType(ReaderPage));
         expect(reader.startIndex, 1);
         expect(reader.title, '最近读过的书');
-        expect(reader.localOnly, isFalse);
         expect(find.byType(DetailPage, skipOffstage: false), findsNothing);
         expect(connectivityChecks, 0);
         final controller = tester

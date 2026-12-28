@@ -3,19 +3,6 @@ part of '../reader_page.dart';
 /// The scrolling reader body and its overlays.
 extension _ReaderPageContent on _ReaderPageState {
   Widget _buildContent(ReaderThemePreset preset, EdgeInsets windowPadding) {
-    final epubWindow = _epubPreparedWindow;
-    if (_nativeEpub && _loading && epubWindow != null) {
-      return LayoutBuilder(
-        builder: (context, constraints) => _withEpubLayoutNotice(
-          _buildEpubContent(
-            epubWindow.active.chapter.layout,
-            preset,
-            windowPadding,
-            hold: true,
-          ),
-        ),
-      );
-    }
     final chapterTurn = _chapterTurnRequest;
     if ((_loading || _foregroundLayoutJob != null) && chapterTurn != null) {
       // Keep the outgoing page on screen while the neighbouring chapter loads
@@ -68,9 +55,7 @@ extension _ReaderPageContent on _ReaderPageState {
     }
     return LayoutBuilder(
       builder: (context, constraints) {
-        final prepared = _nativeEpub
-            ? _prepareNativeEpubLayout(constraints)
-            : _prepareLayout(constraints);
+        final prepared = _prepareLayout(constraints);
         // While a re-layout is being sliced keep the previous chapter on
         // screen instead of flashing a spinner and unmounting its scroll state.
         // Paged and scroll layouts share the same measured blocks/pages, so
@@ -100,11 +85,6 @@ extension _ReaderPageContent on _ReaderPageState {
             _preferences.pageTurnStyle.usesPageShader &&
             (_preferences.themePreset == ReaderThemePreset.eink ||
                 preset.isEink);
-        if (_nativeEpub) {
-          return _withEpubLayoutNotice(
-            _buildEpubContent(layout, preset, windowPadding),
-          );
-        }
         final scope = _marksScopeFor(preset, layout);
         // 桌面端用鼠标中键定位到点中的那一句。Listener 读原始指针事件，
         // 不参与手势竞技场，所以和翻页、长按、选词都不冲突；移动端没有中键，
@@ -318,51 +298,6 @@ extension _ReaderPageContent on _ReaderPageState {
           ],
         ),
       ),
-    );
-  }
-
-  Widget _withEpubLayoutNotice(Widget child) {
-    if (_preferences.textLayoutMode != ReaderTextLayoutMode.vertical) {
-      return child;
-    }
-    return Stack(
-      fit: StackFit.expand,
-      children: [
-        child,
-        Positioned(
-          top: 8,
-          left: 12,
-          right: 12,
-          child: IgnorePointer(
-            child: Semantics(
-              label: 'EPUB 原书排版已保留；文字方向设置仅适用于重排纯文本。',
-              liveRegion: true,
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  color: Theme.of(
-                    context,
-                  ).colorScheme.surfaceContainerHighest.withValues(alpha: .94),
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 14,
-                    vertical: 10,
-                  ),
-                  child: Text(
-                    'EPUB 原书排版已保留；竖排设置仅适用于重排纯文本。',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      color: Theme.of(context).colorScheme.onSurfaceVariant,
-                      fontSize: 12,
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ),
-      ],
     );
   }
 

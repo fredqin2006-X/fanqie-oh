@@ -55,7 +55,7 @@ void main() {
               builder: (context) {
                 readerContext = context;
                 return ReaderPlayerPillHost(
-                  bookId: 'local:book',
+                  bookId: 'book:book',
                   viewportChanges: viewport,
                   highlightOnScreen: () => true,
                   animate: false,
@@ -69,11 +69,10 @@ void main() {
       await AudioPlaybackScope.startSystemTts(
         readerContext,
         SystemTtsBook(
-          bookId: 'local:book',
-          title: 'Local book',
+          bookId: 'book:book',
+          title: 'Test book',
           chapters: [Chapter(itemId: 'c1', title: 'Chapter', volumeName: '')],
           startIndex: 0,
-          localOnly: true,
           initialContent: ChapterContent.fromPlainText('A sentence to speak.'),
         ),
       );

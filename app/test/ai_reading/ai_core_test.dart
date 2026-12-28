@@ -5,7 +5,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/services/ai_reading/ai_apply.dart';
 import 'package:fqapp/services/ai_reading/ai_chapter_snapshot.dart';
 import 'package:fqapp/services/ai_reading/ai_display_composition.dart';
-import 'package:fqapp/services/ai_reading/ai_feedback.dart';
 import 'package:fqapp/services/ai_reading/ai_models.dart';
 import 'package:fqapp/services/ai_reading/ai_prompt.dart';
 import 'package:fqapp/services/ai_reading/ai_protocol.dart';
@@ -175,87 +174,6 @@ void main() {
     expect(
       result.errors.map((e) => e.code),
       containsAll(['EDIT_RANGES_OVERLAP', 'UNCHANGED_EDIT']),
-    );
-  });
-
-  test('pending local-book aggregate rebinds ids without moving offsets', () {
-    final content = _content(['天色以晚。', '他说。']);
-    final snapshot = AiChapterSnapshotBuilder.fromContent(content, '第一章 标题');
-    final now = DateTime(2026, 11, 6);
-    final feedback = AiFeedbackCase(
-      feedbackId: 'f1',
-      bookId: 'local_old',
-      chapterId: 'chapter_old',
-      canonicalVersion: snapshot.canonicalVersion,
-      canonicalHash: snapshot.canonicalHash,
-      anchor: const AiSourceAnchor(
-        sourceStart: 0,
-        sourceEnd: 5,
-        paragraphIndex: 0,
-        sourceText: '天色以晚。',
-      ),
-      kind: AiFeedbackKind.good,
-      assertion: const AiFeedbackAssertion(type: 'must_equal'),
-      comment: '',
-      caseRevision: 1,
-      history: const [],
-      status: AiFeedbackStatus.active,
-      protectionEnabled: true,
-      createdAt: now,
-      updatedAt: now,
-    );
-    final protection = AiFeedbackProtection(
-      protectionId: 'p1',
-      sourceFeedbackId: 'f1',
-      sourceFeedbackRevision: 1,
-      bookId: 'local_old',
-      chapterId: 'chapter_old',
-      canonicalVersion: snapshot.canonicalVersion,
-      canonicalHash: snapshot.canonicalHash,
-      sourceStart: 0,
-      sourceEnd: 5,
-      sourceText: '天色以晚。',
-      paragraphIndex: 0,
-      policy: AiProtectionPolicy.keepOriginal,
-      status: AiProtectionStatus.active,
-      createdAt: now,
-      updatedAt: now,
-    );
-    final aggregate = AiFeedbackAggregate(
-      bookId: 'local_old',
-      chapterId: 'chapter_old',
-      canonicalVersion: snapshot.canonicalVersion,
-      canonicalHash: snapshot.canonicalHash,
-      aggregateRevision: 3,
-      cases: [feedback],
-      protections: [protection],
-      updatedAt: now,
-    );
-    expect(
-      AiFeedbackService.aggregateFitsSnapshot(aggregate, snapshot),
-      isTrue,
-    );
-
-    final rebound = AiFeedbackService.rebindAggregate(
-      aggregate: aggregate,
-      bookId: 'local_new',
-      chapterId: 'chapter_new',
-    );
-    expect(rebound.bookId, 'local_new');
-    expect(rebound.chapterId, 'chapter_new');
-    expect(rebound.cases.single.bookId, 'local_new');
-    expect(rebound.cases.single.chapterId, 'chapter_new');
-    expect(rebound.cases.single.anchor.sourceStart, 0);
-    expect(rebound.protections.single.bookId, 'local_new');
-    expect(AiFeedbackService.aggregateFitsSnapshot(rebound, snapshot), isTrue);
-
-    final changed = AiChapterSnapshotBuilder.fromContent(
-      _content(['天色已晚。', '他说。']),
-      '第一章 标题',
-    );
-    expect(
-      AiFeedbackService.aggregateFitsSnapshot(aggregate, changed),
-      isFalse,
     );
   });
 

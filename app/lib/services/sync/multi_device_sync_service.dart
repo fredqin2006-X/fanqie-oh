@@ -875,7 +875,6 @@ class MultiDeviceSyncService extends ChangeNotifier
         bookmarks =
             (await (bookmarksReaderForTest ??
                     ReaderBookmarkStore.instance.backupSnapshot)())
-                .where((b) => !b.bookId.startsWith('local_'))
                 .toList();
       } catch (_) {
         unavailablePrefixes.add('bm|');
@@ -890,12 +889,8 @@ class MultiDeviceSyncService extends ChangeNotifier
         final underlines =
             await (underlinesReaderForTest ??
                 ReaderUnderlineStore.instance.backupSnapshot)();
-        paragraphs = underlines.paragraphs
-            .where((p) => !p.bookId.startsWith('local_'))
-            .toList();
-        selections = underlines.selections
-            .where((s) => !s.bookId.startsWith('local_'))
-            .toList();
+        paragraphs = underlines.paragraphs.toList();
+        selections = underlines.selections.toList();
       } catch (_) {
         unavailablePrefixes.addAll(const ['up|', 'ur|']);
         unavailableLabels.add('划线');

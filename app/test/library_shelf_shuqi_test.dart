@@ -166,7 +166,6 @@ void main() {
     expect(reader.title, item.title);
     expect(reader.chapters.single.itemId, '10');
     expect(reader.startIndex, 0);
-    expect(reader.localOnly, isTrue);
     expect(reader.shelfItem!.toJson(), item.toJson());
     expect(reader.readerStore, same(history));
     expect(find.byType(ShuqiDetailPage, skipOffstage: false), findsNothing);

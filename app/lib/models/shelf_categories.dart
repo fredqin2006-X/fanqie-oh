@@ -22,11 +22,11 @@ abstract final class ShelfCategory {
 final RegExp _whitespace = RegExp(r'\s+');
 final RegExp _groupPattern = RegExp(r'^g[0-9a-z]+-[0-9a-z]+$');
 
-/// Normalizes an author for display and category identity: trim, collapse
-/// whitespace, and map the placeholder used by imported books to 未知作者.
+/// Normalizes an author for display and category identity: trim and collapse
+/// whitespace.
 String shelfAuthorName(String value) {
   final name = value.trim().replaceAll(_whitespace, ' ');
-  return name.isEmpty || name == '本地书籍' ? ShelfCategory.unknownAuthor : name;
+  return name.isEmpty ? ShelfCategory.unknownAuthor : name;
 }
 
 /// `_author:<percent-encoded name>`; the encoding survives any author string.

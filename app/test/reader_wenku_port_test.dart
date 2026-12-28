@@ -435,7 +435,7 @@ void main() {
   );
 
   testWidgets(
-    'search result lands on the matching page and local bookmark returns there',
+    'search result lands on the matching page and test bookmark returns there',
     (tester) async {
       await _size(tester);
       final marks = _Bookmarks();
@@ -618,7 +618,6 @@ ReaderPage _reader({
   title: '阅读移植回归',
   chapters: _chapters,
   startIndex: 0,
-  localOnly: true,
   readerStore: store ?? MemoryReaderStore(),
   bookmarkStore: bookmarks,
   readerDevice: device ?? _Device(),

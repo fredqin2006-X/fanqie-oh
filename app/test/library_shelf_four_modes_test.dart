@@ -163,27 +163,6 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('来源筛选：本地导入 / 在线收藏', (tester) async {
-    await tester.binding.setSurfaceSize(const Size(400, 800));
-    addTearDown(() => tester.binding.setSurfaceSize(null));
-    await tester.runAsync(() async {
-      await ShelfStore.instance.add(_item('local_1_ab', title: '本地导入的书'));
-      await ShelfStore.instance.add(_item('online', title: '在线收藏的书'));
-    });
-    await tester.pumpWidget(_app());
-    await tester.pumpAndSettle();
-
-    await _chooseFilter(tester, 'shelf-filter-source-local');
-    expect(_rowKeys(tester), ['shelf-book-book:local_1_ab']);
-
-    await _chooseFilter(tester, 'shelf-filter-source-online');
-    expect(_rowKeys(tester), ['shelf-book-book:online']);
-
-    await _chooseFilter(tester, 'shelf-filter-source-all');
-    expect(_rowKeys(tester), hasLength(2));
-    expect(tester.takeException(), isNull);
-  });
-
   testWidgets('分类筛选与空分类清除筛选', (tester) async {
     await tester.binding.setSurfaceSize(const Size(400, 800));
     addTearDown(() => tester.binding.setSurfaceSize(null));

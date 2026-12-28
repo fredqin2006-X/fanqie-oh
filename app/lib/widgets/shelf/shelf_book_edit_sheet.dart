@@ -6,7 +6,6 @@ import 'package:flutter_lucide/flutter_lucide.dart';
 import '../../models/media_item.dart';
 import '../../models/shelf_categories.dart';
 import '../../models/shelf_identity.dart';
-import '../../services/imported_book_store.dart';
 import '../../services/shelf_cover_store.dart';
 import '../../services/shelf_group_store.dart';
 import '../../services/shelf_store.dart';
@@ -79,7 +78,7 @@ Future<ShelfQuickAction?> showShelfBookQuickActions(
               onTap: () =>
                   Navigator.pop(sheetContext, ShelfQuickAction.moveCategory),
             ),
-            if (item.kind == 'book' || ImportedBookStore.isLocalBookId(item.id))
+            if (item.kind == 'book')
               ListTile(
                 key: const Key('shelf-quick-export-epub'),
                 leading: const Icon(LucideIcons.hard_drive_download),
@@ -135,14 +134,12 @@ class ShelfBookEditResult {
 
 /// Opens a scrollable bottom sheet to edit a bookshelf entry's metadata.
 ///
-/// Persists edits to [ShelfStore] (and [ImportedBookStore] for local books) and
-/// updates group assignment in [ShelfGroupStore] when changed. Returns `true`
-/// if saved.
+/// Persists edits to [ShelfStore] and updates group assignment in
+/// [ShelfGroupStore] when changed. Returns `true` if saved.
 Future<bool> showShelfBookEditSheet(
   BuildContext context, {
   required ShelfRecord record,
   ShelfCoverStore? coverStore,
-  ImportedBookStore? importedBookStore,
 }) async {
   final result = await showModalBottomSheet<ShelfBookEditResult>(
     context: context,
@@ -157,24 +154,7 @@ Future<bool> showShelfBookEditSheet(
   var finalRecord = result.record;
   final item = finalRecord.item;
   final contentKey = ShelfIdentity.contentKeyOf(item);
-  final store = importedBookStore ?? ImportedBookStore.instance;
-
-  if (ImportedBookStore.isLocalBookId(item.id)) {
-    final updatedLocal = await store.updateMetadata(
-      item.id,
-      title: item.title,
-      author: item.author,
-      coverBytes: result.pickedCoverBytes,
-      coverExtension: result.pickedCoverExtension,
-      clearCover: result.coverCleared,
-    );
-    if (updatedLocal != null &&
-        (result.pickedCoverBytes != null || result.coverCleared)) {
-      finalRecord = finalRecord.copyWith(
-        item: _copyMediaItem(item, cover: updatedLocal.coverPath ?? ''),
-      );
-    }
-  } else if (result.pickedCoverBytes != null &&
+  if (result.pickedCoverBytes != null &&
       result.pickedCoverExtension != null) {
     final savedPath = await (coverStore ?? ShelfCoverStore.instance)
         .saveNormalizedCover(

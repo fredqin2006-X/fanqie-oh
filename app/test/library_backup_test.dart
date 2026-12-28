@@ -37,7 +37,7 @@ void main() {
   });
 
   test(
-    'portable backup retains progress units and excludes local data',
+    'portable backup retains progress units and excludes private data',
     () async {
       await library.addHistory({
         'id': '123',
@@ -62,12 +62,9 @@ void main() {
         'position': 4.25,
         'positionUnit': 'comic-page',
       });
-      await library.addHistory({'id': 'local_100_abcd', 'kind': 'book'});
-      await shelf.add(_item('local_100_abcd'));
       final service = LibraryBackupService();
       final bytes = (await service.capture()).encode();
       final restored = LibraryBackup.decode(bytes);
-      expect(restored.excludedLocalRecords, 2);
       expect(restored.shelf, isEmpty);
       expect(restored.history, hasLength(3));
       expect(utf8.decode(bytes), isNot(contains('never-export')));
@@ -383,15 +380,6 @@ void main() {
       json['version'] = 3;
       json['history'] = [
         {'id': 'not-a-book-id', 'kind': 'book', 'source': 'shuqi'},
-      ];
-      expect(
-        () => LibraryBackup.decode(
-          Uint8List.fromList(utf8.encode(jsonEncode(json))),
-        ),
-        throwsFormatException,
-      );
-      json['history'] = [
-        {'id': 'local_100_abcd', 'kind': 'book'},
       ];
       expect(
         () => LibraryBackup.decode(

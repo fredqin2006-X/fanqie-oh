@@ -132,7 +132,7 @@ void main() {
           'book:2': '武侠',
           'book:3': '科幻',
           'book:4': '科幻',
-          'local:5': '科幻',
+          'book:5': '科幻',
         });
 
         expect(result, (groups: 1, assignments: 2));
