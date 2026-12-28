@@ -19,7 +19,7 @@
 | Rust / FRB | rustc 1.99.1 (58cf8f9c3) / FRB 2.13.0 | OHOS arm64、x86_64 核心从源码编译；模拟器实际运行 |
 | 调试模拟器 | HarmonyOS 7.0 / API 26 / x86_64 手机 | HDC 读取 `OpenHarmony-7.0.0.105`、`26`、`x86_64`；不计为 6.1 ARM64 真机 |
 
-Flutter SDK 位于仓库外 `E:\Codex-bulid\toolchains\flutter-oh-3.44.9-canary1`，固定 tag 检出；不提交 SDK 和引擎二进制。
+Flutter SDK 位于仓库外 `E:\codex-build\toolchains\flutter-oh-3.44.9-canary1`，固定 tag 检出；不提交 SDK 和引擎二进制。
 
 维护方已从 OpenHarmony-TPC 迁移到 [CPF-Flutter/flutter_flutter](https://gitcode.com/CPF-Flutter/flutter_flutter)。本次通过 `git ls-remote` 核实新旧仓库相同 tag 的提交，不能用规划中的版本替代实际 SDK。现有满足 Dart 3.12.2 的 tag 仍为 canary，后续稳定版升级须单独比较和复验。参考该 tag 的 [README](https://gitcode.com/CPF-Flutter/flutter_flutter/blob/3.44.9%2Bohos-0.0.1-canary1/README.md)。
 
@@ -40,7 +40,7 @@ flutter test --no-pub
 未安装时可用 Git 克隆固定 tag（目标目录不得已存在）：
 
 ```powershell
-git clone --depth 1 --branch 3.44.9+ohos-0.0.1-canary1 https://gitcode.com/CPF-Flutter/flutter_flutter.git E:\Codex-bulid\toolchains\flutter-oh-3.44.9-canary1
+git clone --depth 1 --branch 3.44.9+ohos-0.0.1-canary1 https://gitcode.com/CPF-Flutter/flutter_flutter.git E:\codex-build\toolchains\flutter-oh-3.44.9-canary1
 ```
 
 SDK 位置变化时通过 environment.ps1 参数指定，不改全局 PATH。Flutter doctor 对自定义分支、未配置 Android/Visual Studio 的提示不等于 OHOS 通过/失败；实际以 OHOS 构建和运行分别记录。

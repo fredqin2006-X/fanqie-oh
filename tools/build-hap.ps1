@@ -16,7 +16,7 @@ param(
     [ValidateSet('ohos-arm64', 'ohos-x64')][string]$Target = 'ohos-arm64',
     [ValidateSet('debug', 'release')][string]$Mode = 'debug',
     [ValidateSet('lib/main.dart', 'test_driver/harmony_acceptance.dart')][string]$DartTarget = 'lib/main.dart',
-    [string]$FlutterRoot = $(if ($env:FQ_FLUTTER_ROOT) { $env:FQ_FLUTTER_ROOT } else { 'E:\Codex-bulid\toolchains\flutter-oh-3.44.9-canary1' }),
+    [string]$FlutterRoot = $(if ($env:FQ_FLUTTER_ROOT) { $env:FQ_FLUTTER_ROOT } else { 'E:\codex-build\toolchains\flutter-oh-3.44.9-canary1' }),
     [string]$DevEcoRoot = $(if ($env:FQ_DEVECO_ROOT) { $env:FQ_DEVECO_ROOT } else { 'F:\DevEco Studio' })
 )
 

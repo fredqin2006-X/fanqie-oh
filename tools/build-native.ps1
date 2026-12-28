@@ -3,8 +3,8 @@ param([ValidateSet('ohos-arm64','ohos-x64')][string]$Target='ohos-arm64')
 $ErrorActionPreference='Stop'
 $taskRoot=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 . (Join-Path $PSScriptRoot 'environment.ps1') | Out-Null
-$env:RUSTUP_HOME='E:\Codex-bulid\toolchains\fq-rustup'
-$env:CARGO_HOME='E:\Codex-bulid\toolchains\fq-cargo'
+$env:RUSTUP_HOME='E:\codex-build\toolchains\fq-rustup'
+$env:CARGO_HOME='E:\codex-build\toolchains\fq-cargo'
 $env:Path=$env:CARGO_HOME+'\bin;'+$env:Path
 $taskVersion=(& rustc.exe +stable -V | Out-String).Trim()
 if($LASTEXITCODE -ne 0 -or $taskVersion -ne 'rustc 1.99.1 (58cf8f9c3 2026-10-13)') {
